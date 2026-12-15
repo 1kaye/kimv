@@ -1,0 +1,23 @@
+# Default configuration for kimv
+# Installed to /etc/kimv/config and copied to ~/.config/kimv/config on first run.
+# Syntax is compatible with imv(5).
+
+[options]
+# Enable Wayland drag-and-drop of image files/folders onto the kimv window.
+drag_and_drop = true
+
+# When opening a single image file, load sibling images in the same folder
+# so Left/Right arrow keys can step to previous/next photos automatically.
+browse_directory = false
+
+# background = 000000
+# scaling_mode = full
+# upscaling_method = linear
+# overlay = false
+# loop_input = true
+
+[aliases]
+# Example: x = close
+
+[binds]
+# Default imv-compatible binds are enabled unless suppress_default_binds = true

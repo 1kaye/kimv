@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=kimv
+GenericName=Image Viewer
+Comment=Fast, low-RAM native Wayland image viewer
+Exec=kimv %F
+Icon=kimv
+Terminal=false
+StartupNotify=false
+StartupWMClass=kimv
+Categories=Graphics;2DGraphics;Viewer;
+MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/x-qoi;image/x-portable-pixmap;image/x-portable-graymap;image/x-portable-anymap;

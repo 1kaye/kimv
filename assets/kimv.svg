@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="surface" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#151923"/>
+      <stop offset="100%" stop-color="#0b0e14"/>
+    </linearGradient>
+    <linearGradient id="stem" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="55%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <linearGradient id="upper" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#f472b6"/>
+    </linearGradient>
+    <linearGradient id="lower" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#surface)" stroke="#263042" stroke-width="3"/>
+  <g fill="none" stroke="#475569" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M22 36 V24 H34"/>
+    <path d="M94 24 H106 V36"/>
+    <path d="M22 92 V104 H34"/>
+    <path d="M94 104 H106 V92"/>
+  </g>
+  <rect x="35" y="31" width="14" height="66" rx="7" fill="url(#stem)"/>
+  <line x1="58" y1="64" x2="84" y2="38" stroke="url(#upper)" stroke-width="14" stroke-linecap="round"/>
+  <line x1="58" y1="64" x2="84" y2="90" stroke="url(#lower)" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="90" cy="64" r="5.5" fill="#22d3ee"/>
+</svg>
