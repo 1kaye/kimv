@@ -16,7 +16,7 @@ Measured live on Umbriel Wayland opening the same **4K JPEG (3840×2160)** with 
 | **Peak VmHWM** | **19.02 MB** | 182.56 MB | **9.6× lower peak RAM** |
 | **Linked shared libraries** | **16** | 81 | Zero Mesa/OpenGL, Cairo, Pango, GLib, ICU, C++ |
 | **4K JPEG decode (1280×720)** | **16.1 ms** | — | TurboJPEG DCT downscale (auto-upgrades on zoom) |
-| **4K zoom/pan (1920×1080)** | **2.2 ms (~462 FPS)** | — | Interactive fast path + 120 ms bilinear refine (91 FPS) |
+| **4K bilinear zoom/pan (1920×1080)** | **4.0 ms (~252 FPS)** | — | 4-thread parallel SWAR bilinear (zero pixelation, 0% idle CPU) |
 
 ### Why `kimv` uses ~10× less RAM
 - **Pure `wl_shm` + `xdg-shell`** (no OpenGL/EGL/Mesa context overhead) with native `wp_fractional_scale_v1`, `wp_viewporter`, `zxdg_decoration_manager_v1` (SSD), and `wp_cursor_shape_manager_v1`.

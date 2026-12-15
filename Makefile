@@ -7,7 +7,7 @@ SYSCONFDIR ?= /etc
 WL_PROTO := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
 PKGS     := wayland-client wayland-cursor xkbcommon libturbojpeg libpng libwebpdecoder libwebpdemux libnsgif
 PKG_CFLAGS := $(shell pkg-config --cflags $(PKGS))
-PKG_LIBS   := $(shell pkg-config --libs $(PKGS)) -lm
+PKG_LIBS   := $(shell pkg-config --libs $(PKGS)) -lm -pthread
 
 CFLAGS   ?= -O3 -pipe
 ALL_CFLAGS := -std=c11 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter -Isrc -Ibuild/proto $(PKG_CFLAGS) $(CFLAGS)
@@ -97,7 +97,7 @@ kimv: $(APP_OBJS)
 	$(CC) $(APP_OBJS) $(LDFLAGS) $(PKG_LIBS) -o $@
 
 TEST_PKGS := libturbojpeg libpng libwebp libwebpdemux libnsgif xkbcommon
-TEST_LIBS := $(shell pkg-config --libs $(TEST_PKGS)) -lm
+TEST_LIBS := $(shell pkg-config --libs $(TEST_PKGS)) -lm -pthread
 
 build/test_kimv: tests/test_kimv.c $(CORE_OBJS)
 	@mkdir -p build

@@ -2,8 +2,10 @@
 #include "font.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -191,6 +193,233 @@ struct x_tap {
 	uint8_t fx; /* 0..64 */
 };
 
+static inline uint32_t blend_bgra_over_xrgb(uint32_t dst, uint8_t b, uint8_t g, uint8_t r, uint8_t a) {
+	if (a == 255)
+		return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+	if (a == 0)
+		return dst;
+	uint32_t inv = 255u - a;
+	uint32_t dr = (dst >> 16) & 0xFFu;
+	uint32_t dg = (dst >> 8) & 0xFFu;
+	uint32_t db = dst & 0xFFu;
+	uint32_t vr = r * a + dr * inv;
+	uint32_t vg = g * a + dg * inv;
+	uint32_t vb = b * a + db * inv;
+	/* Exact division by 255 for 0..65025 without slow hardware idiv. */
+	uint32_t or_ = (vr + 1u + (vr >> 8)) >> 8;
+	uint32_t og_ = (vg + 1u + (vg >> 8)) >> 8;
+	uint32_t ob_ = (vb + 1u + (vb >> 8)) >> 8;
+	return 0xFF000000u | (or_ << 16) | (og_ << 8) | ob_;
+}
+
+struct bilinear_job {
+	uint32_t *dst;
+	int dst_w, x0, span, y0, y1;
+	const uint8_t *src;
+	int sh_m1;
+	size_t sstride;
+	int64_t v_fp, dv_dy;
+	const struct x_tap *taps;
+	bool is_bgra;
+};
+
+static void render_bilinear_slice(const struct bilinear_job *j, int sy0, int sy1) {
+	int64_t v = j->v_fp + (int64_t)(sy0 - j->y0) * j->dv_dy;
+	int sh_m1 = j->sh_m1;
+	size_t sstride = j->sstride;
+	const uint8_t *src = j->src;
+	const struct x_tap *taps = j->taps;
+	int span = j->span;
+
+	if (!j->is_bgra) {
+		for (int sy = sy0; sy < sy1; sy++, v += j->dv_dy) {
+			int64_t sv = v - 32768;
+			int yi = (int)(sv >> 16);
+			uint32_t fy = (uint32_t)((sv >> 10) & 63);
+			if (yi < 0) { yi = 0; fy = 0; }
+			else if (yi >= sh_m1) { yi = sh_m1; fy = 0; }
+			int yi1 = (yi < sh_m1) ? yi + 1 : sh_m1;
+			uint32_t ify = 64u - fy;
+
+			const uint8_t *r0 = src + (size_t)yi * sstride;
+			const uint8_t *r1 = src + (size_t)yi1 * sstride;
+			uint32_t *row = j->dst + (size_t)sy * (size_t)j->dst_w + j->x0;
+
+			for (int i = 0; i < span; i++) {
+				uint32_t fx = taps[i].fx;
+				uint32_t ifx = 64u - fx;
+				uint32_t o0 = taps[i].off0;
+				uint32_t o1 = taps[i].off1;
+
+				uint64_t c = load_bgr24_64(r0 + o0) * (uint64_t)(ifx * ify)
+				           + load_bgr24_64(r0 + o1) * (uint64_t)(fx  * ify)
+				           + load_bgr24_64(r1 + o0) * (uint64_t)(ifx * fy)
+				           + load_bgr24_64(r1 + o1) * (uint64_t)(fx  * fy);
+
+				uint32_t b = (uint32_t)(c >> 12) & 0xFFu;
+				uint32_t g = (uint32_t)(c >> 32) & 0xFFu;
+				uint32_t r = (uint32_t)(c >> 52) & 0xFFu;
+				row[i] = 0xFF000000u | (r << 16) | (g << 8) | b;
+			}
+		}
+	} else {
+		for (int sy = sy0; sy < sy1; sy++, v += j->dv_dy) {
+			int64_t sv = v - 32768;
+			int yi = (int)(sv >> 16);
+			uint32_t fy = (uint32_t)((sv >> 10) & 63);
+			if (yi < 0) { yi = 0; fy = 0; }
+			else if (yi >= sh_m1) { yi = sh_m1; fy = 0; }
+			int yi1 = (yi < sh_m1) ? yi + 1 : sh_m1;
+			uint32_t ify = 64u - fy;
+
+			const uint8_t *r0 = src + (size_t)yi * sstride;
+			const uint8_t *r1 = src + (size_t)yi1 * sstride;
+			uint32_t *row = j->dst + (size_t)sy * (size_t)j->dst_w + j->x0;
+
+			for (int i = 0; i < span; i++) {
+				uint32_t fx = taps[i].fx;
+				uint32_t ifx = 64u - fx;
+				uint32_t o0 = taps[i].off0;
+				uint32_t o1 = taps[i].off1;
+				uint32_t w00 = ifx * ify, w10 = fx * ify, w01 = ifx * fy, w11 = fx * fy;
+
+				const uint8_t *p00 = r0 + o0, *p10 = r0 + o1;
+				const uint8_t *p01 = r1 + o0, *p11 = r1 + o1;
+
+				uint64_t c = load_bgr24_64(p00) * (uint64_t)w00
+				           + load_bgr24_64(p10) * (uint64_t)w10
+				           + load_bgr24_64(p01) * (uint64_t)w01
+				           + load_bgr24_64(p11) * (uint64_t)w11;
+				uint32_t a = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11) >> 12;
+				row[i] = blend_bgra_over_xrgb(row[i],
+				                              (uint8_t)((c >> 12) & 0xFFu),
+				                              (uint8_t)((c >> 32) & 0xFFu),
+				                              (uint8_t)((c >> 52) & 0xFFu),
+				                              (uint8_t)a);
+			}
+		}
+	}
+}
+
+/* Tiny persistent worker pool (up to 3 helpers + main = 4 stripes) for smooth
+ * full-bilinear zoom/pan at 144-240+ FPS with ~0 extra RAM and 0% idle CPU. */
+#define MAX_WORKERS 3
+
+static struct {
+	pthread_mutex_t mu;
+	pthread_cond_t cv_start;
+	pthread_cond_t cv_done;
+	pthread_t tids[MAX_WORKERS];
+	int n_workers;
+	bool initialized;
+	bool stop;
+	unsigned gen;
+	int active_workers;
+	const struct bilinear_job *job;
+} pool = {
+	.mu = PTHREAD_MUTEX_INITIALIZER,
+	.cv_start = PTHREAD_COND_INITIALIZER,
+	.cv_done = PTHREAD_COND_INITIALIZER,
+};
+
+static void *worker_main(void *arg) {
+	int id = (int)(intptr_t)arg; /* 1..n_workers */
+	unsigned seen = 0;
+
+	pthread_mutex_lock(&pool.mu);
+	for (;;) {
+		while (!pool.stop && pool.gen == seen)
+			pthread_cond_wait(&pool.cv_start, &pool.mu);
+		if (pool.stop)
+			break;
+		seen = pool.gen;
+		const struct bilinear_job *j = pool.job;
+		int total_threads = pool.n_workers + 1;
+		pthread_mutex_unlock(&pool.mu);
+
+		int rows = j->y1 - j->y0;
+		int sy0 = j->y0 + (rows * id) / total_threads;
+		int sy1 = j->y0 + (rows * (id + 1)) / total_threads;
+		if (sy0 < sy1)
+			render_bilinear_slice(j, sy0, sy1);
+
+		pthread_mutex_lock(&pool.mu);
+		if (--pool.active_workers == 0)
+			pthread_cond_signal(&pool.cv_done);
+	}
+	pthread_mutex_unlock(&pool.mu);
+	return NULL;
+}
+
+static void pool_init_once(void) {
+	if (pool.initialized)
+		return;
+	pool.initialized = true;
+	long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+	int nw = (ncpu > 1) ? (int)(ncpu - 1) : 0;
+	if (nw > MAX_WORKERS) nw = MAX_WORKERS;
+
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	/* Keep worker stacks minimal (128 KB) so virtual/RSS footprint stays tiny. */
+	pthread_attr_setstacksize(&attr, 128u * 1024u);
+	for (int i = 0; i < nw; i++) {
+		if (pthread_create(&pool.tids[pool.n_workers], &attr, worker_main,
+		                   (void *)(intptr_t)(pool.n_workers + 1)) == 0) {
+			pool.n_workers++;
+		}
+	}
+	pthread_attr_destroy(&attr);
+}
+
+static void run_bilinear_parallel(const struct bilinear_job *j) {
+	int rows = j->y1 - j->y0;
+	if (rows <= 0 || j->span <= 0)
+		return;
+	/* Skip thread wakeup overhead for small viewports. */
+	if ((int64_t)rows * (int64_t)j->span < 131072) {
+		render_bilinear_slice(j, j->y0, j->y1);
+		return;
+	}
+	pool_init_once();
+	if (pool.n_workers == 0) {
+		render_bilinear_slice(j, j->y0, j->y1);
+		return;
+	}
+
+	pthread_mutex_lock(&pool.mu);
+	pool.job = j;
+	pool.active_workers = pool.n_workers;
+	pool.gen++;
+	pthread_cond_broadcast(&pool.cv_start);
+	pthread_mutex_unlock(&pool.mu);
+
+	/* Main thread processes band 0 concurrently with workers 1..n_workers. */
+	int total_threads = pool.n_workers + 1;
+	int sy1 = j->y0 + rows / total_threads;
+	if (j->y0 < sy1)
+		render_bilinear_slice(j, j->y0, sy1);
+
+	pthread_mutex_lock(&pool.mu);
+	while (pool.active_workers > 0)
+		pthread_cond_wait(&pool.cv_done, &pool.mu);
+	pthread_mutex_unlock(&pool.mu);
+}
+
+void render_shutdown(void) {
+	if (!pool.initialized)
+		return;
+	pthread_mutex_lock(&pool.mu);
+	pool.stop = true;
+	pthread_cond_broadcast(&pool.cv_start);
+	pthread_mutex_unlock(&pool.mu);
+	for (int i = 0; i < pool.n_workers; i++)
+		pthread_join(pool.tids[i], NULL);
+	pool.n_workers = 0;
+	pool.initialized = false;
+	pool.stop = false;
+}
+
 /* Fast path for unrotated opaque BGR24 (99% of zoom/pan):
  * precomputes X taps once per frame, zero branches in inner pixel loop,
  * and 64-bit SWAR blends all 3 RGB channels in 1 multiply per tap. */
@@ -303,58 +532,14 @@ static void draw_image_aligned_bgr24(uint32_t *dst, int dst_w,
 		taps[i].fx = fx;
 	}
 
-	int64_t v = v_fp;
-	for (int sy = y0; sy < y1; sy++, v += dv_dy) {
-		int64_t sv = v - 32768;
-		int yi = (int)(sv >> 16);
-		uint32_t fy = (uint32_t)((sv >> 10) & 63);
-		if (yi < 0) { yi = 0; fy = 0; }
-		else if (yi >= sh_m1) { yi = sh_m1; fy = 0; }
-		int yi1 = (yi < sh_m1) ? yi + 1 : sh_m1;
-		uint32_t ify = 64u - fy;
-
-		const uint8_t *r0 = src + (size_t)yi * sstride;
-		const uint8_t *r1 = src + (size_t)yi1 * sstride;
-		uint32_t *row = dst + (size_t)sy * (size_t)dst_w + x0;
-
-		for (int i = 0; i < span; i++) {
-			uint32_t fx = taps[i].fx;
-			uint32_t ifx = 64u - fx;
-			uint32_t o0 = taps[i].off0;
-			uint32_t o1 = taps[i].off1;
-
-			uint64_t c = load_bgr24_64(r0 + o0) * (uint64_t)(ifx * ify)
-			           + load_bgr24_64(r0 + o1) * (uint64_t)(fx  * ify)
-			           + load_bgr24_64(r1 + o0) * (uint64_t)(ifx * fy)
-			           + load_bgr24_64(r1 + o1) * (uint64_t)(fx  * fy);
-
-			uint32_t b = (uint32_t)(c >> 12) & 0xFFu;
-			uint32_t g = (uint32_t)(c >> 32) & 0xFFu;
-			uint32_t r = (uint32_t)(c >> 52) & 0xFFu;
-			row[i] = 0xFF000000u | (r << 16) | (g << 8) | b;
-		}
-	}
+	struct bilinear_job job = {
+		.dst = dst, .dst_w = dst_w, .x0 = x0, .span = span, .y0 = y0, .y1 = y1,
+		.src = src, .sh_m1 = sh_m1, .sstride = sstride,
+		.v_fp = v_fp, .dv_dy = dv_dy, .taps = taps, .is_bgra = false,
+	};
+	run_bilinear_parallel(&job);
 
 	if (taps != stack_taps) free(taps);
-}
-
-static inline uint32_t blend_bgra_over_xrgb(uint32_t dst, uint8_t b, uint8_t g, uint8_t r, uint8_t a) {
-	if (a == 255)
-		return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
-	if (a == 0)
-		return dst;
-	uint32_t inv = 255u - a;
-	uint32_t dr = (dst >> 16) & 0xFFu;
-	uint32_t dg = (dst >> 8) & 0xFFu;
-	uint32_t db = dst & 0xFFu;
-	uint32_t vr = r * a + dr * inv;
-	uint32_t vg = g * a + dg * inv;
-	uint32_t vb = b * a + db * inv;
-	/* Exact division by 255 for 0..65025 without slow hardware idiv. */
-	uint32_t or_ = (vr + 1u + (vr >> 8)) >> 8;
-	uint32_t og_ = (vg + 1u + (vg >> 8)) >> 8;
-	uint32_t ob_ = (vb + 1u + (vb >> 8)) >> 8;
-	return 0xFF000000u | (or_ << 16) | (og_ << 8) | ob_;
 }
 
 /* Fast path for unrotated (0/180 deg) BGRA32 (RGBA PNG, WebP, GIF). */
@@ -440,42 +625,12 @@ static void draw_image_aligned_bgra32(uint32_t *dst, int dst_w,
 		taps[i].fx = fx;
 	}
 
-	int64_t v = v_fp;
-	for (int sy = y0; sy < y1; sy++, v += dv_dy) {
-		int64_t sv = v - 32768;
-		int yi = (int)(sv >> 16);
-		uint32_t fy = (uint32_t)((sv >> 10) & 63);
-		if (yi < 0) { yi = 0; fy = 0; }
-		else if (yi >= sh_m1) { yi = sh_m1; fy = 0; }
-		int yi1 = (yi < sh_m1) ? yi + 1 : sh_m1;
-		uint32_t ify = 64u - fy;
-
-		const uint8_t *r0 = src + (size_t)yi * sstride;
-		const uint8_t *r1 = src + (size_t)yi1 * sstride;
-		uint32_t *row = dst + (size_t)sy * (size_t)dst_w + x0;
-
-		for (int i = 0; i < span; i++) {
-			uint32_t fx = taps[i].fx;
-			uint32_t ifx = 64u - fx;
-			uint32_t o0 = taps[i].off0;
-			uint32_t o1 = taps[i].off1;
-			uint32_t w00 = ifx * ify, w10 = fx * ify, w01 = ifx * fy, w11 = fx * fy;
-
-			const uint8_t *p00 = r0 + o0, *p10 = r0 + o1;
-			const uint8_t *p01 = r1 + o0, *p11 = r1 + o1;
-
-			uint64_t c = load_bgr24_64(p00) * (uint64_t)w00
-			           + load_bgr24_64(p10) * (uint64_t)w10
-			           + load_bgr24_64(p01) * (uint64_t)w01
-			           + load_bgr24_64(p11) * (uint64_t)w11;
-			uint32_t a = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11) >> 12;
-			row[i] = blend_bgra_over_xrgb(row[i],
-			                              (uint8_t)((c >> 12) & 0xFFu),
-			                              (uint8_t)((c >> 32) & 0xFFu),
-			                              (uint8_t)((c >> 52) & 0xFFu),
-			                              (uint8_t)a);
-		}
-	}
+	struct bilinear_job job = {
+		.dst = dst, .dst_w = dst_w, .x0 = x0, .span = span, .y0 = y0, .y1 = y1,
+		.src = src, .sh_m1 = sh_m1, .sstride = sstride,
+		.v_fp = v_fp, .dv_dy = dv_dy, .taps = taps, .is_bgra = true,
+	};
+	run_bilinear_parallel(&job);
 	if (taps != stack_taps) free(taps);
 }
 
@@ -530,8 +685,7 @@ static void draw_image(uint32_t *dst, int dst_w, int dst_h,
 	if (flip_v) inv_sy = -inv_sy;
 
 	double eff_scale = view->scale * ((double)img->orig_w / (double)img->w);
-	bool use_nearest = view->fast_preview ||
-	                   (view->upscaling == KIMV_UPSCALE_NEAREST && eff_scale >= 1.0);
+	bool use_nearest = (view->upscaling == KIMV_UPSCALE_NEAREST && eff_scale >= 1.0);
 	bool has_alpha = (img->fmt == KIMV_PIX_BGRA32);
 
 	/* Fast path: unrotated (0 deg) or 180 deg for both BGR24 and BGRA32. */

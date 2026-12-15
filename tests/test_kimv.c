@@ -308,6 +308,19 @@ static void test_renderer(const char *dir) {
 	view_reset(&view, &img, W, H);
 	render_frame(fb, W, H, &img, &view, &ov, "rotated", false, NULL, -1);
 
+	/* Exercise multi-threaded bilinear fast path (>= 131072 pixels) */
+	int LW = 640, LH = 480;
+	uint32_t *lfb = calloc((size_t)LW * (size_t)LH, sizeof(uint32_t));
+	assert(lfb != NULL);
+	view.rotation = 0.0;
+	view.scaling = KIMV_SCALE_FULL;
+	view.upscaling = KIMV_UPSCALE_LINEAR;
+	view_reset(&view, &img, LW, LH);
+	render_frame(lfb, LW, LH, &img, &view, NULL, NULL, false, NULL, -1);
+	uint32_t lcpx = lfb[(LH / 2) * LW + (LW / 2)];
+	assert((lcpx & 0xFFFFFFu) == ((200u << 16) | (100u << 8) | 50u));
+	free(lfb);
+
 	free(fb);
 	image_free(&img);
 	printf("[PASS] renderer (scaling, nearest/bilinear, rotation, checks, overlay, cmd bar)\n");
@@ -458,6 +471,7 @@ int main(void) {
 		snprintf(p, sizeof(p), "%s/%s", dir, files[i]);
 		unlink(p);
 	}
+	render_shutdown();
 	rmdir(dir);
 	printf("All kimv tests passed.\n");
 	return 0;

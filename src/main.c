@@ -208,7 +208,6 @@ static void exec_single_command(const char *raw, void *ud) {
 		if (sscanf(args, "%lf %lf", &dx, &dy) == 2) {
 			view_pan(&app->view, dx, dy);
 			view_clamp_pan(&app->view, &app->img, win_w, win_h);
-			app->refine_at_ms = now_ms() + 120;
 			app->dirty = true;
 		}
 	} else if (strcmp(verb, "zoom") == 0) {
@@ -505,7 +504,6 @@ static void on_pointer_drag(void *ud, double dx, double dy) {
 	view_pan(&app->view, dx, dy);
 	view_clamp_pan(&app->view, &app->img,
 	               wl_phys_width(app->wl), wl_phys_height(app->wl));
-	app->refine_at_ms = now_ms() + 120;
 	app->dirty = true;
 }
 
@@ -647,13 +645,11 @@ static void redraw(struct app *app) {
 	if (app->cmd_mode)
 		snprintf(cmd_disp, sizeof(cmd_disp), ":%s", app->cmd_buf);
 
-	app->view.fast_preview = (app->refine_at_ms > 0 && now_ms() < app->refine_at_ms);
 	render_frame(dst, w, h,
 	             app->has_image ? &app->img : NULL,
 	             &app->view,
 	             &app->cfg.overlay, ov_text,
 	             app->cmd_mode, cmd_disp, app->cmd_cursor + 1);
-	app->view.fast_preview = false;
 	wl_end_frame(app->wl);
 	app->dirty = false;
 }
@@ -899,10 +895,11 @@ int main(int argc, char **argv) {
 		tnow = now_ms();
 		if (app.refine_at_ms > 0 && tnow >= app.refine_at_ms) {
 			app.refine_at_ms = 0;
-			if (app.has_image && view_needs_fullres(&app.view, &app.img))
+			if (app.has_image && view_needs_fullres(&app.view, &app.img)) {
 				image_upgrade_fullres(&app.img, list_current(&app.list));
+				app.dirty = true;
+			}
 			update_title(&app);
-			app.dirty = true;
 		}
 		if (app.has_image && app.img.is_animated && app.img.playing &&
 		    app.next_anim_ms > 0 && tnow >= app.next_anim_ms) {
@@ -930,6 +927,7 @@ int main(int argc, char **argv) {
 	}
 	if (app.inotify_fd >= 0)
 		close(app.inotify_fd);
+	render_shutdown();
 	image_free(&app.img);
 	wl_destroy(app.wl);
 	list_free(&app.list);

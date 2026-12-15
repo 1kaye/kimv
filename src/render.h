@@ -26,7 +26,6 @@ struct kimv_view {
 	bool flip_h, flip_v;
 	enum kimv_scaling scaling;
 	enum kimv_upscaling upscaling;
-	bool fast_preview;     /* temporary nearest pass during active drag/zoom */
 	bool bg_checks;
 	uint32_t bg_rgb;
 	double init_pan_x;     /* 0.0..1.0, default 0.5 */
@@ -59,5 +58,7 @@ void render_frame(uint32_t *dst, int dst_w, int dst_h,
                   const struct kimv_image *img, const struct kimv_view *view,
                   const struct kimv_overlay_style *ov, const char *overlay_text,
                   bool cmd_active, const char *cmd_text, int cmd_cursor);
+
+void render_shutdown(void);
 
 #endif
