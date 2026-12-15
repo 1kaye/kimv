@@ -14,7 +14,7 @@ Measured live on Umbriel Wayland opening the same **4K JPEG (3840×2160)** with 
 |---|---:|---:|---|
 | **VmRSS** (active RAM) | **17.63 MB** | 182.56 MB | **10.4× lower RAM** |
 | **Peak VmHWM** | **19.02 MB** | 182.56 MB | **9.6× lower peak RAM** |
-| **Linked shared libraries** | **17** | 81 | Zero Mesa/OpenGL, Cairo, Pango, GLib, ICU, C++ |
+| **Linked shared libraries** | **16** | 81 | Zero Mesa/OpenGL, Cairo, Pango, GLib, ICU, C++ |
 | **4K JPEG decode (1280×720)** | **16.1 ms** | — | TurboJPEG DCT downscale (auto-upgrades on zoom) |
 | **4K zoom/pan (1920×1080)** | **2.2 ms (~462 FPS)** | — | Interactive fast path + 120 ms bilinear refine (91 FPS) |
 
@@ -27,7 +27,7 @@ Measured live on Umbriel Wayland opening the same **4K JPEG (3840×2160)** with 
 ## Supported Formats & Features
 - **Formats**: JPEG (with EXIF auto-orientation & DCT scaling), PNG, WebP (static & animated), GIF (animated via `libnsgif`), BMP (24/32-bit BI_RGB), QOI, PPM/PGM (`P3`/`P5`/`P6`), Farbfeld.
 - **Native Wayland**: drag-and-drop files/folders (`wl_data_device`), HiDPI fractional scaling, server-side decorations, compositor-native cursor shapes.
-- **Workflow**: `imv`-compatible CLI flags, INI config (`~/.config/kimv/config`, falls back to `~/.config/imv/config`), `inotify` auto-reload on file change, stdin path piping, and Unix socket IPC (`$XDG_RUNTIME_DIR/kimv-$PID.sock`).
+- **Workflow**: `imv`-compatible CLI flags, TOML config (`~/.config/kimv/config.toml`), `inotify` auto-reload on file change, stdin path piping, and Unix socket IPC (`$XDG_RUNTIME_DIR/kimv-$PID.sock`).
 
 ## Shortcuts & Controls
 
@@ -69,16 +69,27 @@ printf 'next\n' | nc -U "$XDG_RUNTIME_DIR/kimv-$PID.sock"
 
 ## Configuration
 
-Installation places the default config template at `/etc/kimv/config`. On first launch, `kimv` automatically copies it to `~/.config/kimv/config` (or `$XDG_CONFIG_HOME/kimv/config`). Syntax is compatible with `imv(5)` (`[options]`, `[aliases]`, `[binds]`).
+Installation places the commented default TOML config at `/etc/kimv/config.toml`. On first launch, `kimv` automatically copies it to `~/.config/kimv/config.toml` (or `$XDG_CONFIG_HOME/kimv/config.toml`).
 
-```ini
+```toml
 [options]
-# Wayland drag-and-drop onto the kimv window (default: true)
+# Enable Wayland drag-and-drop onto the kimv window (default: true)
 drag_and_drop = true
 
 # When opening a single photo, automatically load sibling images in the same
 # folder so Left/Right arrow keys can step to previous/next photos (default: false)
 browse_directory = false
+
+background = "000000"       # 6-digit hex or "checks"
+scaling_mode = "full"       # "none", "shrink", "full", "crop"
+upscaling_method = "linear" # "linear" or "nearest_neighbour"
+initial_pan = [50, 50]
+
+[aliases]
+# x = "close"
+
+[binds]
+# "<Ctrl+r>" = "rotate by 90"
 ```
 
 ## CLI Options
@@ -105,12 +116,12 @@ kimv [options] [paths...]
 ### Dependencies
 - `gcc` (or `clang`), `make`, `pkg-config`
 - `wayland`, `wayland-protocols`, `libxkbcommon`
-- `libjpeg-turbo`, `libpng`, `libwebp`, `libnsgif`, `libinih`
+- `libjpeg-turbo`, `libpng`, `libwebp`, `libnsgif`
 
 On Arch Linux:
 ```bash
 sudo pacman -S --needed base-devel wayland wayland-protocols libxkbcommon \
-  libjpeg-turbo libpng libwebp libnsgif libinih
+  libjpeg-turbo libpng libwebp libnsgif
 ```
 
 ### Build & Install

@@ -1,0 +1,78 @@
+# Default configuration for kimv (TOML)
+# Installed to /etc/kimv/config.toml and automatically copied to
+# ~/.config/kimv/config.toml on first launch.
+
+[options]
+# Enable Wayland drag-and-drop of image files/folders onto the kimv window (default: true)
+drag_and_drop = true
+
+# When opening a single photo, automatically load sibling images in the same
+# folder so Left/Right arrow keys can step to previous/next photos (default: false)
+browse_directory = false
+
+# Background color: 6-digit hex RGB (e.g. "000000", "1e1e2e") or "checks" (checkerboard)
+background = "000000"
+
+# Initial scaling mode: "none" (100%), "shrink" (downscale only), "full" (fit window), "crop" (fill)
+scaling_mode = "full"
+
+# Upscaling filter: "linear" (smooth bilinear) or "nearest_neighbour" (crisp pixels)
+upscaling_method = "linear"
+
+# Initial logical window size (ignored if your tiling compositor forces window geometry)
+width = 1280
+height = 720
+
+# Start in fullscreen mode (default: false)
+fullscreen = false
+
+# Initial pan/focus position [x, y] in percent 0..100 ([50, 50] = centered)
+initial_pan = [50, 50]
+
+# Wrap around to the first image after the last one when navigating (default: true)
+loop_input = true
+
+# Scan subdirectories recursively when opening folders (default: false)
+recursively = false
+
+# Print remaining open file paths to stdout on exit (default: false)
+list_files_at_exit = false
+
+# Slideshow interval in seconds (0 = disabled)
+slideshow_duration = 0
+
+# Show the status overlay bar on startup (default: false)
+overlay = false
+
+# Place the overlay bar at the bottom instead of the top (default: false)
+overlay_position_bottom = false
+
+# Overlay font scale: "Monospace:16" (1x) or "Monospace:32" (2x for HiDPI)
+overlay_font = "Monospace:16"
+
+# Overlay text & background colors (6-digit hex RGB) and opacity (2-digit hex alpha: 00..ff)
+overlay_text_color = "ffffff"
+overlay_text_alpha = "ff"
+overlay_background_color = "000000"
+overlay_background_alpha = "c3"
+
+# Overlay and window title templates (supports $imv_* / $kimv_* variables)
+# overlay_text = "[${imv_current_index}/${imv_file_count}] ${imv_width}x${imv_height} [${imv_scale}%] ${imv_current_file}"
+# title_text = "kimv - [${imv_current_index}/${imv_file_count}] [${imv_width}x${imv_height}] ${imv_current_file} [${imv_scale}%]"
+
+# Disable all built-in keybindings if you want to define everything yourself (default: false)
+suppress_default_binds = false
+
+[aliases]
+# Add command aliases for the ':' prompt (e.g. bye = "quit")
+# x = "close"
+
+[binds]
+# Override or add custom keybindings (quote keys containing '<...>')
+# Examples:
+# "q" = "quit"
+# "<Left>" = "prev"
+# "<Right>" = "next"
+# "<Ctrl+r>" = "rotate by 90"
+# "gg" = "goto 1"
+# "<Shift+G>" = "goto -1"

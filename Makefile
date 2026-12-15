@@ -5,7 +5,7 @@ DATADIR    ?= $(PREFIX)/share
 SYSCONFDIR ?= /etc
 
 WL_PROTO := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
-PKGS     := wayland-client wayland-cursor xkbcommon libturbojpeg libpng libwebpdecoder libwebpdemux libnsgif inih
+PKGS     := wayland-client wayland-cursor xkbcommon libturbojpeg libpng libwebpdecoder libwebpdemux libnsgif
 PKG_CFLAGS := $(shell pkg-config --cflags $(PKGS))
 PKG_LIBS   := $(shell pkg-config --libs $(PKGS)) -lm
 
@@ -96,7 +96,7 @@ $(OBJ_DIR)/%.o: %.c $(PROTO_HDRS)
 kimv: $(APP_OBJS)
 	$(CC) $(APP_OBJS) $(LDFLAGS) $(PKG_LIBS) -o $@
 
-TEST_PKGS := libturbojpeg libpng libwebp libwebpdemux libnsgif inih xkbcommon
+TEST_PKGS := libturbojpeg libpng libwebp libwebpdemux libnsgif xkbcommon
 TEST_LIBS := $(shell pkg-config --libs $(TEST_PKGS)) -lm
 
 build/test_kimv: tests/test_kimv.c $(CORE_OBJS)
@@ -110,14 +110,14 @@ install: kimv
 	install -Dm755 kimv $(DESTDIR)$(BINDIR)/kimv
 	install -Dm644 assets/kimv.desktop $(DESTDIR)$(DATADIR)/applications/kimv.desktop
 	install -Dm644 assets/kimv.svg $(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/kimv.svg
-	install -Dm644 assets/config $(DESTDIR)$(SYSCONFDIR)/kimv/config
+	install -Dm644 assets/config.toml $(DESTDIR)$(SYSCONFDIR)/kimv/config.toml
 	install -Dm644 LICENSE $(DESTDIR)$(DATADIR)/licenses/kimv/LICENSE
 
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/kimv
 	rm -f $(DESTDIR)$(DATADIR)/applications/kimv.desktop
 	rm -f $(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/kimv.svg
-	rm -f $(DESTDIR)$(SYSCONFDIR)/kimv/config
+	rm -f $(DESTDIR)$(SYSCONFDIR)/kimv/config.toml
 	rm -f $(DESTDIR)$(DATADIR)/licenses/kimv/LICENSE
 
 clean:

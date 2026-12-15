@@ -347,10 +347,136 @@ static inline uint32_t blend_bgra_over_xrgb(uint32_t dst, uint8_t b, uint8_t g, 
 	uint32_t dr = (dst >> 16) & 0xFFu;
 	uint32_t dg = (dst >> 8) & 0xFFu;
 	uint32_t db = dst & 0xFFu;
-	uint32_t or_ = (r * a + dr * inv) / 255u;
-	uint32_t og_ = (g * a + dg * inv) / 255u;
-	uint32_t ob_ = (b * a + db * inv) / 255u;
+	uint32_t vr = r * a + dr * inv;
+	uint32_t vg = g * a + dg * inv;
+	uint32_t vb = b * a + db * inv;
+	/* Exact division by 255 for 0..65025 without slow hardware idiv. */
+	uint32_t or_ = (vr + 1u + (vr >> 8)) >> 8;
+	uint32_t og_ = (vg + 1u + (vg >> 8)) >> 8;
+	uint32_t ob_ = (vb + 1u + (vb >> 8)) >> 8;
 	return 0xFF000000u | (or_ << 16) | (og_ << 8) | ob_;
+}
+
+/* Fast path for unrotated (0/180 deg) BGRA32 (RGBA PNG, WebP, GIF). */
+static void draw_image_aligned_bgra32(uint32_t *dst, int dst_w,
+                                      int x0, int y0, int x1, int y1,
+                                      double cx, double cy,
+                                      double inv_sx, double inv_sy,
+                                      const struct kimv_image *img,
+                                      bool use_nearest) {
+	const uint8_t *src = img->pixels;
+	int sw = img->w;
+	int sh = img->h;
+	int sw_m1 = sw - 1;
+	int sh_m1 = sh - 1;
+	size_t sstride = (size_t)sw * 4u;
+
+	int64_t du_dx = llround(inv_sx * 65536.0);
+	int64_t dv_dy = llround(inv_sy * 65536.0);
+	double u_start = (((double)x0 + 0.5) - cx) * inv_sx + (double)sw * 0.5;
+	double v_start = (((double)y0 + 0.5) - cy) * inv_sy + (double)sh * 0.5;
+	int64_t u_fp = llround(u_start * 65536.0);
+	int64_t v_fp = llround(v_start * 65536.0);
+	int64_t max_u_fp = (int64_t)sw << 16;
+	int64_t max_v_fp = (int64_t)sh << 16;
+
+	while (x0 < x1 && (uint64_t)u_fp >= (uint64_t)max_u_fp) { x0++; u_fp += du_dx; }
+	while (x1 > x0) {
+		int64_t u_last = u_fp + (int64_t)(x1 - x0 - 1) * du_dx;
+		if ((uint64_t)u_last < (uint64_t)max_u_fp) break;
+		x1--;
+	}
+	while (y0 < y1 && (uint64_t)v_fp >= (uint64_t)max_v_fp) { y0++; v_fp += dv_dy; }
+	while (y1 > y0) {
+		int64_t v_last = v_fp + (int64_t)(y1 - y0 - 1) * dv_dy;
+		if ((uint64_t)v_last < (uint64_t)max_v_fp) break;
+		y1--;
+	}
+	int span = x1 - x0;
+	if (span <= 0 || y0 >= y1)
+		return;
+
+	if (use_nearest) {
+		uint32_t stack_x[4096];
+		uint32_t *xoff = (span <= 4096) ? stack_x : malloc((size_t)span * sizeof(uint32_t));
+		if (!xoff) return;
+		int64_t u = u_fp;
+		for (int i = 0; i < span; i++, u += du_dx) {
+			int iu = (int)(u >> 16);
+			if (iu < 0) iu = 0;
+			else if (iu > sw_m1) iu = sw_m1;
+			xoff[i] = (uint32_t)iu * 4u;
+		}
+		int64_t v = v_fp;
+		for (int sy = y0; sy < y1; sy++, v += dv_dy) {
+			int iv = (int)(v >> 16);
+			if (iv < 0) iv = 0;
+			else if (iv > sh_m1) iv = sh_m1;
+			const uint8_t *srow = src + (size_t)iv * sstride;
+			uint32_t *row = dst + (size_t)sy * (size_t)dst_w + x0;
+			for (int i = 0; i < span; i++) {
+				const uint8_t *p = srow + xoff[i];
+				row[i] = blend_bgra_over_xrgb(row[i], p[0], p[1], p[2], p[3]);
+			}
+		}
+		if (xoff != stack_x) free(xoff);
+		return;
+	}
+
+	struct x_tap stack_taps[4096];
+	struct x_tap *taps = (span <= 4096) ? stack_taps : malloc((size_t)span * sizeof(*taps));
+	if (!taps) return;
+
+	int64_t u = u_fp;
+	for (int i = 0; i < span; i++, u += du_dx) {
+		int64_t su = u - 32768;
+		int xi = (int)(su >> 16);
+		uint8_t fx = (uint8_t)((su >> 10) & 63);
+		if (xi < 0) { xi = 0; fx = 0; }
+		else if (xi >= sw_m1) { xi = sw_m1; fx = 0; }
+		int xi1 = (xi < sw_m1) ? xi + 1 : sw_m1;
+		taps[i].off0 = (uint32_t)xi * 4u;
+		taps[i].off1 = (uint32_t)xi1 * 4u;
+		taps[i].fx = fx;
+	}
+
+	int64_t v = v_fp;
+	for (int sy = y0; sy < y1; sy++, v += dv_dy) {
+		int64_t sv = v - 32768;
+		int yi = (int)(sv >> 16);
+		uint32_t fy = (uint32_t)((sv >> 10) & 63);
+		if (yi < 0) { yi = 0; fy = 0; }
+		else if (yi >= sh_m1) { yi = sh_m1; fy = 0; }
+		int yi1 = (yi < sh_m1) ? yi + 1 : sh_m1;
+		uint32_t ify = 64u - fy;
+
+		const uint8_t *r0 = src + (size_t)yi * sstride;
+		const uint8_t *r1 = src + (size_t)yi1 * sstride;
+		uint32_t *row = dst + (size_t)sy * (size_t)dst_w + x0;
+
+		for (int i = 0; i < span; i++) {
+			uint32_t fx = taps[i].fx;
+			uint32_t ifx = 64u - fx;
+			uint32_t o0 = taps[i].off0;
+			uint32_t o1 = taps[i].off1;
+			uint32_t w00 = ifx * ify, w10 = fx * ify, w01 = ifx * fy, w11 = fx * fy;
+
+			const uint8_t *p00 = r0 + o0, *p10 = r0 + o1;
+			const uint8_t *p01 = r1 + o0, *p11 = r1 + o1;
+
+			uint64_t c = load_bgr24_64(p00) * (uint64_t)w00
+			           + load_bgr24_64(p10) * (uint64_t)w10
+			           + load_bgr24_64(p01) * (uint64_t)w01
+			           + load_bgr24_64(p11) * (uint64_t)w11;
+			uint32_t a = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11) >> 12;
+			row[i] = blend_bgra_over_xrgb(row[i],
+			                              (uint8_t)((c >> 12) & 0xFFu),
+			                              (uint8_t)((c >> 32) & 0xFFu),
+			                              (uint8_t)((c >> 52) & 0xFFu),
+			                              (uint8_t)a);
+		}
+	}
+	if (taps != stack_taps) free(taps);
 }
 
 static void draw_image(uint32_t *dst, int dst_w, int dst_h,
@@ -408,8 +534,8 @@ static void draw_image(uint32_t *dst, int dst_w, int dst_h,
 	                   (view->upscaling == KIMV_UPSCALE_NEAREST && eff_scale >= 1.0);
 	bool has_alpha = (img->fmt == KIMV_PIX_BGRA32);
 
-	/* Fast path: unrotated (0 deg) or 180 deg opaque BGR24 -> only fill visible borders! */
-	if (sin_a == 0.0 && !has_alpha) {
+	/* Fast path: unrotated (0 deg) or 180 deg for both BGR24 and BGRA32. */
+	if (sin_a == 0.0) {
 		if (x0 >= x1 || y0 >= y1) {
 			fill_rect_bg(dst, dst_w, 0, 0, dst_w, dst_h, view->bg_checks, view->bg_rgb);
 			return;
@@ -418,19 +544,23 @@ static void draw_image(uint32_t *dst, int dst_w, int dst_h,
 			inv_sx = -inv_sx;
 			inv_sy = -inv_sy;
 		}
-		/* Fill only the 4 margins outside the opaque image rect (0 bandwidth when zoomed in!). */
-		fill_rect_bg(dst, dst_w, 0, 0, dst_w, y0, view->bg_checks, view->bg_rgb);
-		fill_rect_bg(dst, dst_w, 0, y1, dst_w, dst_h, view->bg_checks, view->bg_rgb);
-		fill_rect_bg(dst, dst_w, 0, y0, x0, y1, view->bg_checks, view->bg_rgb);
-		fill_rect_bg(dst, dst_w, x1, y0, dst_w, y1, view->bg_checks, view->bg_rgb);
-		/* Fill 1px safety edges at x0/x1-1/y0/y1-1 if fractional rounding leaves edge gaps. */
-		if (min_x > x0) fill_rect_bg(dst, dst_w, x0, y0, x0 + 1, y1, view->bg_checks, view->bg_rgb);
-		if (max_x < x1) fill_rect_bg(dst, dst_w, x1 - 1, y0, x1, y1, view->bg_checks, view->bg_rgb);
-		if (min_y > y0) fill_rect_bg(dst, dst_w, x0, y0, x1, y0 + 1, view->bg_checks, view->bg_rgb);
-		if (max_y < y1) fill_rect_bg(dst, dst_w, x0, y1 - 1, x1, y1, view->bg_checks, view->bg_rgb);
-
-		draw_image_aligned_bgr24(dst, dst_w, x0, y0, x1, y1,
-		                         cx, cy, inv_sx, inv_sy, img, use_nearest);
+		if (!has_alpha) {
+			/* Fill only the 4 margins outside the opaque image rect. */
+			fill_rect_bg(dst, dst_w, 0, 0, dst_w, y0, view->bg_checks, view->bg_rgb);
+			fill_rect_bg(dst, dst_w, 0, y1, dst_w, dst_h, view->bg_checks, view->bg_rgb);
+			fill_rect_bg(dst, dst_w, 0, y0, x0, y1, view->bg_checks, view->bg_rgb);
+			fill_rect_bg(dst, dst_w, x1, y0, dst_w, y1, view->bg_checks, view->bg_rgb);
+			if (min_x > x0) fill_rect_bg(dst, dst_w, x0, y0, x0 + 1, y1, view->bg_checks, view->bg_rgb);
+			if (max_x < x1) fill_rect_bg(dst, dst_w, x1 - 1, y0, x1, y1, view->bg_checks, view->bg_rgb);
+			if (min_y > y0) fill_rect_bg(dst, dst_w, x0, y0, x1, y0 + 1, view->bg_checks, view->bg_rgb);
+			if (max_y < y1) fill_rect_bg(dst, dst_w, x0, y1 - 1, x1, y1, view->bg_checks, view->bg_rgb);
+			draw_image_aligned_bgr24(dst, dst_w, x0, y0, x1, y1,
+			                         cx, cy, inv_sx, inv_sy, img, use_nearest);
+		} else {
+			fill_rect_bg(dst, dst_w, 0, 0, dst_w, dst_h, view->bg_checks, view->bg_rgb);
+			draw_image_aligned_bgra32(dst, dst_w, x0, y0, x1, y1,
+			                          cx, cy, inv_sx, inv_sy, img, use_nearest);
+		}
 		return;
 	}
 

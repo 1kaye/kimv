@@ -2,7 +2,6 @@
 
 #include <ctype.h>
 #include <errno.h>
-#include <ini.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -244,7 +243,8 @@ static int ini_cb(void *user, const char *section, const char *name, const char 
 			if (h > 0) cfg->height = h;
 		} else if (strcmp(name, "initial_pan") == 0) {
 			double px = 50.0, py = 50.0;
-			if (sscanf(value, "%lf %lf", &px, &py) == 2) {
+			if (sscanf(value, "[ %lf , %lf ]", &px, &py) == 2 ||
+			    sscanf(value, "%lf %lf", &px, &py) == 2) {
 				cfg->init_pan_x = px / 100.0;
 				cfg->init_pan_y = py / 100.0;
 			}
@@ -255,7 +255,7 @@ static int ini_cb(void *user, const char *section, const char *name, const char 
 		} else if (strcmp(name, "overlay") == 0) {
 			parse_bool(value, &cfg->overlay.visible);
 		} else if (strcmp(name, "overlay_text") == 0) {
-			snprintf(cfg->overlay_text, sizeof(cfg->overlay_text), "%s", value);
+			snprintf(cfg->overlay_text, sizeof(cfg->overlay_text), "%.255s", value);
 		} else if (strcmp(name, "overlay_text_color") == 0) {
 			parse_hex_rgb(value, &cfg->overlay.text_rgb);
 		} else if (strcmp(name, "overlay_text_alpha") == 0) {
@@ -289,7 +289,7 @@ static int ini_cb(void *user, const char *section, const char *name, const char 
 		} else if (strcmp(name, "browse_directory") == 0) {
 			parse_bool(value, &cfg->browse_directory);
 		} else if (strcmp(name, "title_text") == 0) {
-			snprintf(cfg->title_text, sizeof(cfg->title_text), "%s", value);
+			snprintf(cfg->title_text, sizeof(cfg->title_text), "%.255s", value);
 		}
 	} else if (strcmp(section, "aliases") == 0) {
 		config_set_alias(cfg, name, value);
@@ -299,16 +299,135 @@ static int ini_cb(void *user, const char *section, const char *name, const char 
 	return 1;
 }
 
+/* Strip trailing # comment outside quotes and trim whitespace. */
+static void toml_strip_comment_and_trim(char *s) {
+	char q = 0;
+	for (size_t i = 0; s[i]; i++) {
+		if (q == '"' && s[i] == '\\' && s[i + 1]) {
+			i++;
+			continue;
+		}
+		if (q == 0 && (s[i] == '"' || s[i] == '\'')) {
+			q = s[i];
+		} else if (q != 0 && s[i] == q) {
+			q = 0;
+		} else if (q == 0 && s[i] == '#') {
+			s[i] = '\0';
+			break;
+		}
+	}
+	size_t n = strlen(s);
+	while (n > 0 && isspace((unsigned char)s[n - 1]))
+		s[--n] = '\0';
+}
+
+/* Parse a TOML key or string token (quoted "..."/'...' or bare). */
+static const char *toml_parse_token(const char *p, char stop_ch, char *out, size_t out_sz) {
+	while (*p && isspace((unsigned char)*p)) p++;
+	size_t oi = 0;
+	if (*p == '"' || *p == '\'') {
+		char q = *p++;
+		while (*p && *p != q) {
+			char c = *p++;
+			if (q == '"' && c == '\\' && *p) {
+				char esc = *p++;
+				if (esc == 'n') c = '\n';
+				else if (esc == 't') c = '\t';
+				else c = esc;
+			}
+			if (oi + 1 < out_sz) out[oi++] = c;
+		}
+		if (*p == q) p++;
+		out[oi] = '\0';
+		while (*p && isspace((unsigned char)*p)) p++;
+		return p;
+	}
+	while (*p && *p != stop_ch) {
+		if (oi + 1 < out_sz) out[oi++] = *p;
+		p++;
+	}
+	while (oi > 0 && isspace((unsigned char)out[oi - 1]))
+		oi--;
+	out[oi] = '\0';
+	return p;
+}
+
+/* shortcut: supports flat [table] headers, strings, bools, numbers, and single-line arrays;
+ * add nested dotted tables or multiline strings only if future options need them. */
+static bool parse_toml_lines(struct kimv_config *cfg, const char *text) {
+	char section[64] = "";
+	const char *p = text;
+	char line[1024];
+
+	while (*p) {
+		size_t len = 0;
+		while (p[len] && p[len] != '\n' && p[len] != '\r')
+			len++;
+		size_t copy = len < sizeof(line) - 1 ? len : sizeof(line) - 1;
+		memcpy(line, p, copy);
+		line[copy] = '\0';
+		p += len;
+		while (*p == '\n' || *p == '\r') p++;
+
+		toml_strip_comment_and_trim(line);
+		char *s = line;
+		while (*s && isspace((unsigned char)*s)) s++;
+		if (*s == '\0')
+			continue;
+
+		if (*s == '[') {
+			char *end = strchr(s + 1, ']');
+			if (!end)
+				continue;
+			*end = '\0';
+			char *t = s + 1;
+			while (*t && isspace((unsigned char)*t)) t++;
+			size_t tl = strlen(t);
+			while (tl > 0 && isspace((unsigned char)t[tl - 1])) t[--tl] = '\0';
+			snprintf(section, sizeof(section), "%s", t);
+			continue;
+		}
+
+		char key[128], val[512];
+		const char *after_key = toml_parse_token(s, '=', key, sizeof(key));
+		if (*after_key != '=' || key[0] == '\0')
+			continue;
+		toml_parse_token(after_key + 1, '\0', val, sizeof(val));
+		ini_cb(cfg, section, key, val);
+	}
+	return true;
+}
+
 bool config_load_file(struct kimv_config *cfg, const char *path) {
 	if (!path || access(path, R_OK) != 0)
 		return false;
-	return ini_parse(path, ini_cb, cfg) == 0;
+	FILE *f = fopen(path, "rb");
+	if (!f)
+		return false;
+	fseek(f, 0, SEEK_END);
+	long sz = ftell(f);
+	if (sz < 0 || sz > 1024 * 1024) {
+		fclose(f);
+		return false;
+	}
+	rewind(f);
+	char *buf = malloc((size_t)sz + 1);
+	if (!buf) {
+		fclose(f);
+		return false;
+	}
+	size_t n = fread(buf, 1, (size_t)sz, f);
+	fclose(f);
+	buf[n] = '\0';
+	bool ok = parse_toml_lines(cfg, buf);
+	free(buf);
+	return ok;
 }
 
-bool config_load_string(struct kimv_config *cfg, const char *ini_str) {
-	if (!ini_str)
+bool config_load_string(struct kimv_config *cfg, const char *toml_str) {
+	if (!toml_str)
 		return false;
-	return ini_parse_string(ini_str, ini_cb, cfg) == 0;
+	return parse_toml_lines(cfg, toml_str);
 }
 
 static void mkdir_p(const char *dir) {
@@ -331,7 +450,7 @@ static void ensure_user_config(const char *dst_dir, const char *dst_file) {
 	FILE *out = fopen(dst_file, "wx");
 	if (!out)
 		return;
-	FILE *src = fopen("/etc/kimv/config", "r");
+	FILE *src = fopen("/etc/kimv/config.toml", "r");
 	if (src) {
 		char buf[1024];
 		size_t n;
@@ -340,10 +459,16 @@ static void ensure_user_config(const char *dst_dir, const char *dst_file) {
 		fclose(src);
 	} else {
 		fputs(
-			"# Default configuration for kimv\n\n"
+			"# Default configuration for kimv (TOML)\n\n"
 			"[options]\n"
-			"drag_and_drop = true\n"
-			"browse_directory = false\n",
+			"# Enable Wayland drag-and-drop of image files/folders onto the kimv window\n"
+			"drag_and_drop = true\n\n"
+			"# Load sibling images in the same folder when opening a single photo (Left/Right next/prev)\n"
+			"browse_directory = false\n\n"
+			"# background = \"000000\"       # 6-digit hex or \"checks\"\n"
+			"# scaling_mode = \"full\"       # \"none\", \"shrink\", \"full\", \"crop\"\n"
+			"# upscaling_method = \"linear\" # \"linear\" or \"nearest_neighbour\"\n"
+			"# overlay = false\n",
 			out);
 	}
 	fclose(out);
@@ -360,20 +485,16 @@ void config_load_default_files(struct kimv_config *cfg) {
 
 	if (xdg && xdg[0]) {
 		snprintf(dir, sizeof(dir), "%s/kimv", xdg);
-		snprintf(path, sizeof(path), "%s/config", dir);
+		snprintf(path, sizeof(path), "%s/config.toml", dir);
 		ensure_user_config(dir, path);
-		if (config_load_file(cfg, path)) goto apply_defaults;
-		snprintf(path, sizeof(path), "%s/imv/config", xdg);
 		if (config_load_file(cfg, path)) goto apply_defaults;
 	} else if (home && home[0]) {
 		snprintf(dir, sizeof(dir), "%s/.config/kimv", home);
-		snprintf(path, sizeof(path), "%s/config", dir);
+		snprintf(path, sizeof(path), "%s/config.toml", dir);
 		ensure_user_config(dir, path);
 		if (config_load_file(cfg, path)) goto apply_defaults;
-		snprintf(path, sizeof(path), "%s/.config/imv/config", home);
-		if (config_load_file(cfg, path)) goto apply_defaults;
 	}
-	config_load_file(cfg, "/etc/kimv/config");
+	config_load_file(cfg, "/etc/kimv/config.toml");
 
 apply_defaults:
 	if (!cfg->suppress_default_binds) {

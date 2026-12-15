@@ -25,7 +25,7 @@ void wl_destroy(struct kimv_wl *wl);
 
 int  wl_get_fd(struct kimv_wl *wl);
 bool wl_is_configured(const struct kimv_wl *wl);
-bool wl_frame_pending(const struct kimv_wl *wl);
+bool wl_can_draw(const struct kimv_wl *wl);
 int  wl_phys_width(const struct kimv_wl *wl);
 int  wl_phys_height(const struct kimv_wl *wl);
 int  wl_scale_120(const struct kimv_wl *wl);

@@ -327,27 +327,37 @@ static void test_config_and_list(const char *dir) {
 	config_init(&cfg);
 	assert(cfg.drag_and_drop == true);
 	assert(cfg.browse_directory == false);
-	const char *ini =
-		"[options]\n"
-		"background = checks\n"
-		"scaling_mode = shrink\n"
+	const char *toml =
+		"# TOML test config\n"
+		"[options] # inline comment\n"
+		"background = \"checks\" # checkerboard\n"
+		"scaling_mode = 'shrink'\n"
+		"initial_pan = [25, 75]\n"
 		"overlay = true\n"
 		"loop_input = false\n"
 		"drag_and_drop = false\n"
 		"browse_directory = true\n"
 		"[aliases]\n"
-		"bye = quit\n"
+		"bye = \"quit\"\n"
 		"[binds]\n"
-		"gg = goto 1\n"
-		"<Ctrl+r> = rotate by 90\n";
-	assert(config_load_string(&cfg, ini));
+		"gg = \"goto 1\"\n"
+		"\"<Ctrl+r>\" = \"rotate by 90\"\n";
+	assert(config_load_string(&cfg, toml));
 	assert(cfg.bg_checks == true);
 	assert(cfg.scaling == KIMV_SCALE_SHRINK);
+	assert(fabs(cfg.init_pan_x - 0.25) < 1e-6 && fabs(cfg.init_pan_y - 0.75) < 1e-6);
 	assert(cfg.overlay.visible == true);
 	assert(cfg.loop_input == false);
 	assert(cfg.drag_and_drop == false);
 	assert(cfg.browse_directory == true);
 	assert(strcmp(config_resolve_alias(&cfg, "bye"), "quit") == 0);
+
+	/* Ensure shipped assets/config.toml parses cleanly */
+	struct kimv_config shipped;
+	config_init(&shipped);
+	assert(config_load_file(&shipped, "assets/config.toml"));
+	assert(shipped.drag_and_drop == true && shipped.browse_directory == false);
+	config_free(&shipped);
 
 	/* Key sequence matching */
 	const char *cmd = NULL;

@@ -843,7 +843,9 @@ void wl_destroy(struct kimv_wl *wl) {
 
 int  wl_get_fd(struct kimv_wl *wl)         { return wl_display_get_fd(wl->display); }
 bool wl_is_configured(const struct kimv_wl *wl) { return wl->configured; }
-bool wl_frame_pending(const struct kimv_wl *wl) { return wl->frame_pending; }
+bool wl_can_draw(const struct kimv_wl *wl) {
+	return wl->configured && !wl->frame_pending && (!wl->slots[0].busy || !wl->slots[1].busy);
+}
 int  wl_phys_width(const struct kimv_wl *wl)    { return wl->phys_w; }
 int  wl_phys_height(const struct kimv_wl *wl)   { return wl->phys_h; }
 int  wl_scale_120(const struct kimv_wl *wl)     { return wl->scale_120; }

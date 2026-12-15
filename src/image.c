@@ -151,6 +151,58 @@ static void parse_jpeg_exif_orientation(const uint8_t *data, size_t len,
 	}
 }
 
+/* Apply EXIF orientation (1..8) once on load so portrait photos hit the fast
+ * horizontal cache-friendly renderer path at full speed. */
+static void apply_exif_orientation(struct kimv_image *img) {
+	if (img->exif_rot == 0 && !img->exif_flip_h)
+		return;
+	int sw = img->w, sh = img->h;
+	int bpp = (int)img->fmt;
+	bool swap_wh = (img->exif_rot == 90 || img->exif_rot == 270);
+	int dw = swap_wh ? sh : sw;
+	int dh = swap_wh ? sw : sh;
+
+	size_t nbytes = 0;
+	uint8_t *dst = alloc_pixels(dw, dh, bpp, &nbytes);
+	if (!dst)
+		return;
+
+	const uint8_t *src = img->pixels;
+	size_t sstride = (size_t)sw * (size_t)bpp;
+	size_t dstride = (size_t)dw * (size_t)bpp;
+	int rot = img->exif_rot;
+	bool fliph = img->exif_flip_h;
+
+	for (int sy = 0; sy < sh; sy++) {
+		const uint8_t *srow = src + (size_t)sy * sstride;
+		for (int sx = 0; sx < sw; sx++) {
+			int tx = fliph ? (sw - 1 - sx) : sx;
+			int dx, dy;
+			if (rot == 90)       { dx = sh - 1 - sy; dy = tx; }
+			else if (rot == 180) { dx = sw - 1 - tx; dy = sh - 1 - sy; }
+			else if (rot == 270) { dx = sy;          dy = sw - 1 - tx; }
+			else                 { dx = tx;          dy = sy; }
+			uint8_t *dp = dst + (size_t)dy * dstride + (size_t)dx * (size_t)bpp;
+			const uint8_t *sp = srow + (size_t)sx * (size_t)bpp;
+			dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2];
+			if (bpp == 4) dp[3] = sp[3];
+		}
+	}
+
+	munmap(img->pixels, img->pixels_bytes);
+	img->pixels = dst;
+	img->pixels_bytes = nbytes;
+	img->w = dw;
+	img->h = dh;
+	if (swap_wh) {
+		int tmp = img->orig_w;
+		img->orig_w = img->orig_h;
+		img->orig_h = tmp;
+	}
+	img->exif_rot = 0;
+	img->exif_flip_h = false;
+}
+
 static bool load_jpeg(struct kimv_image *img, const uint8_t *data, size_t size,
                       int target_w, int target_h) {
 	tjhandle tj = tjInitDecompress();
@@ -164,12 +216,19 @@ static bool load_jpeg(struct kimv_image *img, const uint8_t *data, size_t size,
 		return false;
 	}
 
+	int exif_rot = 0;
+	bool exif_flip_h = false;
+	parse_jpeg_exif_orientation(data, size, &exif_rot, &exif_flip_h);
+	bool swap_wh = (exif_rot == 90 || exif_rot == 270);
+	int eff_tw = swap_wh ? target_h : target_w;
+	int eff_th = swap_wh ? target_w : target_h;
+
 	int dec_w = orig_w;
 	int dec_h = orig_h;
 	bool downscaled = false;
 
 	/* Use TurboJPEG DCT scaling when opening huge JPEGs to drastically cut RAM. */
-	if (target_w > 0 && target_h > 0) {
+	if (eff_tw > 0 && eff_th > 0) {
 		int num_sf = 0;
 		tjscalingfactor *sfs = tjGetScalingFactors(&num_sf);
 		if (sfs && num_sf > 0) {
@@ -179,7 +238,7 @@ static bool load_jpeg(struct kimv_image *img, const uint8_t *data, size_t size,
 					continue;
 				int sw = TJSCALED(orig_w, sfs[i]);
 				int sh = TJSCALED(orig_h, sfs[i]);
-				if (sw >= target_w && sh >= target_h &&
+				if ((sw >= eff_tw || sh >= eff_th) &&
 				    (uint64_t)sw * sh < (uint64_t)best_w * best_h) {
 					best_w = sw;
 					best_h = sh;
@@ -214,7 +273,9 @@ static bool load_jpeg(struct kimv_image *img, const uint8_t *data, size_t size,
 	img->orig_h = orig_h;
 	img->fmt = KIMV_PIX_BGR24;
 	img->is_downscaled = downscaled;
-	parse_jpeg_exif_orientation(data, size, &img->exif_rot, &img->exif_flip_h);
+	img->exif_rot = exif_rot;
+	img->exif_flip_h = exif_flip_h;
+	apply_exif_orientation(img);
 	return true;
 }
 

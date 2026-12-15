@@ -110,6 +110,7 @@ static void load_current_image(struct app *app, bool preserve_view) {
 	image_free(&app->img);
 	app->has_image = false;
 	app->next_anim_ms = 0;
+	app->refine_at_ms = 0;
 
 	/* Skip unreadable/corrupt files automatically while advancing through list. */
 	int target_w = app->wl ? wl_phys_width(app->wl) : app->cfg.width;
@@ -591,8 +592,9 @@ static void handle_ipc(struct app *app) {
 		int cfd = accept4(app->ipc_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
 		if (cfd < 0)
 			break;
+		struct pollfd pfd = { .fd = cfd, .events = POLLIN };
 		char buf[1024];
-		ssize_t n = read(cfd, buf, sizeof(buf) - 1);
+		ssize_t n = (poll(&pfd, 1, 50) > 0) ? read(cfd, buf, sizeof(buf) - 1) : -1;
 		close(cfd);
 		if (n > 0) {
 			buf[n] = '\0';
@@ -608,13 +610,21 @@ static void handle_ipc(struct app *app) {
 }
 
 static void handle_inotify(struct app *app) {
-	char buf[512] __attribute__((aligned(8)));
+	char buf[1024] __attribute__((aligned(__alignof__(struct inotify_event))));
 	bool reload = false;
 	for (;;) {
 		ssize_t n = read(app->inotify_fd, buf, sizeof(buf));
 		if (n <= 0)
 			break;
-		reload = true;
+		for (char *p = buf; p < buf + n; ) {
+			const struct inotify_event *ev = (const struct inotify_event *)p;
+			/* Ignore IN_IGNORED emitted when inotify_rm_watch() removes the previous image watch. */
+			if (ev->wd == app->watch_wd &&
+			    (ev->mask & (IN_CLOSE_WRITE | IN_MODIFY | IN_MOVE_SELF)) != 0) {
+				reload = true;
+			}
+			p += sizeof(*ev) + ev->len;
+		}
 	}
 	if (reload && app->has_image)
 		load_current_image(app, true);
@@ -816,11 +826,16 @@ int main(int argc, char **argv) {
 		app.dirty = true;
 
 	while (!app.quit) {
-		if (app.dirty && wl_is_configured(app.wl) && !wl_frame_pending(app.wl))
+		if (app.dirty && wl_can_draw(app.wl))
 			redraw(&app);
 
 		if (!wl_prepare_read(app.wl))
 			break;
+		/* If wl_prepare_read dispatched frame_done/release/input, redraw immediately before polling. */
+		if (app.dirty && wl_can_draw(app.wl)) {
+			wl_finish_read(app.wl, false);
+			continue;
+		}
 
 		int timeout = -1;
 		int rep_ms = wl_next_repeat_ms(app.wl);
