@@ -37,7 +37,7 @@ OBJ_DIR   := build/obj
 APP_OBJS  := $(APP_SRCS:%.c=$(OBJ_DIR)/%.o) $(PROTOS:%.c=$(OBJ_DIR)/%.o)
 CORE_OBJS := $(CORE_SRCS:%.c=$(OBJ_DIR)/%.o)
 
-.PHONY: all test clean install uninstall
+.PHONY: all test proptest test-asan clean install uninstall
 
 all: kimv
 
@@ -103,8 +103,26 @@ build/test_kimv: tests/test_kimv.c $(CORE_OBJS)
 	@mkdir -p build
 	$(CC) $(ALL_CFLAGS) tests/test_kimv.c $(CORE_OBJS) $(LDFLAGS) $(TEST_LIBS) -o $@
 
-test: build/test_kimv
+build/test_props: tests/test_props.c $(CORE_OBJS)
+	@mkdir -p build
+	$(CC) $(ALL_CFLAGS) tests/test_props.c $(CORE_OBJS) $(LDFLAGS) $(TEST_LIBS) -o $@
+
+proptest: build/test_props
+	./build/test_props
+
+test: build/test_kimv build/test_props
 	./build/test_kimv
+	./build/test_props
+
+ASAN_CFLAGS := -std=c11 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter -Isrc -Ibuild/proto $(PKG_CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
+ASAN_LDFLAGS := -fsanitize=address,undefined
+
+test-asan: $(PROTO_HDRS)
+	@mkdir -p build
+	$(CC) $(ASAN_CFLAGS) tests/test_kimv.c $(CORE_SRCS) $(ASAN_LDFLAGS) $(TEST_LIBS) -o build/test_kimv_asan
+	$(CC) $(ASAN_CFLAGS) tests/test_props.c $(CORE_SRCS) $(ASAN_LDFLAGS) $(TEST_LIBS) -o build/test_props_asan
+	./build/test_kimv_asan
+	./build/test_props_asan
 
 install: kimv
 	install -Dm755 kimv $(DESTDIR)$(BINDIR)/kimv
