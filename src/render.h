@@ -6,40 +6,33 @@
 #include <stdint.h>
 
 enum kimv_scaling {
-	KIMV_SCALE_NONE = 0,
-	KIMV_SCALE_SHRINK,
-	KIMV_SCALE_FULL,
-	KIMV_SCALE_CROP,
-	KIMV_SCALE_COUNT
+	KIMV_SCALE_NONE = 0, KIMV_SCALE_SHRINK, KIMV_SCALE_FULL, KIMV_SCALE_CROP, KIMV_SCALE_COUNT
 };
-
 enum kimv_upscaling {
-	KIMV_UPSCALE_LINEAR = 0,
-	KIMV_UPSCALE_NEAREST,
-	KIMV_UPSCALE_COUNT
+	KIMV_UPSCALE_LINEAR = 0, KIMV_UPSCALE_NEAREST, KIMV_UPSCALE_COUNT
 };
 
 struct kimv_view {
-	double scale;          /* scale relative to img->orig_w / orig_h */
-	double pan_x, pan_y;   /* offset from window center in surface pixels */
-	double rotation;       /* clockwise user rotation in degrees */
-	bool flip_h, flip_v;
+	double scale, pan_x, pan_y, rotation;
+	bool flip_h, flip_v, bg_checks;
 	enum kimv_scaling scaling;
 	enum kimv_upscaling upscaling;
-	bool bg_checks;
 	uint32_t bg_rgb;
-	double init_pan_x;     /* 0.0..1.0, default 0.5 */
-	double init_pan_y;     /* 0.0..1.0, default 0.5 */
+	double init_pan_x, init_pan_y;
 };
 
 struct kimv_overlay_style {
-	bool visible;
-	bool position_bottom;
-	uint32_t text_rgb;
-	uint8_t text_alpha;
-	uint32_t bg_rgb;
-	uint8_t bg_alpha;
+	bool visible, position_bottom;
+	uint32_t text_rgb, bg_rgb;
+	uint8_t text_alpha, bg_alpha;
 	int font_scale;
+};
+
+struct kimv_viewport {
+	bool visible, needs_cpu;
+	int wl_transform;
+	int dst_x, dst_y, dst_w, dst_h;
+	double src_x, src_y, src_w, src_h;
 };
 
 void view_init(struct kimv_view *v);
@@ -52,13 +45,14 @@ bool view_needs_fullres(const struct kimv_view *v, const struct kimv_image *img)
 const char *scaling_mode_name(enum kimv_scaling mode);
 const char *upscaling_mode_name(enum kimv_upscaling mode);
 
-/* Render background, transformed image, optional overlay, and optional command bar
- * into dst (XRGB8888, w*h uint32_t pixels). */
+int view_wl_transform(const struct kimv_view *v, const struct kimv_image *img);
+struct kimv_viewport view_calc_viewport(const struct kimv_view *v, const struct kimv_image *img,
+                                        int log_w, int log_h, int scale_120);
+
 void render_frame(uint32_t *dst, int dst_w, int dst_h,
                   const struct kimv_image *img, const struct kimv_view *view,
                   const struct kimv_overlay_style *ov, const char *overlay_text,
                   bool cmd_active, const char *cmd_text, int cmd_cursor);
 
-void render_shutdown(void);
-
+static inline void render_shutdown(void) {}
 #endif

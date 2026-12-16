@@ -26,7 +26,7 @@ Measured live on Umbriel Wayland opening the same **4K JPEG (3840×2160)** with 
 
 ## Supported Formats & Features
 - **Formats**: JPEG (with EXIF auto-orientation & DCT scaling), PNG, WebP (static & animated), GIF (animated via `libnsgif`), BMP (24/32-bit BI_RGB), QOI, PPM/PGM (`P3`/`P5`/`P6`), Farbfeld.
-- **Native Wayland**: drag-and-drop files/folders (`wl_data_device`), HiDPI fractional scaling, server-side decorations, compositor-native cursor shapes.
+- **Native Wayland**: drag-and-drop files/folders (`wl_data_device`), non-blocking `Ctrl+O` native file chooser (XDG Desktop Portal / `zenity`/`kdialog`/`yad` fallback), HiDPI fractional scaling, server-side decorations, compositor-native cursor shapes.
 - **Workflow**: `imv`-compatible CLI flags, TOML config (`~/.config/kimv/config.toml`), `inotify` auto-reload on file change, stdin path piping, and Unix socket IPC (`$XDG_RUNTIME_DIR/kimv-$PID.sock`).
 
 ## Shortcuts & Controls
@@ -44,6 +44,7 @@ Measured live on Umbriel Wayland opening the same **4K JPEG (3840×2160)** with 
 | `a` | Actual size (`100%`) |
 | `c` | Center image |
 | `r` | Reset zoom, pan, rotation, flip |
+| `Ctrl+o` | Open native file chooser dialog (when `file_dialog = true`) |
 | `Ctrl+r` | Rotate clockwise 90° |
 | `s` / `S` | Cycle scaling mode (`none`/`shrink`/`full`/`crop`) / upscaling (`linear`/`nearest_neighbour`) |
 | `f` | Toggle fullscreen |
@@ -60,7 +61,7 @@ Measured live on Umbriel Wayland opening the same **4K JPEG (3840×2160)** with 
 - **Drag & drop**: Drop image files or folders directly onto the `kimv` window
 
 ### Commands (`:` prompt or IPC socket)
-`quit` (`q`), `next` (`n`), `prev` (`p`), `goto` (`g`), `pan <dx> <dy>`, `zoom <steps|actual>` (`z`), `rotate <by|to> <deg>`, `flip <horizontal|vertical>`, `open [-r] <paths>` (`o`), `close [idx|all]`, `fullscreen`, `overlay`, `center`, `reset`, `next_frame`, `toggle_playing`, `scaling <mode|next>`, `upscaling <method|next>`, `slideshow <+N|-N|N>` (`ss`), `background <checks|RRGGBB>` (`bg`), `bind <keys> <cmds>`, `exec <shell cmd>`.
+`quit` (`q`), `next` (`n`), `prev` (`p`), `goto` (`g`), `pan <dx> <dy>`, `zoom <steps|actual>` (`z`), `rotate <by|to> <deg>`, `flip <horizontal|vertical>`, `open [-r] <paths>` (`o`), `open_dialog`, `close [idx|all]`, `fullscreen`, `overlay`, `center`, `reset`, `next_frame`, `toggle_playing`, `scaling <mode|next>`, `upscaling <method|next>`, `slideshow <+N|-N|N>` (`ss`), `background <checks|RRGGBB>` (`bg`), `bind <keys> <cmds>`, `exec <shell cmd>`.
 
 Send commands to a running instance via IPC:
 ```bash
@@ -75,6 +76,9 @@ Installation places the commented default TOML config at `/etc/kimv/config.toml`
 [options]
 # Enable Wayland drag-and-drop onto the kimv window (default: true)
 drag_and_drop = true
+
+# Enable Ctrl+O native file chooser dialog via XDG Desktop Portal (default: true)
+file_dialog = true
 
 # When opening a single photo, automatically load sibling images in the same
 # folder so Left/Right arrow keys can step to previous/next photos (default: false)
