@@ -208,7 +208,7 @@ void render_frame(uint32_t *dst, int dst_w, int dst_h,
 		bool near = view->upscaling == KIMV_UPSCALE_NEAREST && sc * ((double)img->orig_w / sw) >= 1.0;
 		bool alpha = (img->fmt == KIMV_PIX_ARGB32);
 
-		for (int sy = y0; sy < y1; sy++) {
+		for (int sy = y0; x0 < x1 && sy < y1; sy++) {
 			double dy = sy + 0.5 - cy, dx0 = x0 + 0.5 - cx;
 			int64_t u = llround((dx0 * a11 + dy * a12 + sw * 0.5) * 65536.0);
 			int64_t v = llround((dx0 * a21 + dy * a22 + sh * 0.5) * 65536.0);
