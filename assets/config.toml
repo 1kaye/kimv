@@ -6,6 +6,10 @@
 # Enable Wayland drag-and-drop of image files/folders onto the kimv window (default: true)
 drag_and_drop = true
 
+# Enable the Ctrl+O native file chooser dialog (XDG Desktop Portal / fallback, default: true)
+# Set to false to disable open_dialog and leave <Ctrl+o> unbound
+file_dialog = true
+
 # When opening a single photo, automatically load sibling images in the same
 # folder so Left/Right arrow keys can step to previous/next photos (default: false)
 browse_directory = false
