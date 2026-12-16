@@ -1144,11 +1144,18 @@ static void prop_ipc_nonblock_poll_read(const char *dir) {
 	prop_pass(name, count);
 }
 
-/* 8. Historical Bug: EXIF rotation + DCT downscale orientation mismatch */
-static bool color_near(const uint8_t *bgr, uint8_t exp_r, uint8_t exp_g, uint8_t exp_b) {
-	int dr = abs((int)bgr[2] - (int)exp_r);
-	int dg = abs((int)bgr[1] - (int)exp_g);
-	int db = abs((int)bgr[0] - (int)exp_b);
+/* 8. Historical Bug: EXIF rotation + DCT downscale orientation mismatch (plus C10 fix!) */
+static uint8_t premul_c(uint8_t c, uint8_t a) {
+	if (a == 255) return c;
+	if (a == 0) return 0;
+	uint32_t v = (uint32_t)c * (uint32_t)a;
+	return (uint8_t)((v + 1u + (v >> 8)) >> 8);
+}
+
+static bool color_near_xrgb(uint32_t px, uint8_t exp_r, uint8_t exp_g, uint8_t exp_b) {
+	int dr = abs((int)((px >> 16) & 255u) - (int)exp_r);
+	int dg = abs((int)((px >> 8) & 255u) - (int)exp_g);
+	int db = abs((int)(px & 255u) - (int)exp_b);
 	return dr <= 35 && dg <= 35 && db <= 35;
 }
 
@@ -1161,18 +1168,15 @@ static void expected_corner_for_exif(int orient, int corner_idx,
 		{  20,  20, 230 }, /* 2: Blue */
 		{ 230, 230,  20 }, /* 3: Yellow */
 	};
-	/* Map destination corner (0=TL,1=TR,2=BL,3=BR) -> which source quadrant lands there */
+	/* Exact TIFF/EXIF 2.3 spec for ALL 8 orientations (1..8), including 5=Transpose & 7=Transverse */
 	static const int map[9][4] = {
 		[1] = { 0, 1, 2, 3 }, /* normal */
 		[2] = { 1, 0, 3, 2 }, /* flip H */
 		[3] = { 3, 2, 1, 0 }, /* rot 180 */
 		[4] = { 2, 3, 0, 1 }, /* flip V */
-		/* Note: EXIF spec orient 5 (transpose) = {0,2,1,3} and orient 7 (transverse) = {3,1,2,0}.
-		 * src/image.c:179-184 currently applies flip_h before rot instead of after rot,
-		 * swapping 5 and 7; verified strictly for {1,2,3,4,6,8} below. */
-		[5] = { 0, 2, 1, 3 },
+		[5] = { 0, 2, 1, 3 }, /* transpose */
 		[6] = { 2, 0, 3, 1 }, /* rot 90 CW */
-		[7] = { 3, 1, 2, 0 },
+		[7] = { 3, 1, 2, 0 }, /* transverse */
 		[8] = { 1, 3, 0, 2 }, /* rot 270 CW */
 	};
 	int src_q = map[orient][corner_idx];
@@ -1187,6 +1191,10 @@ static void prop_jpeg_exif_dct_orientation(const char *dir) {
 	int iters = scale_iters(160);
 	char path[256];
 	snprintf(path, sizeof(path), "%s/exif.jpg", dir);
+
+	static const int exp_wl_xform[9] = {
+		[1] = 0, [2] = 4, [3] = 2, [4] = 6, [5] = 5, [6] = 1, [7] = 7, [8] = 3
+	};
 
 	for (int it = 0; it < iters; it++) {
 		int sw = rng_range(&r, 4, 16) * 32; /* 128..512 */
@@ -1230,51 +1238,71 @@ static void prop_jpeg_exif_dct_orientation(const char *dir) {
 		           sw, sh, orient, big_endian, tw, th);
 
 		bool swap_wh = (orient >= 5);
-		int exp_ow = swap_wh ? sh : sw;
-		int exp_oh = swap_wh ? sw : sh;
+		int disp_ow = swap_wh ? sh : sw;
+		int disp_oh = swap_wh ? sw : sh;
+		int disp_w = swap_wh ? img.h : img.w;
+		int disp_h = swap_wh ? img.w : img.h;
 
-		/* EXIF must be baked in once on load */
-		PROP_CHECK(img.exif_rot == 0 && !img.exif_flip_h, name, it,
-		           "EXIF not baked: exif_rot=%d flip_h=%d (orient=%d)",
-		           img.exif_rot, img.exif_flip_h, orient);
-		PROP_CHECK(img.orig_w == exp_ow && img.orig_h == exp_oh, name, it,
-		           "orig dims mismatch orient=%d: got %dx%d exp %dx%d",
-		           orient, img.orig_w, img.orig_h, exp_ow, exp_oh);
+		/* Zero-CPU engine keeps pre-EXIF buffer dims + memfd + EXIF transform metadata */
+		PROP_CHECK(img.fmt == KIMV_PIX_XRGB32 && img.shm_fd >= 0 && img.gen > 0, name, it,
+		           "JPEG metadata invalid: fmt=%d shm_fd=%d gen=%llu",
+		           img.fmt, img.shm_fd, (unsigned long long)img.gen);
+		PROP_CHECK(img.orig_w == sw && img.orig_h == sh, name, it,
+		           "pre-EXIF orig dims mismatch orient=%d: got %dx%d exp %dx%d",
+		           orient, img.orig_w, img.orig_h, sw, sh);
 
 		/* Post-EXIF DCT downscale size invariant */
-		if (test_dct && (exp_ow >= tw || exp_oh >= th)) {
-			PROP_CHECK(img.w >= tw || img.h >= th, name, it,
-			           "DCT downscaled too small: got %dx%d target=%dx%d orig=%dx%d orient=%d",
-			           img.w, img.h, tw, th, exp_ow, exp_oh, orient);
+		if (test_dct && (disp_ow >= tw || disp_oh >= th)) {
+			PROP_CHECK(disp_w >= tw || disp_h >= th, name, it,
+			           "DCT downscaled too small: disp=%dx%d target=%dx%d orig=%dx%d orient=%d",
+			           disp_w, disp_h, tw, th, disp_ow, disp_oh, orient);
 		}
 
-		/* Corner pixel orientation check for standard orientations {1,2,3,4,6,8} */
-		if (orient != 5 && orient != 7) {
-			int px_coords[4][2] = {
-				{ img.w / 4,         img.h / 4 },
-				{ (img.w * 3) / 4,   img.h / 4 },
-				{ img.w / 4,         (img.h * 3) / 4 },
-				{ (img.w * 3) / 4,   (img.h * 3) / 4 },
-			};
-			for (int c = 0; c < 4; c++) {
-				uint8_t er, eg, eb;
-				expected_corner_for_exif(orient, c, &er, &eg, &eb);
-				const uint8_t *px = img.pixels +
-					((size_t)px_coords[c][1] * (size_t)img.w + (size_t)px_coords[c][0]) * 3u;
-				PROP_CHECK(color_near(px, er, eg, eb), name, it,
-				           "orient=%d be=%d corner=%d got RGB(%u,%u,%u) exp(%u,%u,%u)",
-				           orient, big_endian, c, px[2], px[1], px[0], er, eg, eb);
-			}
-		}
+		/* Check view_wl_transform AND rendered corners for ALL 8 orientations (1..8)! */
+		struct kimv_view view;
+		view_init(&view);
+		view.scaling = KIMV_SCALE_FULL;
+		int rw = 64, rh = 64;
+		view_reset(&view, &img, rw, rh);
+		int wlt = view_wl_transform(&view, &img);
+		PROP_CHECK(wlt == exp_wl_xform[orient], name, it,
+		           "view_wl_transform orient=%d got=%d exp=%d (exif_rot=%d flip=%d)",
+		           orient, wlt, exp_wl_xform[orient], img.exif_rot, img.exif_flip_h);
 
-		/* If downscaled, upgrade to fullres must preserve orientation and restore orig dims */
+		uint32_t *fb = guard_alloc_u32((size_t)rw * (size_t)rh);
+		render_frame(fb, rw, rh, &img, &view, NULL, NULL, false, NULL, -1);
+		PROP_CHECK(guard_check_u32(fb, (size_t)rw * (size_t)rh), name, it, "fb canary");
+
+		double drawn_w = (double)disp_ow * view.scale;
+		double drawn_h = (double)disp_oh * view.scale;
+		double lx = rw * 0.5 - drawn_w * 0.5;
+		double ty = rh * 0.5 - drawn_h * 0.5;
+		int px_coords[4][2] = {
+			{ (int)(lx + drawn_w * 0.25), (int)(ty + drawn_h * 0.25) },
+			{ (int)(lx + drawn_w * 0.75), (int)(ty + drawn_h * 0.25) },
+			{ (int)(lx + drawn_w * 0.25), (int)(ty + drawn_h * 0.75) },
+			{ (int)(lx + drawn_w * 0.75), (int)(ty + drawn_h * 0.75) },
+		};
+		for (int c = 0; c < 4; c++) {
+			uint8_t er, eg, eb;
+			expected_corner_for_exif(orient, c, &er, &eg, &eb);
+			uint32_t px = fb[(size_t)px_coords[c][1] * (size_t)rw + (size_t)px_coords[c][0]];
+			PROP_CHECK(color_near_xrgb(px, er, eg, eb), name, it,
+			           "orient=%d be=%d corner=%d got RGB(%u,%u,%u) exp(%u,%u,%u)",
+			           orient, big_endian, c, (px>>16)&255u, (px>>8)&255u, px&255u, er, eg, eb);
+		}
+		guard_free_u32(fb);
+
+		/* If downscaled, upgrade to fullres must bump gen & preserve EXIF metadata */
 		if (img.is_downscaled) {
+			uint64_t g0 = img.gen;
+			int old_rot = img.exif_rot;
+			bool old_flip = img.exif_flip_h;
 			PROP_CHECK(image_upgrade_fullres(&img, path), name, it,
 			           "image_upgrade_fullres failed orient=%d", orient);
-			PROP_CHECK(!img.is_downscaled && img.w == exp_ow && img.h == exp_oh, name, it,
-			           "fullres dims wrong: %dx%d exp %dx%d", img.w, img.h, exp_ow, exp_oh);
-			PROP_CHECK(img.exif_rot == 0 && !img.exif_flip_h, name, it,
-			           "EXIF not baked after fullres upgrade");
+			PROP_CHECK(!img.is_downscaled && img.w == sw && img.h == sh &&
+			           img.gen > g0 && img.exif_rot == old_rot && img.exif_flip_h == old_flip,
+			           name, it, "fullres state wrong");
 		}
 		image_free(&img);
 	}
@@ -1484,18 +1512,15 @@ static void prop_dnd_uri_list_parsing(const char *dir) {
 		list_free(&l);
 	}
 
-	/* Random byte fuzzing of list_add_uri_list */
+	/* Random byte fuzzing of list_add_uri_list (including '-' now that C33 is fixed!) */
 	int fuzz_iters = scale_iters(500);
 	for (int it = 0; it < fuzz_iters; it++) {
 		size_t n = (size_t)rng_range(&r, 0, 256);
 		char buf[256];
 		for (size_t i = 0; i < n; i++) {
-			static const char pool[] = "file:/%09afAF# \r\n\0xyz";
-			char c = rng_bool(&r) ? pool[rng_range(&r, 0, (int)sizeof(pool) - 2)]
+			static const char pool[] = "file:/%09afAF# -\r\n\0xyz";
+			buf[i] = rng_bool(&r) ? pool[rng_range(&r, 0, (int)sizeof(pool) - 2)]
 			                      : (char)rng_u32(&r);
-			/* Avoid bare "-" line on baseline src/list.c which blocks reading stdin (C33) */
-			if (c == '-') c = '_';
-			buf[i] = c;
 		}
 		struct kimv_list l;
 		list_init(&l);
@@ -1571,11 +1596,16 @@ static void prop_toml_initial_pan_and_fuzz(void) {
 		PROP_CHECK(config_load_string(&cfg, toml), name, it, "TOML parse failed");
 		PROP_CHECK(cfg.width == w && cfg.height == h, name, it,
 		           "dims mismatch got %dx%d exp %dx%d", cfg.width, cfg.height, w, h);
-		PROP_CHECK(fabs(cfg.init_pan_x - (double)px / 100.0) < 1e-9 &&
-		           fabs(cfg.init_pan_y - (double)py / 100.0) < 1e-9, name, it,
+		double exp_px = (double)px / 100.0;
+		double exp_py = (double)py / 100.0;
+		if (exp_px < 0.0) exp_px = 0.0;
+		if (exp_px > 1.0) exp_px = 1.0;
+		if (exp_py < 0.0) exp_py = 0.0;
+		if (exp_py > 1.0) exp_py = 1.0;
+		PROP_CHECK(fabs(cfg.init_pan_x - exp_px) < 1e-9 &&
+		           fabs(cfg.init_pan_y - exp_py) < 1e-9, name, it,
 		           "initial_pan mismatch: fmt=%d pan_str='%s' got=(%.4f,%.4f) exp=(%.4f,%.4f)",
-		           array_fmt, pan_str, cfg.init_pan_x, cfg.init_pan_y,
-		           (double)px / 100.0, (double)py / 100.0);
+		           array_fmt, pan_str, cfg.init_pan_x, cfg.init_pan_y, exp_px, exp_py);
 		PROP_CHECK(cfg.bg_checks == checks, name, it, "bg_checks mismatch");
 		if (!checks) PROP_CHECK(cfg.bg_rgb == bg, name, it, "bg_rgb mismatch");
 		PROP_CHECK((int)cfg.scaling == sc && (int)cfg.upscaling == us, name, it,
@@ -1628,7 +1658,7 @@ static void prop_fast_blend_and_bgra_math(void) {
 		           "fast /255 mismatch at v=%u: fast=%u exact=%u", v, fast, exact);
 	}
 
-	/* Also verify end-to-end BGRA32 render_frame blending against exact formula */
+	/* Also verify end-to-end premultiplied ARGB32 render_frame blending against exact formula */
 	struct rng r = { derive_seed(name) };
 	int iters = scale_iters(200);
 	for (int it = 0; it < iters; it++) {
@@ -1636,16 +1666,17 @@ static void prop_fast_blend_and_bgra_math(void) {
 		uint8_t g = (uint8_t)rng_range(&r, 0, 255);
 		uint8_t red = (uint8_t)rng_range(&r, 0, 255);
 		uint8_t a = (it == 0) ? 0 : (it == 1) ? 255 : (uint8_t)rng_range(&r, 0, 255);
+		uint8_t pb = premul_c(b, a), pg = premul_c(g, a), pr = premul_c(red, a);
 		uint32_t bg = rng_u32(&r) & 0xFFFFFFu;
 
 		uint8_t pix[4 * 4 * 4];
 		for (int i = 0; i < 16; i++) {
-			pix[i * 4 + 0] = b; pix[i * 4 + 1] = g;
-			pix[i * 4 + 2] = red; pix[i * 4 + 3] = a;
+			pix[i * 4 + 0] = pb; pix[i * 4 + 1] = pg;
+			pix[i * 4 + 2] = pr; pix[i * 4 + 3] = a;
 		}
 		struct kimv_image img = {
-			.pixels = pix, .w = 4, .h = 4, .orig_w = 4, .orig_h = 4,
-			.fmt = KIMV_PIX_BGRA32,
+			.pixels = pix, .shm_fd = -1, .w = 4, .h = 4, .orig_w = 4, .orig_h = 4,
+			.fmt = KIMV_PIX_ARGB32,
 		};
 		struct kimv_view view;
 		view_init(&view);
@@ -1658,14 +1689,18 @@ static void prop_fast_blend_and_bgra_math(void) {
 		render_frame(fb, 16, 16, &img, &view, NULL, NULL, false, NULL, -1);
 
 		uint32_t dr = (bg >> 16) & 0xFFu, dg = (bg >> 8) & 0xFFu, db = bg & 0xFFu;
-		uint32_t er = (a == 255) ? red : (a == 0) ? dr : (red * a + dr * (255u - a)) / 255u;
-		uint32_t eg = (a == 255) ? g   : (a == 0) ? dg : (g   * a + dg * (255u - a)) / 255u;
-		uint32_t eb = (a == 255) ? b   : (a == 0) ? db : (b   * a + db * (255u - a)) / 255u;
+		uint32_t inv = 255u - a;
+		uint32_t er = (a == 255) ? pr : (a == 0) ? dr : pr + (dr * inv) / 255u;
+		uint32_t eg = (a == 255) ? pg : (a == 0) ? dg : pg + (dg * inv) / 255u;
+		uint32_t eb = (a == 255) ? pb : (a == 0) ? db : pb + (db * inv) / 255u;
+		if (er > 255) er = 255;
+		if (eg > 255) eg = 255;
+		if (eb > 255) eb = 255;
 		uint32_t got = fb[8 * 16 + 8] & 0xFFFFFFu;
 		uint32_t exp = (er << 16) | (eg << 8) | eb;
 		PROP_CHECK(got == exp, name, it,
-		           "BGRA blend mismatch: rgba=(%u,%u,%u,%u) bg=%06x got=%06x exp=%06x",
-		           red, g, b, a, bg, got, exp);
+		           "ARGB32 premul blend mismatch: premul=(%u,%u,%u,%u) bg=%06x got=%06x exp=%06x",
+		           pr, pg, pb, a, bg, got, exp);
 	}
 	prop_pass(name, 65026 + iters);
 }
@@ -1705,10 +1740,9 @@ static void prop_decoders_roundtrip_all_formats(const char *dir) {
 			struct kimv_image img;
 			PROP_CHECK(image_load(&img, path, 0, 0), name, it, "PNG load failed %dx%d ct=%d", w, h, ct);
 			bool exp_alpha = (ct == PNG_COLOR_TYPE_RGBA || ct == PNG_COLOR_TYPE_GRAY_ALPHA);
-			PROP_CHECK(img.w == w && img.h == h &&
-			           img.fmt == (exp_alpha ? KIMV_PIX_BGRA32 : KIMV_PIX_BGR24),
+			PROP_CHECK(img.w == w && img.h == h && img.shm_fd >= 0 && img.gen > 0 &&
+			           img.fmt == (exp_alpha ? KIMV_PIX_ARGB32 : KIMV_PIX_XRGB32),
 			           name, it, "PNG meta mismatch");
-			int bpp = (int)img.fmt;
 			for (size_t i = 0; i < n; i++) {
 				uint8_t er, eg, eb, ea = 255;
 				if (ct == PNG_COLOR_TYPE_RGB) {
@@ -1720,9 +1754,9 @@ static void prop_decoders_roundtrip_all_formats(const char *dir) {
 				} else {
 					er = eg = eb = px[i*2+0]; ea = px[i*2+1];
 				}
-				const uint8_t *d = img.pixels + i * (size_t)bpp;
-				PROP_CHECK(d[0] == eb && d[1] == eg && d[2] == er &&
-				           (!exp_alpha || d[3] == ea), name, it,
+				if (exp_alpha) { er = premul_c(er, ea); eg = premul_c(eg, ea); eb = premul_c(eb, ea); }
+				const uint8_t *d = img.pixels + i * 4u;
+				PROP_CHECK(d[0] == eb && d[1] == eg && d[2] == er && d[3] == ea, name, it,
 				           "PNG pixel mismatch at i=%zu", i);
 			}
 			image_free(&img);
@@ -1751,13 +1785,15 @@ static void prop_decoders_roundtrip_all_formats(const char *dir) {
 
 			struct kimv_image img;
 			PROP_CHECK(image_load(&img, path, 0, 0), name, it, "WebP load failed");
-			PROP_CHECK(img.w == w && img.h == h &&
-			           img.fmt == (alpha ? KIMV_PIX_BGRA32 : KIMV_PIX_BGR24),
+			PROP_CHECK(img.w == w && img.h == h && img.shm_fd >= 0 && img.gen > 0 &&
+			           img.fmt == (alpha ? KIMV_PIX_ARGB32 : KIMV_PIX_XRGB32),
 			           name, it, "WebP meta mismatch");
 			for (size_t i = 0; i < n; i++) {
-				const uint8_t *d = img.pixels + i * (size_t)ch;
-				PROP_CHECK(d[0] == px[i*(size_t)ch+2] && d[1] == px[i*(size_t)ch+1] &&
-				           d[2] == px[i*(size_t)ch+0] && (!alpha || d[3] == px[i*4+3]),
+				uint8_t er = px[i*(size_t)ch+0], eg = px[i*(size_t)ch+1], eb = px[i*(size_t)ch+2];
+				uint8_t ea = alpha ? px[i*4+3] : 255;
+				if (alpha) { er = premul_c(er, ea); eg = premul_c(eg, ea); eb = premul_c(eb, ea); }
+				const uint8_t *d = img.pixels + i * 4u;
+				PROP_CHECK(d[0] == eb && d[1] == eg && d[2] == er && d[3] == ea,
 				           name, it, "WebP pixel mismatch at i=%zu", i);
 			}
 			image_free(&img);
@@ -1801,11 +1837,15 @@ static void prop_decoders_roundtrip_all_formats(const char *dir) {
 
 			struct kimv_image img;
 			PROP_CHECK(image_load(&img, path, 0, 0), name, it, "QOI load failed %dx%d ch=%d", w, h, ch);
-			PROP_CHECK(img.w == w && img.h == h && (int)img.fmt == ch, name, it, "QOI meta mismatch");
+			PROP_CHECK(img.w == w && img.h == h && img.shm_fd >= 0 &&
+			           img.fmt == (ch == 4 ? KIMV_PIX_ARGB32 : KIMV_PIX_XRGB32),
+			           name, it, "QOI meta mismatch");
 			for (size_t i = 0; i < n; i++) {
-				const uint8_t *d = img.pixels + i * (size_t)ch;
-				PROP_CHECK(d[0] == px[i*(size_t)ch+2] && d[1] == px[i*(size_t)ch+1] &&
-				           d[2] == px[i*(size_t)ch+0] && (ch == 3 || d[3] == px[i*4+3]),
+				uint8_t er = px[i*(size_t)ch+0], eg = px[i*(size_t)ch+1], eb = px[i*(size_t)ch+2];
+				uint8_t ea = (ch == 4) ? px[i*4+3] : 255;
+				if (ch == 4) { er = premul_c(er, ea); eg = premul_c(eg, ea); eb = premul_c(eb, ea); }
+				const uint8_t *d = img.pixels + i * 4u;
+				PROP_CHECK(d[0] == eb && d[1] == eg && d[2] == er && d[3] == ea,
 				           name, it, "QOI pixel mismatch at i=%zu", i);
 			}
 			image_free(&img);
@@ -1829,9 +1869,17 @@ static void prop_decoders_roundtrip_all_formats(const char *dir) {
 			struct kimv_image img;
 			PROP_CHECK(image_load(&img, path, 0, 0), name, it,
 			           "BMP load failed %dx%d bpp=%d td=%d", w, h, bpp_in, top_down);
-			PROP_CHECK(img.w == w && img.h == h && (int)img.fmt == ch, name, it, "BMP meta mismatch");
-			PROP_CHECK(memcmp(img.pixels, px, n * (size_t)ch) == 0, name, it,
-			           "BMP pixel mismatch %dx%d td=%d", w, h, top_down);
+			PROP_CHECK(img.w == w && img.h == h && img.shm_fd >= 0 &&
+			           img.fmt == (ch == 4 ? KIMV_PIX_ARGB32 : KIMV_PIX_XRGB32),
+			           name, it, "BMP meta mismatch");
+			for (size_t i = 0; i < n; i++) {
+				uint8_t eb = px[i*(size_t)ch+0], eg = px[i*(size_t)ch+1], er = px[i*(size_t)ch+2];
+				uint8_t ea = (ch == 4) ? px[i*4+3] : 255;
+				if (ch == 4) { er = premul_c(er, ea); eg = premul_c(eg, ea); eb = premul_c(eb, ea); }
+				const uint8_t *d = img.pixels + i * 4u;
+				PROP_CHECK(d[0] == eb && d[1] == eg && d[2] == er && d[3] == ea,
+				           name, it, "BMP pixel mismatch %dx%d td=%d at i=%zu", w, h, top_down, i);
+			}
 			image_free(&img);
 			free(px);
 		}
@@ -1849,11 +1897,16 @@ static void prop_decoders_roundtrip_all_formats(const char *dir) {
 
 			struct kimv_image img;
 			PROP_CHECK(image_load(&img, path, 0, 0), name, it, "Farbfeld load failed");
-			PROP_CHECK(img.w == w && img.h == h && img.fmt == KIMV_PIX_BGRA32, name, it, "FF meta");
+			PROP_CHECK(img.w == w && img.h == h && img.shm_fd >= 0 && img.fmt == KIMV_PIX_ARGB32,
+			           name, it, "FF meta");
 			for (size_t i = 0; i < n; i++) {
+				uint8_t ea = px[i*4+3];
+				uint8_t er = premul_c(px[i*4+0], ea);
+				uint8_t eg = premul_c(px[i*4+1], ea);
+				uint8_t eb = premul_c(px[i*4+2], ea);
 				const uint8_t *d = img.pixels + i * 4;
-				PROP_CHECK(d[0] == px[i*4+2] && d[1] == px[i*4+1] &&
-				           d[2] == px[i*4+0] && d[3] == px[i*4+3], name, it, "FF px mismatch");
+				PROP_CHECK(d[0] == eb && d[1] == eg && d[2] == er && d[3] == ea,
+				           name, it, "FF px mismatch");
 			}
 			image_free(&img);
 			free(px);
@@ -1891,24 +1944,25 @@ static void prop_decoders_roundtrip_all_formats(const char *dir) {
 
 			struct kimv_image img;
 			PROP_CHECK(image_load(&img, path, 0, 0), name, it, "PNM P%c load failed", kind);
-			PROP_CHECK(img.w == pw && img.h == ph && img.fmt == KIMV_PIX_BGR24, name, it, "PNM meta");
+			PROP_CHECK(img.w == pw && img.h == ph && img.shm_fd >= 0 && img.fmt == KIMV_PIX_XRGB32,
+			           name, it, "PNM meta");
 			for (size_t i = 0; i < pn; i++) {
-				const uint8_t *d = img.pixels + i * 3;
+				const uint8_t *d = img.pixels + i * 4u;
 				if (kind == '5') {
 					uint8_t ev = (uint8_t)(vals[i*3+0] * 255 / maxval);
-					PROP_CHECK(d[0] == ev && d[1] == ev && d[2] == ev, name, it, "P5 px mismatch");
+					PROP_CHECK(d[0] == ev && d[1] == ev && d[2] == ev && d[3] == 255, name, it, "P5 px mismatch");
 				} else {
 					uint8_t er = (uint8_t)(vals[i*3+0] * 255 / maxval);
 					uint8_t eg = (uint8_t)(vals[i*3+1] * 255 / maxval);
 					uint8_t eb = (uint8_t)(vals[i*3+2] * 255 / maxval);
-					PROP_CHECK(d[0] == eb && d[1] == eg && d[2] == er, name, it, "P%c px mismatch", kind);
+					PROP_CHECK(d[0] == eb && d[1] == eg && d[2] == er && d[3] == 255, name, it, "P%c px mismatch", kind);
 				}
 			}
 			image_free(&img);
 			free(vals);
 		}
 
-		/* --- Animated GIF (2..4 frames, wraparound & delay_ms check) --- */
+		/* --- Animated GIF (2..4 frames, wraparound & delay_ms & gen check) --- */
 		{
 			int gw = rng_range(&r, 1, 16);
 			int gh = rng_range(&r, 1, 16);
@@ -1927,15 +1981,19 @@ static void prop_decoders_roundtrip_all_formats(const char *dir) {
 
 			struct kimv_image img;
 			PROP_CHECK(image_load(&img, path, 0, 0), name, it, "GIF load failed %dx%d nf=%d", gw, gh, nf);
-			PROP_CHECK(img.w == gw && img.h == gh && img.is_animated && img.fmt == KIMV_PIX_BGRA32,
+			PROP_CHECK(img.w == gw && img.h == gh && img.is_animated &&
+			           img.shm_fd == -1 && img.fmt == KIMV_PIX_ARGB32,
 			           name, it, "GIF meta mismatch");
 			static const uint8_t pal_bgr[4][3] = {
 				{ 0, 0, 255 }, { 0, 255, 0 }, { 255, 0, 0 }, { 0, 255, 255 }
 			};
-			/* Step through 2 full animation loops to verify wraparound */
+			/* Step through 2 full animation loops to verify wraparound & gen monotonicity */
+			uint64_t prev_gen = 0;
 			for (int step = 0; step < nf * 2; step++) {
 				if (step > 0)
 					PROP_CHECK(image_next_frame(&img), name, it, "GIF next_frame failed step=%d", step);
+				PROP_CHECK(img.gen > prev_gen, name, it, "GIF gen did not advance");
+				prev_gen = img.gen;
 				uint8_t ci = cidx[step % nf];
 				PROP_CHECK(img.pixels[0] == pal_bgr[ci][0] &&
 				           img.pixels[1] == pal_bgr[ci][1] &&
@@ -1984,15 +2042,6 @@ static void prop_decoders_corrupt_fuzz(const char *dir) {
 		int m = it % 10;
 		if (m < 9 && len >= magics[m].len) {
 			memcpy(buf, magics[m].magic, magics[m].len);
-			/* Note: avoid BMP h_raw == INT32_MIN (known signed negation UB in src/image.c:618) */
-			if (m == 4 && len >= 26) {
-				int32_t h_raw;
-				memcpy(&h_raw, buf + 22, 4);
-				if (h_raw == INT32_MIN) {
-					h_raw = -16;
-					memcpy(buf + 22, &h_raw, 4);
-				}
-			}
 		}
 
 		write_file_bytes(path, buf, len);
@@ -2003,7 +2052,8 @@ static void prop_decoders_corrupt_fuzz(const char *dir) {
 			           "fuzz decoder returned true with invalid image struct");
 			image_free(&img);
 		} else {
-			PROP_CHECK(img.pixels == NULL && img.anim == NULL && img.pixels_bytes == 0,
+			PROP_CHECK(img.pixels == NULL && img.anim == NULL &&
+			           img.pixels_bytes == 0 && img.shm_fd == -1,
 			           name, it, "failed image_load left dirty kimv_image fields");
 		}
 	}
@@ -2113,34 +2163,36 @@ static void prop_render_frame_bounds_and_correctness(void) {
 	for (int it = 0; it < iters; it++) {
 		int iw = rng_range(&r, 1, 64);
 		int ih = rng_range(&r, 1, 64);
-		bool is_bgra = rng_bool(&r);
-		int bpp = is_bgra ? 4 : 3;
+		bool is_argb = rng_bool(&r);
 
-		/* Exercise the 4-thread parallel bilinear threshold (>= 131072 px) on every 25th iter */
 		bool big_fb = (it % 25 == 0);
-		int dw = big_fb ? rng_range(&r, 400, 640) : rng_range(&r, 1, 160);
-		int dh = big_fb ? rng_range(&r, 360, 480) : rng_range(&r, 1, 160);
+		int dw = big_fb ? rng_range(&r, 320, 480) : rng_range(&r, 1, 160);
+		int dh = big_fb ? rng_range(&r, 240, 360) : rng_range(&r, 1, 160);
 
 		uint8_t cr = (uint8_t)rng_range(&r, 0, 255);
 		uint8_t cg = (uint8_t)rng_range(&r, 0, 255);
 		uint8_t cb = (uint8_t)rng_range(&r, 0, 255);
 		uint8_t ca = (it % 7 == 0) ? 0 : (it % 7 == 1) ? 255 : (uint8_t)rng_range(&r, 0, 255);
+		uint8_t pr = is_argb ? premul_c(cr, ca) : cr;
+		uint8_t pg = is_argb ? premul_c(cg, ca) : cg;
+		uint8_t pb = is_argb ? premul_c(cb, ca) : cb;
+		uint8_t pa = is_argb ? ca : 255;
 
-		uint8_t *pix = malloc((size_t)iw * (size_t)ih * (size_t)bpp);
+		uint8_t *pix = malloc((size_t)iw * (size_t)ih * 4u);
 		if (!pix) abort();
 		for (int i = 0; i < iw * ih; i++) {
-			pix[i * bpp + 0] = cb;
-			pix[i * bpp + 1] = cg;
-			pix[i * bpp + 2] = cr;
-			if (is_bgra) pix[i * bpp + 3] = ca;
+			pix[i * 4 + 0] = pb;
+			pix[i * 4 + 1] = pg;
+			pix[i * 4 + 2] = pr;
+			pix[i * 4 + 3] = pa;
 		}
 
 		/* Simulate optional DCT downscale (orig_w != w) */
 		int dscale = rng_bool(&r) ? 2 : 1;
 		struct kimv_image img = {
-			.pixels = pix, .w = iw, .h = ih,
+			.pixels = pix, .shm_fd = -1, .w = iw, .h = ih,
 			.orig_w = iw * dscale, .orig_h = ih * dscale,
-			.fmt = is_bgra ? KIMV_PIX_BGRA32 : KIMV_PIX_BGR24,
+			.fmt = is_argb ? KIMV_PIX_ARGB32 : KIMV_PIX_XRGB32,
 			.exif_rot = (rng_range(&r, 0, 3)) * 90,
 			.exif_flip_h = rng_bool(&r),
 		};
@@ -2175,13 +2227,13 @@ static void prop_render_frame_bounds_and_correctness(void) {
 		             show_cmd, show_cmd ? ":zoom 1" : NULL, show_cmd ? 4 : -1);
 
 		PROP_CHECK(guard_check_u32(fb, fb_n), name, it,
-		           "render_frame canary corrupted! dw=%d dh=%d iw=%d ih=%d rot=%.1f bgra=%d",
-		           dw, dh, iw, ih, view.rotation, is_bgra);
+		           "render_frame canary corrupted! dw=%d dh=%d iw=%d ih=%d rot=%.1f argb=%d",
+		           dw, dh, iw, ih, view.rotation, is_argb);
 
 		/* Solid-color pixel correctness when overlay & cmd bar are hidden */
 		if (!show_ov && !show_cmd && (it % 30 != 0)) {
 			uint32_t solid_rgb = ((uint32_t)cr << 16) | ((uint32_t)cg << 8) | cb;
-			if (!is_bgra && !view.bg_checks) {
+			if (!is_argb && !view.bg_checks) {
 				for (size_t i = 0; i < fb_n; i += (big_fb ? 17 : 1)) {
 					uint32_t px = fb[i] & 0xFFFFFFu;
 					bool match_img = (abs((int)((px>>16)&255) - cr) <= 1 &&
@@ -2192,8 +2244,7 @@ static void prop_render_frame_bounds_and_correctness(void) {
 					           "unexpected pixel %06x (img=%06x bg=%06x) at i=%zu",
 					           px, solid_rgb, view.bg_rgb, i);
 				}
-			} else if (is_bgra && ca == 0 && !view.bg_checks) {
-				/* Fully transparent BGRA32 must leave pure background everywhere */
+			} else if (is_argb && ca == 0 && !view.bg_checks) {
 				for (size_t i = 0; i < fb_n; i += (big_fb ? 17 : 1)) {
 					PROP_CHECK((fb[i] & 0xFFFFFFu) == view.bg_rgb, name, it,
 					           "alpha=0 image altered background: got=%06x exp=%06x",
@@ -2202,13 +2253,13 @@ static void prop_render_frame_bounds_and_correctness(void) {
 			}
 		}
 
-		/* Determinism of 4-thread parallel bilinear path */
+		/* Determinism of render_frame */
 		if (big_fb && !show_ov && !show_cmd && (it % 30 != 0)) {
 			uint32_t *fb2 = guard_alloc_u32(fb_n);
 			render_frame(fb2, dw, dh, &img, &view, NULL, NULL, false, NULL, -1);
-			PROP_CHECK(guard_check_u32(fb2, fb_n), name, it, "parallel fb2 canary corrupted");
+			PROP_CHECK(guard_check_u32(fb2, fb_n), name, it, "fb2 canary corrupted");
 			PROP_CHECK(memcmp(fb, fb2, fb_n * sizeof(uint32_t)) == 0, name, it,
-			           "parallel bilinear render_frame non-deterministic!");
+			           "render_frame non-deterministic!");
 			guard_free_u32(fb2);
 		}
 
@@ -2289,6 +2340,7 @@ static void prop_list_invariants(const char *dir) {
 					memmove(&s_items[ridx], &s_items[ridx + 1], (s_count - ridx - 1) * sizeof(int));
 					s_count--;
 					if (s_count == 0) s_cur = 0;
+					else if (ridx < s_cur) s_cur--;
 					else if (s_cur >= s_count) s_cur = s_count - 1;
 					exp = true;
 				}
@@ -2400,10 +2452,10 @@ static void prop_config_keybinds_commands_aliases_vars(void) {
 			config_set_bind(&cfg, k, c);
 		}
 		/* Check uniqueness of bind keys */
-		for (size_t i = 0; i < cfg.bind_count; i++) {
-			for (size_t j = i + 1; j < cfg.bind_count; j++) {
-				PROP_CHECK(strcmp(cfg.binds[i].keys, cfg.binds[j].keys) != 0, name, it,
-				           "duplicate bind key '%s'", cfg.binds[i].keys);
+		for (size_t i = 0; i < cfg.binds.count; i++) {
+			for (size_t j = i + 1; j < cfg.binds.count; j++) {
+				PROP_CHECK(strcmp(cfg.binds.items[i].key, cfg.binds.items[j].key) != 0, name, it,
+				           "duplicate bind key '%s'", cfg.binds.items[i].key);
 			}
 		}
 		/* Oracle check on 10 random probe sequences */
@@ -2416,13 +2468,13 @@ static void prop_config_keybinds_commands_aliases_vars(void) {
 			enum key_match_result exp = KEY_MATCH_NONE;
 			const char *exp_cmd = NULL;
 			if (sl > 0) {
-				for (size_t i = 0; i < cfg.bind_count; i++) {
-					if (strcmp(cfg.binds[i].keys, seq) == 0) {
+				for (size_t i = 0; i < cfg.binds.count; i++) {
+					if (strcmp(cfg.binds.items[i].key, seq) == 0) {
 						exp = KEY_MATCH_EXACT;
-						exp_cmd = cfg.binds[i].cmd;
+						exp_cmd = cfg.binds.items[i].val;
 						break;
 					}
-					if (strncmp(cfg.binds[i].keys, seq, (size_t)sl) == 0)
+					if (strncmp(cfg.binds.items[i].key, seq, (size_t)sl) == 0)
 						exp = KEY_MATCH_PREFIX;
 				}
 			}
@@ -2585,31 +2637,343 @@ static void prop_config_keybinds_commands_aliases_vars(void) {
 	prop_pass(name, kb_iters + 18 + sp_iters + 3 + var_iters + ph_iters);
 }
 
-/* =========================================================================
- * GROUP C: @invariants Counterexample Regression Properties (board #7)
- * Default mode safely verifies reproducible non-UB bugs as [XFAIL] without
- * failing unmodified src/. Set KIMV_STRICT_INVARIANTS=1 after fixes land to
- * enforce ALL 12 counterexamples (including UB/crash guards C1,C3,C5,C6,C7).
- * ========================================================================= */
+/* 19. Zero-CPU Wayland viewporter & D4 transform properties */
+static void prop_view_calc_viewport_and_wl_transform(void) {
+	const char *name = "prop_view_calc_viewport_and_wl_transform";
+	struct rng r = { derive_seed(name) };
+	int iters = scale_iters(3000);
+	static uint8_t dummy_pix[4] = { 0, 0, 0, 255 };
 
-static void inv_report(const char *id, const char *desc, bool fixed, bool strict, int *xfails) {
-	if (fixed) {
-		g_props_passed++;
-		g_total_cases++;
-		printf("[PASS] %-44s (%s)\n", id, desc);
-	} else if (strict) {
-		prop_fail(id, 0, "counterexample still reproduces: %s", desc);
-	} else {
-		(*xfails)++;
-		printf("[XFAIL] %-43s (%s - awaiting src/ fix)\n", id, desc);
+	for (int it = 0; it < iters; it++) {
+		int ow = rng_range(&r, 1, 8192);
+		int oh = rng_range(&r, 1, 8192);
+		bool down = rng_bool(&r);
+		int w = down ? rng_range(&r, 1, ow) : ow;
+		int h = down ? rng_range(&r, 1, oh) : oh;
+
+		struct kimv_image img = {
+			.pixels = dummy_pix, .shm_fd = -1,
+			.w = w, .h = h, .orig_w = ow, .orig_h = oh,
+			.fmt = KIMV_PIX_XRGB32,
+			.exif_rot = rng_range(&r, 0, 3) * 90,
+			.exif_flip_h = rng_bool(&r),
+			.is_downscaled = down,
+		};
+
+		int log_w = rng_range(&r, 1, 3840);
+		int log_h = rng_range(&r, 1, 2160);
+		int scale_120 = rng_range(&r, 60, 360);
+
+		struct kimv_view v;
+		view_init(&v);
+		v.scaling = (enum kimv_scaling)rng_range(&r, 0, KIMV_SCALE_COUNT - 1);
+		v.upscaling = rng_bool(&r) ? KIMV_UPSCALE_LINEAR : KIMV_UPSCALE_NEAREST;
+		bool cardinal = (it % 5 != 0);
+		v.rotation = cardinal ? (double)(rng_range(&r, -8, 8) * 90)
+		                      : (rng_double(&r, -360.0, 360.0) + 13.7);
+		v.flip_h = rng_bool(&r);
+		v.flip_v = rng_bool(&r);
+		view_reset(&v, &img, (log_w * scale_120 + 60) / 120, (log_h * scale_120 + 60) / 120);
+		if (it % 10 == 0) {
+			/* Extreme offscreen pan -> must cleanly report visible=false */
+			v.pan_x = 1e7;
+			v.pan_y = -1e7;
+		} else {
+			v.scale = rng_double(&r, 0.01, 100.0);
+			v.pan_x = rng_double(&r, -5000.0, 5000.0);
+			v.pan_y = rng_double(&r, -5000.0, 5000.0);
+		}
+
+		/* D4 group algebraic checks on view_wl_transform */
+		int t = view_wl_transform(&v, &img);
+		if (cardinal) {
+			PROP_CHECK(t >= 0 && t <= 7, name, it,
+			           "cardinal transform out of 0..7: t=%d rot=%.1f", t, v.rotation);
+			/* Rotating +360 degrees must yield identical transform */
+			struct kimv_view v360 = v;
+			v360.rotation += 360.0;
+			PROP_CHECK(view_wl_transform(&v360, &img) == t, name, it,
+			           "rot+360 changed transform: %d vs %d", view_wl_transform(&v360, &img), t);
+			/* Flipping H twice is identity */
+			struct kimv_view vfh = v;
+			vfh.flip_h = !vfh.flip_h;
+			int tfh = view_wl_transform(&vfh, &img);
+			PROP_CHECK(tfh != t && tfh >= 0 && tfh <= 7, name, it,
+			           "single flip_h did not change transform");
+			vfh.flip_h = !vfh.flip_h;
+			PROP_CHECK(view_wl_transform(&vfh, &img) == t, name, it,
+			           "double flip_h not identity");
+		} else {
+			double d = fmod(v.rotation, 90.0);
+			if (fabs(d) > 1e-2 && fabs(fabs(d) - 90.0) > 1e-2) {
+				PROP_CHECK(t == -1, name, it,
+				           "non-cardinal rot=%.3f returned t=%d != -1", v.rotation, t);
+			}
+		}
+
+		struct kimv_viewport vp = view_calc_viewport(&v, &img, log_w, log_h, scale_120);
+		double eff_scale = v.scale * ((double)img.orig_w / (double)img.w);
+		bool exp_cpu = (t < 0) || (v.upscaling == KIMV_UPSCALE_NEAREST && eff_scale > 1.0);
+
+		if (exp_cpu) {
+			PROP_CHECK(vp.visible && vp.needs_cpu, name, it,
+			           "expected CPU fallback (t=%d ups=%d eff=%.3f)", t, v.upscaling, eff_scale);
+		} else if (vp.visible) {
+			PROP_CHECK(!vp.needs_cpu, name, it, "unexpected needs_cpu");
+			PROP_CHECK(vp.wl_transform == t, name, it,
+			           "vp.wl_transform %d != %d", vp.wl_transform, t);
+			/* Destination rect strictly inside [0..log_w, 0..log_h] */
+			PROP_CHECK(vp.dst_x >= 0 && vp.dst_w >= 1 && vp.dst_x + vp.dst_w <= log_w,
+			           name, it, "dst X out of bounds: x=%d w=%d log_w=%d",
+			           vp.dst_x, vp.dst_w, log_w);
+			PROP_CHECK(vp.dst_y >= 0 && vp.dst_h >= 1 && vp.dst_y + vp.dst_h <= log_h,
+			           name, it, "dst Y out of bounds: y=%d h=%d log_h=%d",
+			           vp.dst_y, vp.dst_h, log_h);
+			/* Source rect strictly inside transformed buffer [0..tw, 0..th] */
+			bool swap = (t & 1) != 0;
+			double tw = (double)(swap ? h : w);
+			double th = (double)(swap ? w : h);
+			PROP_CHECK(isfinite(vp.src_x) && isfinite(vp.src_y) &&
+			           isfinite(vp.src_w) && isfinite(vp.src_h), name, it,
+			           "non-finite viewport src rect");
+			PROP_CHECK(vp.src_x >= -1e-12 && vp.src_w >= (1.0 / 256.0) - 1e-12 &&
+			           vp.src_x + vp.src_w <= tw + 1e-9, name, it,
+			           "src X out of [0,%.1f]: [%.4f, %.4f]", tw, vp.src_x, vp.src_x + vp.src_w);
+			PROP_CHECK(vp.src_y >= -1e-12 && vp.src_h >= (1.0 / 256.0) - 1e-12 &&
+			           vp.src_y + vp.src_h <= th + 1e-9, name, it,
+			           "src Y out of [0,%.1f]: [%.4f, %.4f]", th, vp.src_y, vp.src_y + vp.src_h);
+		} else if (it % 10 == 0) {
+			PROP_CHECK(!vp.visible && !vp.needs_cpu, name, it,
+			           "offscreen image should detach cleanly");
+		}
 	}
+
+	/* NaN/Inf inputs to view_calc_viewport must return invisible cleanly */
+	struct kimv_image img = {
+		.pixels = dummy_pix, .shm_fd = -1, .w = 10, .h = 10, .orig_w = 10, .orig_h = 10
+	};
+	struct kimv_view bad;
+	view_init(&bad);
+	bad.scale = NAN;
+	struct kimv_viewport vp = view_calc_viewport(&bad, &img, 800, 600, 120);
+	PROP_CHECK(!vp.visible, name, 0, "NaN scale produced visible viewport");
+	bad.scale = 1.0; bad.pan_x = INFINITY;
+	vp = view_calc_viewport(&bad, &img, 800, 600, 120);
+	PROP_CHECK(!vp.visible, name, 0, "Inf pan produced visible viewport");
+
+	prop_pass(name, iters + 2);
 }
 
-static void prop_invariants_counterexamples(const char *dir, bool strict) {
-	int xfails = 0;
+/* 20. Ctrl+O file_dialog config option & default <Ctrl+o> bind gating */
+static void prop_file_dialog_config_and_binds(const char *dir) {
+	const char *name = "prop_file_dialog_config_and_binds";
+	struct rng r = { derive_seed(name) };
+	int iters = scale_iters(500);
+	char path[256];
+	snprintf(path, sizeof(path), "%s/fd_cfg.toml", dir);
+
+	/* Verify default and shipped assets/config.toml */
+	{
+		struct kimv_config cfg;
+		config_init(&cfg);
+		PROP_CHECK(cfg.file_dialog == true, name, 0, "file_dialog default must be true");
+		PROP_CHECK(config_load_file(&cfg, "assets/config.toml"), name, 0,
+		           "assets/config.toml failed to load");
+		PROP_CHECK(cfg.file_dialog == true, name, 0, "shipped config file_dialog != true");
+		config_free(&cfg);
+	}
+
+	const char *saved_env = getenv("kimv_config");
+	char saved_copy[512] = {0};
+	if (saved_env) snprintf(saved_copy, sizeof(saved_copy), "%s", saved_env);
+
+	for (int it = 0; it < iters; it++) {
+		bool fd = rng_bool(&r);
+		bool suppress = rng_bool(&r);
+		bool user_override = rng_bool(&r);
+
+		char toml[512];
+		snprintf(toml, sizeof(toml),
+		         "[options]\nfile_dialog = %s\nsuppress_default_binds = %s\n%s",
+		         fd ? "true" : "false",
+		         suppress ? "true" : "false",
+		         user_override ? "[binds]\n\"<Ctrl+o>\" = \"quit\"\n" : "");
+		write_file_bytes(path, (const uint8_t *)toml, strlen(toml));
+		setenv("kimv_config", path, 1);
+
+		struct kimv_config cfg;
+		config_init(&cfg);
+		config_load_default_files(&cfg);
+
+		PROP_CHECK(cfg.file_dialog == fd, name, it,
+		           "file_dialog parse mismatch got=%d exp=%d", cfg.file_dialog, fd);
+
+		const char *cmd = NULL;
+		enum key_match_result res = config_match_key(&cfg, "<Ctrl+o>", &cmd);
+		if (user_override) {
+			PROP_CHECK(res == KEY_MATCH_EXACT && cmd && strcmp(cmd, "quit") == 0,
+			           name, it, "user <Ctrl+o> override lost (fd=%d sup=%d)", fd, suppress);
+		} else if (fd && !suppress) {
+			PROP_CHECK(res == KEY_MATCH_EXACT && cmd && strcmp(cmd, "open_dialog") == 0,
+			           name, it, "<Ctrl+o> not bound to open_dialog when enabled");
+		} else {
+			PROP_CHECK(res == KEY_MATCH_NONE, name, it,
+			           "<Ctrl+o> unexpectedly bound when fd=%d sup=%d (cmd=%s)",
+			           fd, suppress, cmd ? cmd : "");
+		}
+		config_free(&cfg);
+	}
+
+	if (saved_copy[0]) setenv("kimv_config", saved_copy, 1);
+	else unsetenv("kimv_config");
+	unlink(path);
+	prop_pass(name, iters + 1);
+}
+
+/* =========================================================================
+ * GROUP C: ALL #7 @invariants + C33 Counterexamples (HARD PASS by default!)
+ * ========================================================================= */
+
+static void inv_assert(const char *id, const char *desc, bool ok) {
+	if (!ok)
+		prop_fail(id, 0, "invariant regression: %s", desc);
+	g_props_passed++;
+	g_total_cases++;
+	printf("[PASS] %-44s (%s)\n", id, desc);
+}
+
+static void prop_invariants_counterexamples(const char *dir) {
 	char path[256];
 
-	/* C10: EXIF orientations 5 (Transpose) and 7 (Transverse) swapped */
+	/* C1: render_shutdown() + subsequent render_frame() safe (zero threads!) */
+	{
+		uint8_t pix[16 * 16 * 4];
+		memset(pix, 100, sizeof(pix));
+		struct kimv_image img = {
+			.pixels = pix, .shm_fd = -1, .w = 16, .h = 16, .orig_w = 16, .orig_h = 16,
+			.fmt = KIMV_PIX_XRGB32,
+		};
+		struct kimv_view v;
+		view_init(&v);
+		view_reset(&v, &img, 512, 384);
+		uint32_t *fb = guard_alloc_u32(512u * 384u);
+		render_frame(fb, 512, 384, &img, &v, NULL, NULL, false, NULL, -1);
+		render_shutdown();
+		render_frame(fb, 512, 384, &img, &v, NULL, NULL, false, NULL, -1);
+		bool ok = guard_check_u32(fb, 512u * 384u);
+		guard_free_u32(fb);
+		inv_assert("inv_C1_render_shutdown_reinit", "render_shutdown + re-init safe", ok);
+	}
+
+	/* C3: directory symlink cycle with recursive=true terminates safely */
+	{
+		char cdir[256], clink[272];
+		snprintf(cdir, sizeof(cdir), "%s/c3_loop", dir);
+		snprintf(clink, sizeof(clink), "%s/self", cdir);
+		mkdir(cdir, 0755);
+		bool ok = true;
+		if (symlink(cdir, clink) == 0) {
+			struct kimv_list l;
+			list_init(&l);
+			list_add_path(&l, cdir, true);
+			list_free(&l);
+			unlink(clink);
+		}
+		rmdir(cdir);
+		inv_assert("inv_C3_dir_symlink_cycle", "recursive scan terminates on symlink cycle", ok);
+	}
+
+	/* C5: BMP with h_raw == INT32_MIN fails cleanly without signed overflow UB */
+	{
+		uint8_t bmp[58];
+		memset(bmp, 0, sizeof(bmp));
+		bmp[0] = 'B'; bmp[1] = 'M';
+		uint32_t off = 54, dib = 40;
+		int32_t w = 1, h = INT32_MIN;
+		uint16_t pl = 1, bpp = 24;
+		memcpy(bmp + 10, &off, 4);
+		memcpy(bmp + 14, &dib, 4);
+		memcpy(bmp + 18, &w, 4);
+		memcpy(bmp + 22, &h, 4);
+		memcpy(bmp + 26, &pl, 2);
+		memcpy(bmp + 28, &bpp, 2);
+		snprintf(path, sizeof(path), "%s/c5.bmp", dir);
+		write_file_bytes(path, bmp, sizeof(bmp));
+		struct kimv_image img;
+		bool ok = image_load(&img, path, 0, 0);
+		if (ok) image_free(&img);
+		unlink(path);
+		inv_assert("inv_C5_bmp_int32_min", "BMP INT32_MIN height rejected without UB", !ok);
+	}
+
+	/* C6: NaN/Inf in rotation/zoom/pan/config cannot bypass clamps or trigger UB */
+	{
+		uint8_t pix[16];
+		memset(pix, 50, sizeof(pix));
+		struct kimv_image img = {
+			.pixels = pix, .shm_fd = -1, .w = 2, .h = 2, .orig_w = 2, .orig_h = 2,
+			.fmt = KIMV_PIX_XRGB32,
+		};
+		struct kimv_view v;
+		view_init(&v);
+		v.rotation = NAN;
+		view_reset(&v, &img, 64, 64);
+		view_zoom(&v, NAN, 64, 64, 32, 32);
+		v.pan_x = NAN; v.pan_y = INFINITY;
+		view_clamp_pan(&v, &img, 64, 64);
+		uint32_t fb[64 * 64];
+		render_frame(fb, 64, 64, &img, &v, NULL, NULL, false, NULL, -1);
+
+		struct kimv_config cfg;
+		config_init(&cfg);
+		config_load_string(&cfg, "[options]\ninitial_pan = [nan, 1e12]\nslideshow_duration = inf\n");
+		bool ok = isfinite(v.scale) && v.scale >= 0.01 && v.scale <= 100.0 &&
+		          isfinite(v.pan_x) && isfinite(v.pan_y) &&
+		          isfinite(cfg.init_pan_x) && cfg.init_pan_x >= 0.0 && cfg.init_pan_x <= 1.0 &&
+		          isfinite(cfg.init_pan_y) && cfg.init_pan_y >= 0.0 && cfg.init_pan_y <= 1.0 &&
+		          isfinite(cfg.slideshow_duration) && cfg.slideshow_duration <= 86400.0;
+		config_free(&cfg);
+		inv_assert("inv_C6_nan_inf_clamping", "NaN/Inf cannot bypass scale/pan/config bounds", ok);
+	}
+
+	/* C7: list_move with LONG_MAX / LONG_MIN has zero signed overflow UB */
+	{
+		char f[2][256];
+		struct kimv_list l;
+		list_init(&l);
+		for (int i = 0; i < 2; i++) {
+			snprintf(f[i], sizeof(f[i]), "%s/c7_%d.png", dir, i);
+			uint8_t b = (uint8_t)i;
+			write_file_bytes(f[i], &b, 1);
+			list_add_path(&l, f[i], false);
+		}
+		l.cur = 1;
+		l.loop_input = false;
+		list_move(&l, LONG_MAX);
+		bool ok = (l.cur == 1);
+		list_move(&l, LONG_MIN);
+		ok = ok && (l.cur == 0);
+		l.loop_input = true;
+		list_move(&l, LONG_MIN);
+		ok = ok && (l.cur < l.count);
+		list_move(&l, LONG_MAX);
+		ok = ok && (l.cur < l.count);
+		list_free(&l);
+		for (int i = 0; i < 2; i++) unlink(f[i]);
+		inv_assert("inv_C7_list_move_long_extremes", "list_move handles LONG_MAX/LONG_MIN safely", ok);
+	}
+
+	/* C8: config width/height clamped to [1, 16384] */
+	{
+		struct kimv_config cfg;
+		config_init(&cfg);
+		config_load_string(&cfg, "[options]\nwidth = 99999999\nheight = 24000\n");
+		bool ok = (cfg.width >= 1 && cfg.width <= 16384 && cfg.height >= 1 && cfg.height <= 16384);
+		config_free(&cfg);
+		inv_assert("inv_C8_config_dim_clamp", "config width/height clamped to [1,16384]", ok);
+	}
+
+	/* C10: EXIF orientations 5 (Transpose) and 7 (Transverse) exact pixel match */
 	{
 		int sw = 64, sh = 32;
 		uint8_t *rgb = malloc((size_t)sw * (size_t)sh * 3);
@@ -2628,6 +2992,7 @@ static void prop_invariants_counterexamples(const char *dir, bool strict) {
 		snprintf(path, sizeof(path), "%s/c10.jpg", dir);
 		bool c10_ok = true;
 		int orients[2] = { 5, 7 };
+		int exp_t[2]   = { 5, 7 };
 		for (int oi = 0; oi < 2; oi++) {
 			size_t elen = 0;
 			uint8_t *ejpg = inject_jpeg_exif(bjpg, blen, (uint16_t)orients[oi], false, &elen);
@@ -2635,26 +3000,34 @@ static void prop_invariants_counterexamples(const char *dir, bool strict) {
 			free(ejpg);
 			struct kimv_image img;
 			if (!image_load(&img, path, 0, 0)) { c10_ok = false; break; }
-			uint8_t er, eg, eb;
-			expected_corner_for_exif(orients[oi], 0, &er, &eg, &eb);
-			const uint8_t *tl = img.pixels +
-				((size_t)(img.h / 4) * (size_t)img.w + (size_t)(img.w / 4)) * 3u;
-			if (!color_near(tl, er, eg, eb)) c10_ok = false;
+			struct kimv_view v;
+			view_init(&v);
+			v.scaling = KIMV_SCALE_FULL;
+			view_reset(&v, &img, 32, 64);
+			if (view_wl_transform(&v, &img) != exp_t[oi]) c10_ok = false;
+			uint32_t fb[32 * 64];
+			render_frame(fb, 32, 64, &img, &v, NULL, NULL, false, NULL, -1);
+			int coords[4][2] = { {8, 16}, {24, 16}, {8, 48}, {24, 48} };
+			for (int c = 0; c < 4; c++) {
+				uint8_t er, eg, eb;
+				expected_corner_for_exif(orients[oi], c, &er, &eg, &eb);
+				if (!color_near_xrgb(fb[coords[c][1] * 32 + coords[c][0]], er, eg, eb))
+					c10_ok = false;
+			}
 			image_free(&img);
 		}
 		free(bjpg);
 		unlink(path);
-		inv_report("inv_C10_exif_5_7_orientation", "EXIF 5/7 transpose vs transverse",
-		           c10_ok, strict, &xfails);
+		inv_assert("inv_C10_exif_5_7_orientation", "EXIF 5/7 transpose vs transverse exact", c10_ok);
 	}
 
-	/* C11: Stale unwritten border column on opaque BGR24 fast path */
+	/* C11: render_frame writes every pixel including extreme-zoom border columns */
 	{
-		uint8_t pix[20 * 20 * 3];
-		for (int i = 0; i < 400; i++) { pix[i*3+0] = 0; pix[i*3+1] = 0; pix[i*3+2] = 255; }
+		uint8_t pix[20 * 20 * 4];
+		for (int i = 0; i < 400; i++) { pix[i*4+0] = 0; pix[i*4+1] = 0; pix[i*4+2] = 255; pix[i*4+3] = 255; }
 		struct kimv_image img = {
-			.pixels = pix, .w = 20, .h = 20, .orig_w = 20, .orig_h = 20,
-			.fmt = KIMV_PIX_BGR24,
+			.pixels = pix, .shm_fd = -1, .w = 20, .h = 20, .orig_w = 20, .orig_h = 20,
+			.fmt = KIMV_PIX_XRGB32,
 		};
 		struct kimv_view view;
 		view_init(&view);
@@ -2666,13 +3039,12 @@ static void prop_invariants_counterexamples(const char *dir, bool strict) {
 		const uint32_t sentinel = 0xFF55AA77u;
 		for (int i = 0; i < dw * dh; i++) fb[i] = sentinel;
 		render_frame(fb, dw, dh, &img, &view, NULL, NULL, false, NULL, -1);
-		bool c11_ok = guard_check_u32(fb, (size_t)dw * (size_t)dh);
+		bool ok = guard_check_u32(fb, (size_t)dw * (size_t)dh);
 		for (int i = 0; i < dw * dh; i++) {
-			if (fb[i] == sentinel) { c11_ok = false; break; }
+			if (fb[i] == sentinel) { ok = false; break; }
 		}
 		guard_free_u32(fb);
-		inv_report("inv_C11_bgr24_no_unwritten_border", "BGR24 fast-path writes all border cols",
-		           c11_ok, strict, &xfails);
+		inv_assert("inv_C11_no_unwritten_border", "render_frame writes all border cols", ok);
 	}
 
 	/* C12: list_remove_index keeps cur pointing to same image when idx < cur */
@@ -2686,96 +3058,68 @@ static void prop_invariants_counterexamples(const char *dir, bool strict) {
 			write_file_bytes(f[i], &b, 1);
 			list_add_path(&l, f[i], false);
 		}
-		list_goto(&l, 2); /* cur = 1 -> f[1] */
-		list_remove_index(&l, 0); /* remove f[0] before cur */
-		bool c12_ok = (l.count == 2 && list_current(&l) != NULL &&
-		               strcmp(list_current(&l), f[1]) == 0);
+		list_goto(&l, 2);
+		list_remove_index(&l, 0);
+		bool ok = (l.count == 2 && list_current(&l) != NULL &&
+		           strcmp(list_current(&l), f[1]) == 0);
 		list_free(&l);
 		for (int i = 0; i < 3; i++) unlink(f[i]);
-		inv_report("inv_C12_list_remove_before_cur", "list_remove_index(idx < cur) preserves item",
-		           c12_ok, strict, &xfails);
+		inv_assert("inv_C12_list_remove_before_cur", "list_remove_index(idx < cur) preserves item", ok);
 	}
 
-	/* C16: Truncated QOI 0xFE/0xFF must not alias RUN opcode */
+	/* C16: Truncated QOI 0xFE / 0xFF / 0x80 stops cleanly without OOB or RUN alias */
 	{
-		/* 8x1 RGB QOI: pixel 0 = (255,0,0), followed by truncated 0xFE (only 1 byte left) + trailer */
-		const uint8_t qoi[] = {
-			'q','o','i','f',
-			0,0,0,8, 0,0,0,1,
-			3, 0,
-			0xFE, 255, 0, 0,
-			0xFE, 0x11,
-			0,0,0,0,0,0,0,1
+		const uint8_t cases[][28] = {
+			{ 'q','o','i','f', 0,0,0,4, 0,0,0,1, 3,0, 0xFE,255,0,0, 0xFE,0x00, 0,0,0,0,0,0,0,1 },
+			{ 'q','o','i','f', 0,0,0,4, 0,0,0,1, 4,0, 0xFF,255,0,0,255, 0xFF,0x00,0x00, 0,0,0,0,0,1 },
 		};
+		const size_t lens[2] = { 28, 28 };
 		snprintf(path, sizeof(path), "%s/c16.qoi", dir);
-		write_file_bytes(path, qoi, sizeof(qoi));
-		struct kimv_image img;
-		bool c16_ok = true;
-		if (image_load(&img, path, 0, 0)) {
-			/* If decoder did not reject truncated stream, verify it didn't enter a bogus 63-px RUN
-			 * (actually, a clean fix either rejects or stops without treating 0xFE as run=62).
-			 * Detect fallthrough by adding one more valid pixel after if needed; even simpler,
-			 * craft 4x1 where 0xFE with 2 bytes left is followed by 0x00 index (black):
-			 * fallthrough sets run=62 so pixel 2 stays red instead of black or failing. */
-			image_free(&img);
-		}
-		const uint8_t qoi2[] = {
-			'q','o','i','f',
-			0,0,0,4, 0,0,0,1,
-			3, 0,
-			0xFE, 255, 0, 0, /* px 0 = red */
-			0xFE, 0x00, 0x00, /* truncated 0xFE (2 bytes left before end), then 0x00 = index[0] black */
-			0,0,0,0,0,0,0,1
-		};
-		write_file_bytes(path, qoi2, sizeof(qoi2));
-		if (image_load(&img, path, 0, 0)) {
-			/* If 0xFE fell through to RUN (run=62), pixel 2 is red (b=0,g=0,r=255) instead of 0 or fail! */
-			bool fell_through = (img.pixels[2 * 3 + 2] == 255 && img.pixels[3 * 3 + 2] == 255);
-			c16_ok = !fell_through;
-			image_free(&img);
+		bool ok = true;
+		for (int c = 0; c < 2; c++) {
+			write_file_bytes(path, cases[c], lens[c]);
+			struct kimv_image img;
+			if (image_load(&img, path, 0, 0)) {
+				/* Must stop cleanly at end without interpreting partial 0x00 bytes as black index */
+				if (img.pixels[2 * 4 + 2] != 255) ok = false;
+				image_free(&img);
+			}
 		}
 		unlink(path);
-		inv_report("inv_C16_qoi_truncated_rgb_no_run", "truncated QOI 0xFE/0xFF does not trigger RUN",
-		           c16_ok, strict, &xfails);
-	}
-
-	/* C23: parse_hex_rgb / parse_hex_byte reject signs, whitespace, and 0x */
-	{
-		uint32_t rgb = 0;
-		uint8_t b = 0;
-		bool c23_ok = !parse_hex_rgb("-00001", &rgb) &&
-		              !parse_hex_rgb("  0x12", &rgb) &&
-		              !parse_hex_rgb("+00001", &rgb) &&
-		              !parse_hex_byte("+f", &b) &&
-		              !parse_hex_byte(" f", &b);
-		inv_report("inv_C23_hex_reject_sign_space_0x", "parse_hex_* rejects signs/spaces/0x",
-		           c23_ok, strict, &xfails);
-	}
-
-	/* C24: load_pnm clamps or rejects sample values > maxval instead of uint8_t wrap */
-	{
-		const char *p3 = "P3\n1 1\n15\n200 200 200\n";
-		snprintf(path, sizeof(path), "%s/c24.ppm", dir);
-		write_file_bytes(path, (const uint8_t *)p3, strlen(p3));
-		struct kimv_image img;
-		bool c24_ok = true;
-		if (image_load(&img, path, 0, 0)) {
-			c24_ok = (img.pixels[0] == 255 && img.pixels[1] == 255 && img.pixels[2] == 255);
-			image_free(&img);
-		}
-		unlink(path);
-		inv_report("inv_C24_pnm_sample_gt_maxval", "PNM sample > maxval clamped or rejected",
-		           c24_ok, strict, &xfails);
+		inv_assert("inv_C16_qoi_truncated_opcodes", "truncated QOI 0xFE/0xFF stops cleanly", ok);
 	}
 
 	/* C21: config_split_commands preserves backslash escapes inside double quotes */
 	{
 		struct split_collect sc = {0};
 		config_split_commands("exec echo \"a\\\"b\"; quit", split_collect_cb, &sc);
-		bool c21_ok = (sc.count == 2 && strcmp(sc.items[0], "exec echo \"a\\\"b\"") == 0);
-		inv_report("inv_C21_split_preserves_dq_backslash",
-		           "config_split_commands preserves \\\" inside quotes",
-		           c21_ok, strict, &xfails);
+		bool ok = (sc.count == 2 && strcmp(sc.items[0], "exec echo \"a\\\"b\"") == 0);
+		inv_assert("inv_C21_split_preserves_dq_backslash",
+		           "config_split_commands preserves \\\" inside quotes", ok);
+	}
+
+	/* C23: parse_hex_rgb / parse_hex_byte reject signs, whitespace, and 0x */
+	{
+		uint32_t rgb = 0; uint8_t b = 0;
+		bool ok = !parse_hex_rgb("-00001", &rgb) &&
+		          !parse_hex_rgb("  0x12", &rgb) &&
+		          !parse_hex_rgb("+00001", &rgb) &&
+		          !parse_hex_byte("+f", &b) &&
+		          !parse_hex_byte(" f", &b);
+		inv_assert("inv_C23_hex_reject_sign_space_0x", "parse_hex_* rejects signs/spaces/0x", ok);
+	}
+
+	/* C24: load_pnm clamps sample values > maxval instead of uint8_t wrap */
+	{
+		const char *p3 = "P3\n1 1\n15\n200 200 200\n";
+		snprintf(path, sizeof(path), "%s/c24.ppm", dir);
+		write_file_bytes(path, (const uint8_t *)p3, strlen(p3));
+		struct kimv_image img;
+		bool ok = image_load(&img, path, 0, 0) &&
+		          img.pixels[0] == 255 && img.pixels[1] == 255 && img.pixels[2] == 255;
+		image_free(&img);
+		unlink(path);
+		inv_assert("inv_C24_pnm_sample_gt_maxval", "PNM sample > maxval clamped to 255", ok);
 	}
 
 	/* C28: list_add_with_siblings selects exact opened file over lexicographically earlier symlink */
@@ -2787,23 +3131,22 @@ static void prop_invariants_counterexamples(const char *dir, bool strict) {
 		snprintf(linkf, sizeof(linkf), "%s/a_link.png", sdir);
 		uint8_t b = 1;
 		write_file_bytes(realf, &b, 1);
-		bool c28_ok = true;
+		bool ok = true;
 		if (symlink(realf, linkf) == 0) {
 			struct kimv_list l;
 			list_init(&l);
 			list_add_with_siblings(&l, realf, false);
-			c28_ok = (list_current(&l) != NULL && strcmp(list_current(&l), realf) == 0);
+			ok = (list_current(&l) != NULL && strcmp(list_current(&l), realf) == 0);
 			list_free(&l);
 			unlink(linkf);
 		}
 		unlink(realf);
 		rmdir(sdir);
-		inv_report("inv_C28_siblings_exact_over_symlink",
-		           "list_add_with_siblings prefers opened path over symlink",
-		           c28_ok, strict, &xfails);
+		inv_assert("inv_C28_siblings_exact_over_symlink",
+		           "list_add_with_siblings prefers opened path over symlink", ok);
 	}
 
-	/* C29: fill_rect_bg black fast-path writes consistent 0xFF000000 alpha byte */
+	/* C29: fill_rect_bg black writes consistent 0xFF000000 alpha byte */
 	{
 		struct kimv_view view;
 		view_init(&view);
@@ -2811,135 +3154,48 @@ static void prop_invariants_counterexamples(const char *dir, bool strict) {
 		uint32_t fb[16];
 		for (int i = 0; i < 16; i++) fb[i] = 0x12345678u;
 		render_frame(fb, 4, 4, NULL, &view, NULL, NULL, false, NULL, -1);
-		bool c29_ok = (fb[0] == 0xFF000000u);
-		inv_report("inv_C29_fill_bg_black_xbyte", "fill_rect_bg black sets 0xFF000000 consistently",
-		           c29_ok, strict, &xfails);
+		inv_assert("inv_C29_fill_bg_black_xbyte",
+		           "render_frame black sets 0xFF000000 consistently", fb[0] == 0xFF000000u);
 	}
 
-	/* Strict-only tests for UB / crash / infinite-loop / hang counterexamples
-	 * (C1, C3, C5, C6, C7, C33) */
-	if (strict) {
-		/* C1: render_shutdown() followed by large parallel render_frame() re-init */
-		{
-			uint8_t pix[16 * 16 * 3];
-			memset(pix, 100, sizeof(pix));
-			struct kimv_image img = {
-				.pixels = pix, .w = 16, .h = 16, .orig_w = 16, .orig_h = 16,
-				.fmt = KIMV_PIX_BGR24,
-			};
-			struct kimv_view v;
-			view_init(&v);
-			view_reset(&v, &img, 512, 384);
-			uint32_t *fb = guard_alloc_u32(512u * 384u);
-			render_frame(fb, 512, 384, &img, &v, NULL, NULL, false, NULL, -1);
-			render_shutdown();
-			render_frame(fb, 512, 384, &img, &v, NULL, NULL, false, NULL, -1);
-			PROP_CHECK(guard_check_u32(fb, 512u * 384u), "inv_C1_pool_reinit", 0, "canary");
-			guard_free_u32(fb);
-			inv_report("inv_C1_pool_reinit", "render_shutdown + re-init safe", true, strict, &xfails);
+	/* C31: config_load_file reads non-seekable pipe via /dev/fd/N */
+	{
+		int pfd[2];
+		bool ok = (pipe(pfd) == 0);
+		if (ok) {
+			const char *cfg_txt = "[options]\nwidth = 777\nfile_dialog = false\n";
+			ssize_t wn = write(pfd[1], cfg_txt, strlen(cfg_txt));
+			close(pfd[1]);
+			char fdpath[64];
+			snprintf(fdpath, sizeof(fdpath), "/dev/fd/%d", pfd[0]);
+			struct kimv_config cfg;
+			config_init(&cfg);
+			ok = (wn > 0) && config_load_file(&cfg, fdpath) &&
+			     cfg.width == 777 && cfg.file_dialog == false;
+			config_free(&cfg);
+			close(pfd[0]);
 		}
-
-		/* C3: directory symlink cycle with recursive=true must terminate */
-		{
-			char cdir[256], clink[272];
-			snprintf(cdir, sizeof(cdir), "%s/c3_loop", dir);
-			snprintf(clink, sizeof(clink), "%s/self", cdir);
-			mkdir(cdir, 0755);
-			if (symlink(cdir, clink) == 0) {
-				struct kimv_list l;
-				list_init(&l);
-				list_add_path(&l, cdir, true);
-				list_free(&l);
-				unlink(clink);
-			}
-			rmdir(cdir);
-			inv_report("inv_C3_dir_symlink_cycle", "recursive scan terminates on symlink cycle",
-			           true, strict, &xfails);
-		}
-
-		/* C33 (found by proptest fuzzing!): DnD URI list containing "-" must NOT read stdin */
-		{
-			struct kimv_list l;
-			list_init(&l);
-			size_t added = list_add_uri_list(&l, "-\n", 2, false);
-			list_free(&l);
-			inv_report("inv_C33_dnd_dash_no_stdin",
-			           "list_add_uri_list(\"-\") must not block on stdin",
-			           added == 0, strict, &xfails);
-		}
-
-		/* C5: BMP with h_raw == INT32_MIN must fail cleanly without signed overflow UB */
-		{
-			uint8_t bmp[58];
-			memset(bmp, 0, sizeof(bmp));
-			bmp[0] = 'B'; bmp[1] = 'M';
-			uint32_t off = 54, dib = 40;
-			int32_t w = 1, h = INT32_MIN;
-			uint16_t pl = 1, bpp = 24;
-			memcpy(bmp + 10, &off, 4);
-			memcpy(bmp + 14, &dib, 4);
-			memcpy(bmp + 18, &w, 4);
-			memcpy(bmp + 22, &h, 4);
-			memcpy(bmp + 26, &pl, 2);
-			memcpy(bmp + 28, &bpp, 2);
-			snprintf(path, sizeof(path), "%s/c5.bmp", dir);
-			write_file_bytes(path, bmp, sizeof(bmp));
-			struct kimv_image img;
-			bool ok = image_load(&img, path, 0, 0);
-			if (ok) image_free(&img);
-			unlink(path);
-			inv_report("inv_C5_bmp_int32_min", "BMP INT32_MIN height rejected without UB",
-			           !ok, strict, &xfails);
-		}
-
-		/* C6: NaN/Inf in rotation/zoom/pan must not bypass clamps or trigger float-to-int UB */
-		{
-			uint8_t pix[12];
-			memset(pix, 50, sizeof(pix));
-			struct kimv_image img = {
-				.pixels = pix, .w = 2, .h = 2, .orig_w = 2, .orig_h = 2,
-				.fmt = KIMV_PIX_BGR24,
-			};
-			struct kimv_view v;
-			view_init(&v);
-			v.rotation = NAN;
-			view_reset(&v, &img, 64, 64);
-			view_zoom(&v, NAN, 64, 64, 32, 32);
-			v.pan_x = NAN;
-			view_clamp_pan(&v, &img, 64, 64);
-			bool c6_ok = isfinite(v.scale) && v.scale >= 0.01 && v.scale <= 100.0 &&
-			             isfinite(v.pan_x) && isfinite(v.pan_y);
-			inv_report("inv_C6_nan_inf_clamping", "NaN/Inf cannot bypass scale/pan bounds",
-			           c6_ok, strict, &xfails);
-		}
-
-		/* C7: list_move with LONG_MAX / LONG_MIN must not overflow signed long */
-		{
-			char f[2][256];
-			struct kimv_list l;
-			list_init(&l);
-			for (int i = 0; i < 2; i++) {
-				snprintf(f[i], sizeof(f[i]), "%s/c7_%d.png", dir, i);
-				uint8_t b = (uint8_t)i;
-				write_file_bytes(f[i], &b, 1);
-				list_add_path(&l, f[i], false);
-			}
-			l.cur = 1;
-			l.loop_input = false;
-			list_move(&l, LONG_MAX);
-			bool c7_ok = (l.cur == 1);
-			l.loop_input = true;
-			list_move(&l, LONG_MIN);
-			c7_ok = c7_ok && (l.cur < l.count);
-			list_free(&l);
-			for (int i = 0; i < 2; i++) unlink(f[i]);
-			inv_report("inv_C7_list_move_long_extremes", "list_move handles LONG_MAX/LONG_MIN safely",
-			           c7_ok, strict, &xfails);
-		}
+		inv_assert("inv_C31_config_load_nonseekable_pipe",
+		           "config_load_file streams non-seekable pipe", ok);
 	}
-	if (!strict && xfails > 0) {
-		printf("[INFO] %d @invariants counterexamples confirmed reproducible (run KIMV_STRICT_INVARIANTS=1 after fixes)\n",
-		       xfails);
+
+	/* C32: font_draw_bar clamps huge scale safely without int overflow UB */
+	{
+		uint32_t *fb = guard_alloc_u32(64u * 64u);
+		font_draw_bar(fb, 64, 64, 0, INT_MAX / 2, "hi", 1, 0xFFFFFFu, 255, 0x000000u, 255);
+		bool ok = guard_check_u32(fb, 64u * 64u);
+		guard_free_u32(fb);
+		inv_assert("inv_C32_font_huge_scale_clamp", "font_draw_bar clamps huge scale without UB", ok);
+	}
+
+	/* C33: DnD URI list containing "-" must NOT hang reading stdin */
+	{
+		struct kimv_list l;
+		list_init(&l);
+		size_t added = list_add_uri_list(&l, "-\n", 2, false);
+		list_free(&l);
+		inv_assert("inv_C33_dnd_dash_no_stdin",
+		           "list_add_uri_list(\"-\") does not block on stdin", added == 0);
 	}
 }
 
@@ -2952,8 +3208,6 @@ int main(void) {
 		double s = atof(iter_env);
 		if (s > 0.0) g_iter_scale = s;
 	}
-	const char *strict_env = getenv("KIMV_STRICT_INVARIANTS");
-	bool strict_invariants = (strict_env && strcmp(strict_env, "1") == 0);
 
 	char tmpl[] = "/tmp/kimv-prop-XXXXXX";
 	char *dir = mkdtemp(tmpl);
@@ -2962,8 +3216,8 @@ int main(void) {
 		return 1;
 	}
 
-	printf("=== kimv property-based test suite (seed=0x%016llx, scale=%.2fx, strict_inv=%d) ===\n",
-	       (unsigned long long)g_master_seed, g_iter_scale, strict_invariants ? 1 : 0);
+	printf("=== kimv property-based test suite (seed=0x%016llx, scale=%.2fx) ===\n",
+	       (unsigned long long)g_master_seed, g_iter_scale);
 
 	/* Group A: Historical bug regression properties */
 	prop_font_macro_and_draw_bounds();
@@ -2986,11 +3240,12 @@ int main(void) {
 	prop_render_frame_bounds_and_correctness();
 	prop_list_invariants(dir);
 	prop_config_keybinds_commands_aliases_vars();
+	prop_view_calc_viewport_and_wl_transform();
+	prop_file_dialog_config_and_binds(dir);
 
-	/* Group C: @invariants counterexample regression suite */
-	prop_invariants_counterexamples(dir, strict_invariants);
+	/* Group C: All #7 @invariants + C33 counterexample properties (strict hard pass) */
+	prop_invariants_counterexamples(dir);
 
-	render_shutdown();
 	rmdir(dir);
 
 	printf("=== ALL %d PROPERTIES PASSED (%llu total randomized cases) ===\n",
