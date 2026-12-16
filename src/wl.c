@@ -25,7 +25,7 @@
 
 struct dnd_offer { struct dnd_offer *next; struct wl_data_offer *offer; const char *mime; int prio; };
 struct shm_buf { struct wl_buffer *buf; uint32_t *pixels; size_t bytes; int w, h; uint32_t fmt; bool busy, destroy_on_release; };
-struct bar_key { int lw, lh, y, cur, fs; uint32_t fg, bg; uint8_t fga, bga; char text[528]; };
+struct bar_key { int lw, lh, pw, ph, y, cur, fs; uint32_t fg, bg; uint8_t fga, bga; char text[528]; };
 struct sub_layer { struct wl_surface *surf; struct wl_subsurface *sub; struct wp_viewport *vp; struct shm_buf slots[2]; bool attached; };
 
 struct kimv_wl {
@@ -80,7 +80,7 @@ static struct wl_buffer *shm_wrap_fd(struct kimv_wl *wl, int fd, size_t bytes, i
 
 static struct shm_buf *shm_pick(struct kimv_wl *wl, struct shm_buf sl[2], int w, int h, uint32_t fmt) {
 	int idx = !sl[0].busy ? 0 : (!sl[1].busy ? 1 : -1);
-	if (idx < 0 || w <= 0 || h <= 0 || w > MAX_WIN_DIM || h > MAX_WIN_DIM) return NULL;
+	if (idx < 0 || w <= 0 || h <= 0 || w > 65535 || h > 65535) return NULL;
 	struct shm_buf *s = &sl[idx];
 	if (s->buf && s->w == w && s->h == h && s->fmt == fmt) return s;
 	shm_destroy(s);
@@ -325,7 +325,7 @@ struct kimv_wl *wl_create(const char *app_id, const char *title, int init_w, int
 	xdg_toplevel_set_title(wl->toplevel, title && title[0] ? title : "kimv");
 	if (wl->deco_mgr) { wl->deco = zxdg_decoration_manager_v1_get_toplevel_decoration(wl->deco_mgr, wl->toplevel); zxdg_toplevel_decoration_v1_set_mode(wl->deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE); }
 	if (wl->viewporter) wl->parent_vp = wp_viewporter_get_viewport(wl->viewporter, wl->surface);
-	if (wl->frac_mgr) { wl->frac_scale = wp_fractional_scale_manager_v1_get_fractional_scale(wl->frac_mgr, wl->surface); wp_fractional_scale_v1_add_listener(wl->frac_scale, &frac_l, wl); }
+	if (wl->viewporter && wl->frac_mgr) { wl->frac_scale = wp_fractional_scale_manager_v1_get_fractional_scale(wl->frac_mgr, wl->surface); wp_fractional_scale_v1_add_listener(wl->frac_scale, &frac_l, wl); }
 	if (wl->subcomp && wl->viewporter) {
 		wl->empty_reg = wl_compositor_create_region(wl->compositor);
 		for (int i = 0; i < 3; i++) {
@@ -405,7 +405,7 @@ static void update_bar(struct kimv_wl *wl, int idx, bool vis, int y_log, int ph,
 	if (!l->surf) return;
 	if (!vis || !txt || !txt[0] || wl->phys_w <= 0 || ph <= 0 || lh <= 0) { sub_detach(l, bk, true); return; }
 	struct bar_key k; memset(&k, 0, sizeof(k));
-	k.lw = wl->logical_w; k.lh = lh; k.y = y_log; k.cur = cur; k.fs = fs;
+	k.lw = wl->logical_w; k.lh = lh; k.pw = wl->phys_w; k.ph = ph; k.y = y_log; k.cur = cur; k.fs = fs;
 	k.fg = st->text_rgb; k.bg = st->bg_rgb; k.fga = st->text_alpha; k.bga = st->bg_alpha;
 	snprintf(k.text, sizeof(k.text), "%s", txt);
 	if (l->attached && !memcmp(&k, bk, sizeof(k))) return;
@@ -436,7 +436,7 @@ bool wl_present(struct kimv_wl *wl, const struct kimv_image *img, const struct k
 
 	if (!wl->bg_valid || wl->last_bg_checks != view->bg_checks || wl->last_bg_lw != wl->logical_w ||
 	    wl->last_bg_lh != wl->logical_h || (!view->bg_checks && wl->last_bg_rgb != view->bg_rgb)) {
-		if (!wl->bg_valid) shm_free_pair(wl->parent_slots, false); /* reclaim lazy CPU fallback slot */
+		if (!wl->bg_valid || wl->last_bg_checks) shm_free_pair(wl->parent_slots, false); /* reclaim CPU fallback / checker */
 		int bw = view->bg_checks ? wl->logical_w : 1, bh = view->bg_checks ? wl->logical_h : 1;
 		struct shm_buf *bs = shm_pick(wl, wl->parent_slots, bw, bh, WL_SHM_FORMAT_XRGB8888);
 		if (!bs) return false;
@@ -473,9 +473,9 @@ bool wl_present(struct kimv_wl *wl, const struct kimv_image *img, const struct k
 			if (!(nb = shm_wrap_fd(wl, img->shm_fd, img->pixels_bytes, img->w, img->h, fmt))) return false;
 			old_b = wl->img_buf; wl->img_buf = nb;
 		} else {
-			old_b = wl->img_buf; wl->img_buf = NULL;
 			struct shm_buf *s = shm_pick(wl, il->slots, img->w, img->h, fmt);
 			if (!s) return false;
+			old_b = wl->img_buf; wl->img_buf = NULL;
 			wl->anim_cur = (s == &il->slots[1]) ? 1 : 0; memcpy(s->pixels, img->pixels, (size_t)img->w * (size_t)img->h * 4u);
 			s->busy = true; nb = s->buf;
 		}
@@ -484,6 +484,7 @@ bool wl_present(struct kimv_wl *wl, const struct kimv_image *img, const struct k
 	} else if (!il->attached) {
 		struct wl_buffer *ab = wl->img_buf ? wl->img_buf : il->slots[wl->anim_cur].buf;
 		if (!ab) return false;
+		if (!wl->img_buf) { il->slots[wl->anim_cur].busy = true; wl_surface_damage_buffer(il->surf, 0, 0, img->w, img->h); }
 		il->attached = true; wl_surface_attach(il->surf, ab, 0, 0);
 	}
 
