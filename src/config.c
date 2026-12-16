@@ -87,7 +87,7 @@ void config_init(struct kimv_config *cfg) {
 		{ "z", "zoom" }, { "o", "open" }, { "ss", "slideshow" }, { "bg", "background" },
 	};
 	*cfg = (struct kimv_config){
-		.width = 1280, .height = 720, .loop_input = true, .drag_and_drop = true, .file_dialog = true,
+		.width = 1280, .height = 720, .loop_input = true, .drag_and_drop = true, .file_dialog = true, .file_dialog_floating = true,
 		.scaling = KIMV_SCALE_FULL, .upscaling = KIMV_UPSCALE_LINEAR, .init_pan_x = 0.5, .init_pan_y = 0.5,
 		.overlay = { .text_rgb = 0xFFFFFFu, .text_alpha = 0xFF, .bg_alpha = 0xC3, .font_scale = 1 },
 		.title_text = "kimv - [${imv_current_index}/${imv_file_count}] [${imv_width}x${imv_height}] ${imv_current_file} [${imv_scale}%]",
@@ -121,7 +121,8 @@ static const struct { const char *name; enum opt_kind kind; size_t off; } opt_ta
 	O("fullscreen", BOOL, fullscreen), O("list_files_at_exit", BOOL, list_files_at_exit),
 	O("loop_input", BOOL, loop_input), O("recursively", BOOL, recursive),
 	O("suppress_default_binds", BOOL, suppress_default_binds), O("drag_and_drop", BOOL, drag_and_drop),
-	O("file_dialog", BOOL, file_dialog), O("browse_directory", BOOL, browse_directory),
+	O("file_dialog", BOOL, file_dialog), O("file_dialog_floating", BOOL, file_dialog_floating),
+	O("browse_directory", BOOL, browse_directory),
 	O("overlay", BOOL, overlay.visible), O("overlay_position_bottom", BOOL, overlay.position_bottom),
 	O("width", DIM, width), O("height", DIM, height),
 	O("overlay_text_color", RGB, overlay.text_rgb), O("overlay_background_color", RGB, overlay.bg_rgb),
@@ -232,7 +233,7 @@ static void ensure_user_config(const char *dir, const char *file) {
 		for (size_t n; (n = fread(buf, 1, sizeof(buf), src)) > 0; ) fwrite(buf, 1, n, out);
 		fclose(src);
 	} else fputs("# Default configuration for kimv (TOML)\n\n[options]\ndrag_and_drop = true\n"
-	             "file_dialog = true\nbrowse_directory = false\n# background = \"000000\"\n"
+	             "file_dialog = true\nfile_dialog_floating = true\nbrowse_directory = false\n# background = \"000000\"\n"
 	             "# scaling_mode = \"full\"\n# upscaling_method = \"linear\"\n# overlay = false\n", out);
 	fclose(out);
 }

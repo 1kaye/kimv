@@ -2777,9 +2777,11 @@ static void prop_file_dialog_config_and_binds(const char *dir) {
 		struct kimv_config cfg;
 		config_init(&cfg);
 		PROP_CHECK(cfg.file_dialog == true, name, 0, "file_dialog default must be true");
+		PROP_CHECK(cfg.file_dialog_floating == true, name, 0, "file_dialog_floating default must be true");
 		PROP_CHECK(config_load_file(&cfg, "assets/config.toml"), name, 0,
 		           "assets/config.toml failed to load");
 		PROP_CHECK(cfg.file_dialog == true, name, 0, "shipped config file_dialog != true");
+		PROP_CHECK(cfg.file_dialog_floating == true, name, 0, "shipped config file_dialog_floating != true");
 		config_free(&cfg);
 	}
 
@@ -2789,13 +2791,15 @@ static void prop_file_dialog_config_and_binds(const char *dir) {
 
 	for (int it = 0; it < iters; it++) {
 		bool fd = rng_bool(&r);
+		bool fdf = rng_bool(&r);
 		bool suppress = rng_bool(&r);
 		bool user_override = rng_bool(&r);
 
 		char toml[512];
 		snprintf(toml, sizeof(toml),
-		         "[options]\nfile_dialog = %s\nsuppress_default_binds = %s\n%s",
+		         "[options]\nfile_dialog = %s\nfile_dialog_floating = %s\nsuppress_default_binds = %s\n%s",
 		         fd ? "true" : "false",
+		         fdf ? "true" : "false",
 		         suppress ? "true" : "false",
 		         user_override ? "[binds]\n\"<Ctrl+o>\" = \"quit\"\n" : "");
 		write_file_bytes(path, (const uint8_t *)toml, strlen(toml));
@@ -2807,6 +2811,8 @@ static void prop_file_dialog_config_and_binds(const char *dir) {
 
 		PROP_CHECK(cfg.file_dialog == fd, name, it,
 		           "file_dialog parse mismatch got=%d exp=%d", cfg.file_dialog, fd);
+		PROP_CHECK(cfg.file_dialog_floating == fdf, name, it,
+		           "file_dialog_floating parse mismatch got=%d exp=%d", cfg.file_dialog_floating, fdf);
 
 		const char *cmd = NULL;
 		enum key_match_result res = config_match_key(&cfg, "<Ctrl+o>", &cmd);

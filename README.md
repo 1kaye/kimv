@@ -80,6 +80,9 @@ drag_and_drop = true
 # Enable Ctrl+O native file chooser dialog via XDG Desktop Portal (default: true)
 file_dialog = true
 
+# Open Ctrl+O file chooser as a floating modal dialog (false = tiled by compositor, default: true)
+file_dialog_floating = true
+
 # When opening a single photo, automatically load sibling images in the same
 # folder so Left/Right arrow keys can step to previous/next photos (default: false)
 browse_directory = false

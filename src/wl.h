@@ -33,6 +33,8 @@ int  wl_scale_120(const struct kimv_wl *wl);
 bool wl_is_fullscreen(const struct kimv_wl *wl);
 void wl_set_title(struct kimv_wl *wl, const char *title);
 void wl_set_fullscreen(struct kimv_wl *wl, bool fs);
+bool wl_export_toplevel(struct kimv_wl *wl, char *out, size_t out_sz);
+void wl_unexport_toplevel(struct kimv_wl *wl);
 
 bool wl_present(struct kimv_wl *wl, const struct kimv_image *img, const struct kimv_view *view,
                 const struct kimv_overlay_style *ov, const char *ov_text,

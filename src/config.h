@@ -13,7 +13,7 @@ struct kimv_kv_list { struct kimv_kv *items; size_t count, cap; };
 struct kimv_config {
 	int width, height;
 	bool fullscreen, list_files_at_exit, loop_input, recursive;
-	bool suppress_default_binds, drag_and_drop, file_dialog, browse_directory;
+	bool suppress_default_binds, drag_and_drop, file_dialog, file_dialog_floating, browse_directory;
 	double slideshow_duration;
 	enum kimv_scaling scaling;
 	enum kimv_upscaling upscaling;

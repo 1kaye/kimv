@@ -20,7 +20,8 @@ PROTOS := \
 	$(PROTO_DIR)/viewporter-client-protocol.c \
 	$(PROTO_DIR)/fractional-scale-v1-client-protocol.c \
 	$(PROTO_DIR)/tablet-unstable-v2-client-protocol.c \
-	$(PROTO_DIR)/cursor-shape-v1-client-protocol.c
+	$(PROTO_DIR)/cursor-shape-v1-client-protocol.c \
+	$(PROTO_DIR)/xdg-foreign-unstable-v2-client-protocol.c
 
 PROTO_HDRS := $(PROTOS:.c=.h)
 
@@ -86,6 +87,14 @@ $(PROTO_DIR)/cursor-shape-v1-client-protocol.h: $(WL_PROTO)/staging/cursor-shape
 	wayland-scanner client-header $< $@
 
 $(PROTO_DIR)/cursor-shape-v1-client-protocol.c: $(WL_PROTO)/staging/cursor-shape/cursor-shape-v1.xml
+	@mkdir -p $(PROTO_DIR)
+	wayland-scanner private-code $< $@
+
+$(PROTO_DIR)/xdg-foreign-unstable-v2-client-protocol.h: $(WL_PROTO)/unstable/xdg-foreign/xdg-foreign-unstable-v2.xml
+	@mkdir -p $(PROTO_DIR)
+	wayland-scanner client-header $< $@
+
+$(PROTO_DIR)/xdg-foreign-unstable-v2-client-protocol.c: $(WL_PROTO)/unstable/xdg-foreign/xdg-foreign-unstable-v2.xml
 	@mkdir -p $(PROTO_DIR)
 	wayland-scanner private-code $< $@
 

@@ -4,6 +4,7 @@
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
+#include "xdg-foreign-unstable-v2-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -33,6 +34,7 @@ struct kimv_wl {
 	struct wl_compositor *compositor; struct wl_subcompositor *subcomp; struct wl_shm *shm;
 	struct wl_seat *seat; struct wl_keyboard *keyboard; struct wl_pointer *pointer;
 	struct xdg_wm_base *wm_base; struct zxdg_decoration_manager_v1 *deco_mgr;
+	struct zxdg_exporter_v2 *exporter; struct zxdg_exported_v2 *exported; char export_handle[128];
 	struct wp_viewporter *viewporter; struct wp_fractional_scale_manager_v1 *frac_mgr;
 	struct wp_cursor_shape_manager_v1 *cursor_shape_mgr; struct wp_cursor_shape_device_v1 *cursor_shape_dev;
 	struct wl_cursor_theme *cursor_theme; struct wl_surface *cursor_surface, *surface;
@@ -282,6 +284,7 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
 		{ offsetof(struct kimv_wl, deco_mgr), &zxdg_decoration_manager_v1_interface, 1 },
 		{ offsetof(struct kimv_wl, viewporter), &wp_viewporter_interface, 1 },
 		{ offsetof(struct kimv_wl, frac_mgr), &wp_fractional_scale_manager_v1_interface, 1 },
+		{ offsetof(struct kimv_wl, exporter), &zxdg_exporter_v2_interface, 1 },
 	};
 	for (size_t i = 0; i < sizeof(tbl) / sizeof(tbl[0]); i++)
 		if (!strcmp(iface, tbl[i].itf->name)) { *(void **)((char *)wl + tbl[i].off) = wl_registry_bind(reg, name, tbl[i].itf, ver < tbl[i].mv ? ver : tbl[i].mv); return; }
@@ -354,6 +357,7 @@ void wl_destroy(struct kimv_wl *wl) {
 	D(wl->cursor_shape_dev, wp_cursor_shape_device_v1_destroy); D(wl->cursor_shape_mgr, wp_cursor_shape_manager_v1_destroy);
 	D(wl->cursor_surface, wl_surface_destroy); D(wl->cursor_theme, wl_cursor_theme_destroy);
 	D(wl->frac_scale, wp_fractional_scale_v1_destroy); D(wl->parent_vp, wp_viewport_destroy);
+	D(wl->exported, zxdg_exported_v2_destroy); D(wl->exporter, zxdg_exporter_v2_destroy);
 	D(wl->deco, zxdg_toplevel_decoration_v1_destroy); D(wl->toplevel, xdg_toplevel_destroy);
 	D(wl->xdg_surface, xdg_surface_destroy); D(wl->surface, wl_surface_destroy);
 	D(wl->keyboard, wl_keyboard_destroy); D(wl->pointer, wl_pointer_destroy); D(wl->seat, wl_seat_destroy);
@@ -378,6 +382,39 @@ bool wl_can_draw(const struct kimv_wl *wl) {
 }
 void wl_set_title(struct kimv_wl *wl, const char *t) { if (wl && wl->toplevel && t) xdg_toplevel_set_title(wl->toplevel, t); }
 void wl_set_fullscreen(struct kimv_wl *wl, bool fs) { if (wl && wl->toplevel) { if (fs) xdg_toplevel_set_fullscreen(wl->toplevel, NULL); else xdg_toplevel_unset_fullscreen(wl->toplevel); } }
+
+static void exp_handle(void *d, struct zxdg_exported_v2 *e, const char *h) {
+	(void)e; struct kimv_wl *wl = d;
+	if (h && *h) snprintf(wl->export_handle, sizeof(wl->export_handle), "%s", h);
+}
+static const struct zxdg_exported_v2_listener exp_l = { exp_handle };
+
+void wl_unexport_toplevel(struct kimv_wl *wl) {
+	if (!wl || !wl->exported) return;
+	zxdg_exported_v2_destroy(wl->exported); wl->exported = NULL;
+	wl->export_handle[0] = '\0'; wl->need_flush = true;
+}
+
+bool wl_export_toplevel(struct kimv_wl *wl, char *out, size_t out_sz) {
+	if (!wl || !wl->exporter || !wl->surface || !out || out_sz < 16) return false;
+	wl_unexport_toplevel(wl);
+	struct wl_event_queue *q = wl_display_create_queue(wl->display);
+	if (!q) return false;
+	struct zxdg_exporter_v2 *wrap = wl_proxy_create_wrapper(wl->exporter);
+	if (!wrap) { wl_event_queue_destroy(q); return false; }
+	wl_proxy_set_queue((struct wl_proxy *)wrap, q);
+	wl->exported = zxdg_exporter_v2_export_toplevel(wrap, wl->surface);
+	wl_proxy_wrapper_destroy(wrap);
+	if (!wl->exported) { wl_event_queue_destroy(q); return false; }
+	zxdg_exported_v2_add_listener(wl->exported, &exp_l, wl);
+	wl_display_roundtrip_queue(wl->display, q);
+	wl_proxy_set_queue((struct wl_proxy *)wl->exported, NULL);
+	wl_event_queue_destroy(q);
+	if (!wl->export_handle[0]) { wl_unexport_toplevel(wl); return false; }
+	int n = snprintf(out, out_sz, "wayland:%s", wl->export_handle);
+	if (n < 0 || (size_t)n >= out_sz) { wl_unexport_toplevel(wl); return false; }
+	return true;
+}
 
 /* --- Zero-CPU Presentation --- */
 static void frame_done(void *d, struct wl_callback *cb, uint32_t t) { (void)t; struct kimv_wl *wl = d; if (wl->frame_cb == cb) wl->frame_cb = NULL; wl_callback_destroy(cb); wl->frame_pending = false; }

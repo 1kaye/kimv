@@ -147,7 +147,7 @@ static int portal_resp_cb(void *msg, void *ud, void *err) {
 	return (a->done = true, 0);
 }
 
-static _Noreturn void picker_child(int wfd, const char *init_dir) {
+static _Noreturn void picker_child(int wfd, const char *init_dir, const char *parent_win, bool floating) {
 	signal(SIGCHLD, SIG_DFL); signal(SIGPIPE, SIG_DFL);
 	static const char *const libs[] = { "libsystemd.so.0", "libelogind.so.0", "libbasu.so.0" };
 	void *dl = NULL, *bus = NULL, *m = NULL, *reply = NULL; const char *uniq = NULL;
@@ -160,8 +160,9 @@ static _Noreturn void picker_child(int wfd, const char *init_dir) {
 		snprintf(req, sizeof(req), "/org/freedesktop/portal/desktop/request/%s/%s", san, tok);
 		if (a.match(bus, NULL, "org.freedesktop.portal.Desktop", req, "org.freedesktop.portal.Request", "Response", portal_resp_cb, &a) >= 0 &&
 		    a.mkcall(bus, &m, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser", "OpenFile") >= 0) {
-			a.append(m, "ss", "", "Open Image"); a.oc(m, 'a', "{sv}");
+			a.append(m, "ss", parent_win ? parent_win : "", "Open Image"); a.oc(m, 'a', "{sv}");
 			a.append(m, "{sv}", "handle_token", "s", tok); a.append(m, "{sv}", "multiple", "b", 1);
+			a.append(m, "{sv}", "modal", "b", floating ? 1 : 0);
 			a.oc(m, 'e', "sv"); a.append(m, "s", "filters"); a.oc(m, 'v', "a(sa(us))"); a.oc(m, 'a', "(sa(us))");
 			a.append(m, "(sa(us))", "Images", 3u, 1u, "image/*", 0u, "*.qoi", 0u, "*.ff");
 			a.append(m, "(sa(us))", "All Files", 1u, 0u, "*"); a.cc(m); a.cc(m); a.cc(m);
@@ -199,10 +200,16 @@ static void start_file_picker(struct app *app) {
 		const char *sl = strrchr(cur, '/');
 		if (sl == cur) strcpy(dir, "/"); else if (sl) snprintf(dir, sizeof(dir), "%.*s", (int)(sl - cur), cur); else strcpy(dir, ".");
 	}
-	int pfd[2]; if (pipe2(pfd, O_CLOEXEC) != 0) return;
+	char parent_win[160] = "";
+	if (app->cfg.file_dialog_floating) wl_export_toplevel(app->wl, parent_win, sizeof(parent_win));
+	int pfd[2]; if (pipe2(pfd, O_CLOEXEC) != 0) { wl_unexport_toplevel(app->wl); return; }
 	fcntl(pfd[0], F_SETFL, O_NONBLOCK);
 	pid_t pid = fork();
-	if (pid <= 0) { close(pfd[0]); if (!pid) picker_child(pfd[1], dir); close(pfd[1]); return; }
+	if (pid <= 0) {
+		close(pfd[0]);
+		if (!pid) picker_child(pfd[1], dir, parent_win, app->cfg.file_dialog_floating);
+		close(pfd[1]); wl_unexport_toplevel(app->wl); return;
+	}
 	close(pfd[1]); app->picker_fd = pfd[0]; app->picker_len = 0;
 }
 
@@ -221,7 +228,7 @@ static void handle_picker(struct app *app) {
 		}
 		if (n < 0 && errno == EINTR) continue;
 		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
-		close(app->picker_fd); app->picker_fd = -1;
+		close(app->picker_fd); app->picker_fd = -1; wl_unexport_toplevel(app->wl);
 		if (app->picker_buf && app->picker_len) open_uri_list(app, app->picker_buf, app->picker_len);
 		free(app->picker_buf); app->picker_buf = NULL; app->picker_len = app->picker_cap = 0; return;
 	}

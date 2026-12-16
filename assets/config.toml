@@ -10,6 +10,10 @@ drag_and_drop = true
 # Set to false to disable open_dialog and leave <Ctrl+o> unbound
 file_dialog = true
 
+# Open the Ctrl+O file chooser as a floating modal dialog attached to kimv via xdg-foreign-v2 (default: true)
+# Set to false to open it unparented/non-modal so tiling compositors tile it as a regular window
+file_dialog_floating = true
+
 # When opening a single photo, automatically load sibling images in the same
 # folder so Left/Right arrow keys can step to previous/next photos (default: false)
 browse_directory = false
