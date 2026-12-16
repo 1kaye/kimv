@@ -178,19 +178,20 @@ static void test_decoders(const char *dir) {
 	char p[256];
 	struct kimv_image img;
 
-	/* PNG opaque -> BGR24 (saves 25% RAM) */
+	/* PNG opaque -> XRGB32 (4-Bpp memfd zero-copy) */
 	snprintf(p, sizeof(p), "%s/a.png", dir);
 	make_test_png(p, 32, 24, false);
 	assert(image_load(&img, p, 0, 0));
-	assert(img.w == 32 && img.h == 24 && img.fmt == KIMV_PIX_BGR24);
+	assert(img.w == 32 && img.h == 24 && img.fmt == KIMV_PIX_XRGB32 && img.shm_fd >= 0 && img.gen > 0);
 	assert(img.pixels[0] == 50 && img.pixels[1] == 100 && img.pixels[2] == 200);
 	image_free(&img);
 
-	/* PNG with alpha -> BGRA32 */
+	/* PNG with alpha -> ARGB32 premultiplied */
 	snprintf(p, sizeof(p), "%s/alpha.png", dir);
 	make_test_png(p, 16, 16, true);
 	assert(image_load(&img, p, 0, 0));
-	assert(img.fmt == KIMV_PIX_BGRA32 && img.pixels[3] == 128);
+	assert(img.fmt == KIMV_PIX_ARGB32 && img.shm_fd >= 0 && img.pixels[3] == 128);
+	assert(img.pixels[0] == 25 && img.pixels[1] == 50 && img.pixels[2] == 100);
 	image_free(&img);
 
 	/* Large JPEG -> DCT downscale + fullres upgrade */
@@ -199,16 +200,17 @@ static void test_decoders(const char *dir) {
 	assert(image_load(&img, p, 400, 300));
 	assert(img.orig_w == 1600 && img.orig_h == 1200);
 	assert(img.is_downscaled && img.w < 1600 && img.w >= 400);
-	assert(img.fmt == KIMV_PIX_BGR24);
+	assert(img.fmt == KIMV_PIX_XRGB32 && img.shm_fd >= 0);
+	uint64_t g0 = img.gen;
 	assert(image_upgrade_fullres(&img, p));
-	assert(!img.is_downscaled && img.w == 1600 && img.h == 1200);
+	assert(!img.is_downscaled && img.w == 1600 && img.h == 1200 && img.gen > g0);
 	image_free(&img);
 
 	/* WebP lossless */
 	snprintf(p, sizeof(p), "%s/w.webp", dir);
 	make_test_webp(p, 20, 10);
 	assert(image_load(&img, p, 0, 0));
-	assert(img.w == 20 && img.h == 10 && img.fmt == KIMV_PIX_BGR24);
+	assert(img.w == 20 && img.h == 10 && img.fmt == KIMV_PIX_XRGB32 && img.shm_fd >= 0);
 	assert(img.pixels[0] == 90 && img.pixels[1] == 180 && img.pixels[2] == 30);
 	image_free(&img);
 
@@ -216,40 +218,41 @@ static void test_decoders(const char *dir) {
 	snprintf(p, sizeof(p), "%s/c.ppm", dir);
 	make_test_ppm(p, 8, 6);
 	assert(image_load(&img, p, 0, 0));
-	assert(img.w == 8 && img.h == 6 && img.pixels[0] == 240 && img.pixels[2] == 10);
+	assert(img.w == 8 && img.h == 6 && img.fmt == KIMV_PIX_XRGB32 && img.pixels[0] == 240 && img.pixels[2] == 10);
 	image_free(&img);
 
 	/* BMP */
 	snprintf(p, sizeof(p), "%s/d.bmp", dir);
 	make_test_bmp(p, 7, 5);
 	assert(image_load(&img, p, 0, 0));
-	assert(img.w == 7 && img.h == 5 && img.pixels[0] == 0x11 && img.pixels[2] == 0xEE);
+	assert(img.w == 7 && img.h == 5 && img.fmt == KIMV_PIX_XRGB32 && img.pixels[0] == 0x11 && img.pixels[2] == 0xEE);
 	image_free(&img);
 
 	/* Farbfeld */
 	snprintf(p, sizeof(p), "%s/e.ff", dir);
 	make_test_farbfeld(p, 4, 4);
 	assert(image_load(&img, p, 0, 0));
-	assert(img.w == 4 && img.h == 4 && img.fmt == KIMV_PIX_BGRA32);
-	assert(img.pixels[0] == 0xCC && img.pixels[1] == 0xBB && img.pixels[2] == 0xAA);
+	assert(img.w == 4 && img.h == 4 && img.fmt == KIMV_PIX_ARGB32);
+	assert(img.pixels[0] == 0xCC && img.pixels[1] == 0xBB && img.pixels[2] == 0xAA && img.pixels[3] == 0xFF);
 	image_free(&img);
 
 	/* QOI */
 	snprintf(p, sizeof(p), "%s/f.qoi", dir);
 	make_test_qoi(p);
 	assert(image_load(&img, p, 0, 0));
-	assert(img.w == 2 && img.h == 1 && img.fmt == KIMV_PIX_BGR24);
-	assert(img.pixels[2] == 255 && img.pixels[4] == 255);
+	assert(img.w == 2 && img.h == 1 && img.fmt == KIMV_PIX_XRGB32);
+	assert(img.pixels[2] == 255 && img.pixels[5] == 255);
 	image_free(&img);
 
 	/* Animated GIF */
 	snprintf(p, sizeof(p), "%s/anim.gif", dir);
 	make_test_gif(p);
 	assert(image_load(&img, p, 0, 0));
-	assert(img.is_animated && img.w == 1 && img.h == 1);
+	assert(img.is_animated && img.w == 1 && img.h == 1 && img.shm_fd == -1);
 	assert(img.pixels[2] == 255 && img.pixels[0] == 0); /* frame 0: red */
+	uint64_t ag0 = img.gen;
 	assert(image_next_frame(&img));
-	assert(img.pixels[0] == 255 && img.pixels[2] == 0); /* frame 1: blue */
+	assert(img.gen > ag0 && img.pixels[0] == 255 && img.pixels[2] == 0); /* frame 1: blue */
 	image_free(&img);
 
 	/* Corrupt / truncated file must fail cleanly */
@@ -321,9 +324,23 @@ static void test_renderer(const char *dir) {
 	assert((lcpx & 0xFFFFFFu) == ((200u << 16) | (100u << 8) | 50u));
 	free(lfb);
 
+	/* Verify view_wl_transform and view_calc_viewport */
+	view.rotation = 90.0;
+	view.scaling = KIMV_SCALE_FULL;
+	view.upscaling = KIMV_UPSCALE_LINEAR;
+	view_reset(&view, &img, W, H);
+	assert(view_wl_transform(&view, &img) == 1);
+	struct kimv_viewport vp = view_calc_viewport(&view, &img, W, H, 120);
+	assert(vp.visible && !vp.needs_cpu && vp.wl_transform == 1);
+	assert(vp.dst_x >= 0 && vp.dst_y >= 0 && vp.dst_x + vp.dst_w <= W && vp.dst_y + vp.dst_h <= H);
+	view.rotation = 15.0;
+	assert(view_wl_transform(&view, &img) == -1);
+	vp = view_calc_viewport(&view, &img, W, H, 120);
+	assert(vp.visible && vp.needs_cpu);
+
 	free(fb);
 	image_free(&img);
-	printf("[PASS] renderer (scaling, nearest/bilinear, rotation, checks, overlay, cmd bar)\n");
+	printf("[PASS] renderer (scaling, viewporter, nearest/bilinear, rotation, checks, overlay, cmd bar)\n");
 }
 
 static int split_count = 0;
@@ -339,6 +356,7 @@ static void test_config_and_list(const char *dir) {
 	struct kimv_config cfg;
 	config_init(&cfg);
 	assert(cfg.drag_and_drop == true);
+	assert(cfg.file_dialog == true);
 	assert(cfg.browse_directory == false);
 	const char *toml =
 		"# TOML test config\n"
@@ -349,6 +367,7 @@ static void test_config_and_list(const char *dir) {
 		"overlay = true\n"
 		"loop_input = false\n"
 		"drag_and_drop = false\n"
+		"file_dialog = false\n"
 		"browse_directory = true\n"
 		"[aliases]\n"
 		"bye = \"quit\"\n"
@@ -362,6 +381,7 @@ static void test_config_and_list(const char *dir) {
 	assert(cfg.overlay.visible == true);
 	assert(cfg.loop_input == false);
 	assert(cfg.drag_and_drop == false);
+	assert(cfg.file_dialog == false);
 	assert(cfg.browse_directory == true);
 	assert(strcmp(config_resolve_alias(&cfg, "bye"), "quit") == 0);
 
@@ -369,7 +389,11 @@ static void test_config_and_list(const char *dir) {
 	struct kimv_config shipped;
 	config_init(&shipped);
 	assert(config_load_file(&shipped, "assets/config.toml"));
-	assert(shipped.drag_and_drop == true && shipped.browse_directory == false);
+	assert(shipped.drag_and_drop == true && shipped.file_dialog == true && shipped.browse_directory == false);
+	config_add_default_binds(&shipped);
+	const char *ctrl_o = NULL;
+	assert(config_match_key(&shipped, "<Ctrl+o>", &ctrl_o) == KEY_MATCH_EXACT &&
+	       strcmp(ctrl_o, "open_dialog") == 0);
 	config_free(&shipped);
 
 	/* Key sequence matching */
