@@ -1,5 +1,5 @@
 #include "render.h"
-#include "font.h"
+#include <kbit.h>
 #include <math.h>
 #include <string.h>
 
@@ -239,11 +239,11 @@ void render_frame(uint32_t *dst, int dst_w, int dst_h,
 		}
 	}
 	int fs = (ov && ov->font_scale > 0) ? (ov->font_scale > 16 ? 16 : ov->font_scale) : 1;
-	int bh = KIMV_FONT_H * fs + 8 * fs;
+	int bh = KBIT_FONT_H * fs + 8 * fs;
 	if (ov && ov->visible && overlay_text && overlay_text[0])
-		font_draw_bar(dst, dst_w, dst_h, ov->position_bottom ? (dst_h - bh - (cmd_active ? bh : 0)) : 0,
-		              fs, overlay_text, -1, ov->text_rgb, ov->text_alpha, ov->bg_rgb, ov->bg_alpha);
+		kbit_font_draw_bar(dst, dst_w, dst_h, ov->position_bottom ? (dst_h - bh - (cmd_active ? bh : 0)) : 0,
+		                   fs, overlay_text, -1, ov->text_rgb, ov->text_alpha, ov->bg_rgb, ov->bg_alpha);
 	if (cmd_active && cmd_text)
-		font_draw_bar(dst, dst_w, dst_h, dst_h - bh, fs, cmd_text, cmd_cursor,
-		              0xFFFFFFu, 0xFF, 0x000000u, 0xE0);
+		kbit_font_draw_bar(dst, dst_w, dst_h, dst_h - bh, fs, cmd_text, cmd_cursor,
+		                   0xFFFFFFu, 0xFF, 0x000000u, 0xE0);
 }

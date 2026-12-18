@@ -1,5 +1,5 @@
 #include "config.h"
-#include "font.h"
+#include <kbit.h>
 #include "image.h"
 #include "list.h"
 #include "render.h"

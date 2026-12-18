@@ -1,6 +1,6 @@
 #include "config.h"
-#include "font.h"
-#include "font.h" /* Regression check: idempotent re-inclusion of font.h */
+#include <kbit.h>
+#include <kbit.h> /* Regression check: idempotent re-inclusion of kbit.h */
 #include "image.h"
 #include "list.h"
 #include "render.h"
@@ -31,8 +31,8 @@
  * Minimal zero-dep deterministic Property-Based Testing framework
  * ========================================================================= */
 
-_Static_assert(KIMV_FONT_W == 8, "KIMV_FONT_W must be 8");
-_Static_assert(KIMV_FONT_H == 16, "KIMV_FONT_H must be 16 (not clobbered by include guard)");
+_Static_assert(KBIT_FONT_W == 8, "KBIT_FONT_W must be 8");
+_Static_assert(KBIT_FONT_H == 16, "KBIT_FONT_H must be 16 (not clobbered by include guard)");
 
 static uint64_t g_master_seed = 0x4B494D56C0FFEE01ULL;
 static double   g_iter_scale  = 1.0;
@@ -491,7 +491,7 @@ static void prop_font_macro_and_draw_bounds(void) {
 		int y_top = rng_range(&r, -48, bh + 48);
 		int scale = rng_range(&r, -2, 4);
 		int eff_scale = scale < 1 ? 1 : scale;
-		int bar_h = KIMV_FONT_H * eff_scale + 8 * eff_scale;
+		int bar_h = KBIT_FONT_H * eff_scale + 8 * eff_scale;
 
 		int tlen = rng_range(&r, 0, 96);
 		char text[97];
@@ -513,8 +513,8 @@ static void prop_font_macro_and_draw_bounds(void) {
 		uint32_t fill = 0xFF000000u | (rng_u32(&r) & 0xFFFFFFu);
 		for (size_t i = 0; i < n; i++) buf[i] = orig[i] = fill;
 
-		font_draw_bar(buf, bw, bh, y_top, scale, text, cursor,
-		              fg_rgb, fg_a, bg_rgb, bg_a);
+		kbit_font_draw_bar(buf, bw, bh, y_top, scale, text, cursor,
+		                   fg_rgb, fg_a, bg_rgb, bg_a);
 
 		PROP_CHECK(guard_check_u32(buf, n), name, it,
 		           "canary corrupted for bw=%d bh=%d y_top=%d scale=%d tlen=%d cur=%d",
@@ -3188,7 +3188,7 @@ static void prop_invariants_counterexamples(const char *dir) {
 	/* C32: font_draw_bar clamps huge scale safely without int overflow UB */
 	{
 		uint32_t *fb = guard_alloc_u32(64u * 64u);
-		font_draw_bar(fb, 64, 64, 0, INT_MAX / 2, "hi", 1, 0xFFFFFFu, 255, 0x000000u, 255);
+		kbit_font_draw_bar(fb, 64, 64, 0, INT_MAX / 2, "hi", 1, 0xFFFFFFu, 255, 0x000000u, 255);
 		bool ok = guard_check_u32(fb, 64u * 64u);
 		guard_free_u32(fb);
 		inv_assert("inv_C32_font_huge_scale_clamp", "font_draw_bar clamps huge scale without UB", ok);

@@ -122,20 +122,23 @@ kimv [options] [paths...]
 
 ### Dependencies
 - `gcc` (or `clang`), `make`, `pkg-config`
-- `wayland`, `wayland-protocols`, `libxkbcommon`
+- [`kbit`](https://github.com/1kaye/kbit) (either checked out at `../kbit` via `KBIT_DIR=../kbit` or installed system-wide via `pkg-config kbit`)
+- `wayland`, `libxkbcommon`
 - `libjpeg-turbo`, `libpng`, `libwebp`, `libnsgif`
 
 On Arch Linux:
 ```bash
-sudo pacman -S --needed base-devel wayland wayland-protocols libxkbcommon \
+sudo pacman -S --needed base-devel wayland libxkbcommon \
   libjpeg-turbo libpng libwebp libnsgif
 ```
 
 ### Build & Install
 ```bash
+git clone https://github.com/1kaye/kbit.git
+make -C kbit
 git clone https://github.com/1kaye/kimv.git
 cd kimv
-make
+make            # uses KBIT_DIR=../kbit by default (or pkg-config kbit if installed)
 make test
 sudo make install
 ```

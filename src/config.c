@@ -1,12 +1,11 @@
 #include "config.h"
+#include <kbit.h>
 
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
@@ -18,24 +17,10 @@ static char *trim_ws(char *s) {
 	return s;
 }
 
-static bool parse_bool(const char *s, bool *out) {
-	if (!s) return false;
-	if (!strcasecmp(s, "true") || !strcmp(s, "1") || !strcasecmp(s, "yes")) return (*out = true);
-	return (!strcasecmp(s, "false") || !strcmp(s, "0") || !strcasecmp(s, "no")) ? (*out = false, true) : false;
-}
-static bool parse_hex_n(const char *s, size_t n, uint32_t *out) {
-	uint32_t v = 0;
-	for (size_t i = 0; s && i < n; i++) {
-		unsigned char c = (unsigned char)s[i];
-		if (!isxdigit(c)) return false;
-		v = (v << 4) | (c <= '9' ? (uint32_t)(c - '0') : (uint32_t)((c | 32u) - 'a' + 10));
-	}
-	return (s && !s[n]) ? (*out = v, true) : false;
-}
-bool parse_hex_rgb(const char *s, uint32_t *rgb) { return s ? parse_hex_n(*s == '#' ? s + 1 : s, 6, rgb) : false; }
-bool parse_hex_byte(const char *s, uint8_t *b) { uint32_t v = 0; return parse_hex_n(s, 2, &v) ? (*b = (uint8_t)v, true) : false; }
+bool parse_hex_rgb(const char *s, uint32_t *rgb) { return kbit_parse_hex_rgb(s, rgb); }
+bool parse_hex_byte(const char *s, uint8_t *b) { return kbit_parse_hex_byte(s, b); }
 bool parse_bg(const char *s, bool *chk, uint32_t *rgb) {
-	return !s ? false : (!strcmp(s, "checks") ? (*chk = true) : (parse_hex_rgb(s, rgb) ? (*chk = false, true) : false));
+	return !s ? false : (!strcmp(s, "checks") ? (*chk = true) : (kbit_parse_hex_rgb(s, rgb) ? (*chk = false, true) : false));
 }
 static bool parse_enum(const char *s, const char *const *names, size_t n, int *out) {
 	for (size_t i = 0; s && i < n; i++) if (!strcmp(s, names[i])) return (*out = (int)i, true);
@@ -139,10 +124,10 @@ static void apply_option(struct kimv_config *cfg, const char *name, const char *
 		if (strcmp(name, opt_table[i].name)) continue;
 		void *dst = (char *)cfg + opt_table[i].off; char *end = NULL;
 		switch (opt_table[i].kind) {
-		case OPT_BOOL:    parse_bool(val, dst); break;
+		case OPT_BOOL:    kbit_parse_bool(val, dst); break;
 		case OPT_DIM:     { long v = strtol(val, &end, 10); if (end && end != val && v > 0) *(int *)dst = v > 16384 ? 16384 : (int)v; break; }
-		case OPT_RGB:     parse_hex_rgb(val, dst); break;
-		case OPT_BYTE:    parse_hex_byte(val, dst); break;
+		case OPT_RGB:     kbit_parse_hex_rgb(val, dst); break;
+		case OPT_BYTE:    kbit_parse_hex_byte(val, dst); break;
 		case OPT_STR256:  snprintf(dst, 256, "%.255s", val); break;
 		case OPT_SCALE:   parse_scaling_mode(val, dst); break;
 		case OPT_UPSCALE: parse_upscaling_mode(val, dst); break;
@@ -155,97 +140,32 @@ static void apply_option(struct kimv_config *cfg, const char *name, const char *
 	}
 }
 
-static const char *toml_tok(const char *p, char stop, char *out, size_t sz) {
-	while (*p && isspace((unsigned char)*p)) p++;
-	size_t oi = 0;
-	if (*p == '"' || *p == '\'') {
-		for (char q = *p++; *p && *p != q; ) {
-			char c = *p++;
-			if (q == '"' && c == '\\' && *p) { char e = *p++; c = e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e; }
-			if (oi + 1 < sz) out[oi++] = c;
-		}
-		if (*p) p++;
-		while (*p && isspace((unsigned char)*p)) p++;
-	} else {
-		for (; *p && *p != stop; p++) if (oi + 1 < sz) out[oi++] = *p;
-		while (oi && isspace((unsigned char)out[oi - 1])) oi--;
-	}
-	out[oi] = '\0';
-	return p;
-}
-
-static bool parse_toml_lines(struct kimv_config *cfg, const char *text) {
-	char sec[64] = "", line[1024];
-	for (const char *p = text; *p; ) {
-		size_t len = strcspn(p, "\r\n"), cp = len < sizeof(line) - 1 ? len : sizeof(line) - 1;
-		memcpy(line, p, cp); line[cp] = '\0'; p += len;
-		while (*p == '\n' || *p == '\r') p++;
-		for (size_t i = 0, q = 0; line[i]; i++) {
-			if (q == '"' && line[i] == '\\' && line[i + 1]) i++;
-			else if (!q && (line[i] == '"' || line[i] == '\'')) q = (unsigned char)line[i];
-			else if (q && (unsigned char)line[i] == q) q = 0;
-			else if (!q && line[i] == '#') { line[i] = '\0'; break; }
-		}
-		char *s = trim_ws(line);
-		if (!*s) continue;
-		if (*s == '[') { char *e = strchr(s + 1, ']'); if (e) { *e = '\0'; snprintf(sec, sizeof(sec), "%s", trim_ws(s + 1)); } continue; }
-		char key[128], val[512];
-		const char *a = toml_tok(s, '=', key, sizeof(key));
-		if (*a != '=' || !*key) continue;
-		toml_tok(a + 1, '\0', val, sizeof(val));
-		if (!strcmp(sec, "options")) apply_option(cfg, key, val);
-		else if (!strcmp(sec, "aliases")) config_set_alias(cfg, key, val);
-		else if (!strcmp(sec, "binds")) config_set_bind(cfg, key, val);
-	}
-	return true;
+static void on_toml_kv(const char *sec, const char *key, const char *val, void *ud) {
+	struct kimv_config *cfg = ud;
+	if (!strcmp(sec, "options")) apply_option(cfg, key, val);
+	else if (!strcmp(sec, "aliases")) config_set_alias(cfg, key, val);
+	else if (!strcmp(sec, "binds")) config_set_bind(cfg, key, val);
 }
 
 bool config_load_file(struct kimv_config *cfg, const char *path) {
-	FILE *f = (path && *path) ? fopen(path, "rb") : NULL;
-	if (!f) return false;
-	enum { MAX_CFG = 1024 * 1024 };
-	size_t cap = 4096, len = 0; char *buf = malloc(cap);
-	if (!buf) { fclose(f); return false; }
-	for (size_t n; ; len += n) {
-		if (len + 1 >= cap) {
-			if (len > MAX_CFG) break;
-			cap = cap * 2 < MAX_CFG + 2 ? cap * 2 : MAX_CFG + 2;
-			char *nb = realloc(buf, cap); if (!nb) { free(buf); fclose(f); return false; }
-			buf = nb;
-		}
-		if (!(n = fread(buf + len, 1, cap - len - 1, f))) break;
-	}
-	bool ok = len <= MAX_CFG && !ferror(f); fclose(f);
-	if (ok) { buf[len] = '\0'; ok = parse_toml_lines(cfg, buf); }
-	free(buf); return ok;
+	return (cfg && path && *path) ? kbit_toml_parse_file(path, on_toml_kv, cfg) : false;
 }
-bool config_load_string(struct kimv_config *cfg, const char *s) { return s ? parse_toml_lines(cfg, s) : false; }
-
-static void ensure_user_config(const char *dir, const char *file) {
-	if (!dir || !*dir || access(file, F_OK) == 0) return;
-	char tmp[512]; snprintf(tmp, sizeof(tmp), "%s", dir);
-	for (char *p = tmp + 1; *p; p++) if (*p == '/') { *p = '\0'; mkdir(tmp, 0755); *p = '/'; }
-	mkdir(tmp, 0755);
-	FILE *out = fopen(file, "wx"); if (!out) return;
-	FILE *src = fopen("/etc/kimv/config.toml", "r");
-	if (src) {
-		char buf[1024];
-		for (size_t n; (n = fread(buf, 1, sizeof(buf), src)) > 0; ) fwrite(buf, 1, n, out);
-		fclose(src);
-	} else fputs("# Default configuration for kimv (TOML)\n\n[options]\ndrag_and_drop = true\n"
-	             "file_dialog = true\nfile_dialog_floating = true\nbrowse_directory = false\n# background = \"000000\"\n"
-	             "# scaling_mode = \"full\"\n# upscaling_method = \"linear\"\n# overlay = false\n", out);
-	fclose(out);
+bool config_load_string(struct kimv_config *cfg, const char *s) {
+	return (cfg && s) ? kbit_toml_parse_str(s, strlen(s), on_toml_kv, cfg) : false;
 }
 
 void config_load_default_files(struct kimv_config *cfg) {
+	static const char *fallback =
+		"# Default configuration for kimv (TOML)\n\n[options]\ndrag_and_drop = true\n"
+		"file_dialog = true\nfile_dialog_floating = true\nbrowse_directory = false\n# background = \"000000\"\n"
+		"# scaling_mode = \"full\"\n# upscaling_method = \"linear\"\n# overlay = false\n";
 	const char *env = getenv("kimv_config"), *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
 	bool loaded = env && config_load_file(cfg, env);
 	if (!loaded && ((xdg && *xdg) || (home && *home))) {
-		char dir[512], path[576];
-		snprintf(dir, sizeof(dir), (xdg && *xdg) ? "%s/kimv" : "%s/.config/kimv", (xdg && *xdg) ? xdg : home);
-		snprintf(path, sizeof(path), "%s/config.toml", dir);
-		ensure_user_config(dir, path);
+		char path[576];
+		snprintf(path, sizeof(path), (xdg && *xdg) ? "%s/kimv/config.toml" : "%s/.config/kimv/config.toml",
+		         (xdg && *xdg) ? xdg : home);
+		if (access(path, F_OK) != 0) kbit_toml_bootstrap(path, "/etc/kimv/config.toml", fallback);
 		loaded = config_load_file(cfg, path);
 	}
 	if (!loaded) config_load_file(cfg, "/etc/kimv/config.toml");
