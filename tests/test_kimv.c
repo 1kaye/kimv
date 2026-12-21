@@ -405,11 +405,11 @@ static void test_config_and_list(const char *dir) {
 
 	/* Key formatting */
 	char kbuf[64];
-	assert(config_format_key(XKB_KEY_r, true, false, false, kbuf, sizeof(kbuf)));
+	assert(config_format_key('r', true, false, false, kbuf, sizeof(kbuf)));
 	assert(strcmp(kbuf, "<Ctrl+r>") == 0);
-	assert(config_format_key(XKB_KEY_Left, false, false, false, kbuf, sizeof(kbuf)));
+	assert(config_format_key(KBIT_KEY_LEFT, false, false, false, kbuf, sizeof(kbuf)));
 	assert(strcmp(kbuf, "<Left>") == 0);
-	assert(config_format_key(XKB_KEY_q, false, false, false, kbuf, sizeof(kbuf)));
+	assert(config_format_key('q', false, false, false, kbuf, sizeof(kbuf)));
 	assert(strcmp(kbuf, "q") == 0);
 
 	/* Command splitting honoring quotes */

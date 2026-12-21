@@ -255,14 +255,14 @@ static void on_key(void *ud, uint32_t sym, uint32_t utf32, uint32_t mods, const 
 	(void)utf8; struct app *app = ud;
 	bool ctrl = (mods & KBIT_MOD_CTRL) != 0, alt = (mods & KBIT_MOD_ALT) != 0, shift = (mods & KBIT_MOD_SHIFT) != 0;
 	if (app->cmd_mode) {
-		if (sym == XKB_KEY_Escape || (ctrl && (sym == XKB_KEY_c || sym == XKB_KEY_g))) { cmd_reset(app, false); return; }
-		if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) { char r[512]; snprintf(r, sizeof(r), "%s", app->cmd_buf); cmd_reset(app, false); if (*r) run_command_line(app, r, 0); return; }
-		if (sym == XKB_KEY_BackSpace && app->cmd_cursor > 0) {
+		if (sym == KBIT_KEY_ESCAPE || (ctrl && (sym == 'c' || sym == 'g'))) { cmd_reset(app, false); return; }
+		if (sym == KBIT_KEY_RETURN || sym == KBIT_KEY_KP_ENTER) { char r[512]; snprintf(r, sizeof(r), "%s", app->cmd_buf); cmd_reset(app, false); if (*r) run_command_line(app, r, 0); return; }
+		if (sym == KBIT_KEY_BACKSPACE && app->cmd_cursor > 0) {
 			memmove(app->cmd_buf + app->cmd_cursor - 1, app->cmd_buf + app->cmd_cursor, (size_t)(app->cmd_len - app->cmd_cursor + 1));
 			app->cmd_cursor--; app->cmd_len--; app->dirty = true;
-		} else if (sym == XKB_KEY_Left || sym == XKB_KEY_Right || sym == XKB_KEY_Home || sym == XKB_KEY_End) {
-			app->cmd_cursor = sym == XKB_KEY_Home ? 0 : sym == XKB_KEY_End ? app->cmd_len
-			                : sym == XKB_KEY_Left ? (app->cmd_cursor > 0 ? app->cmd_cursor - 1 : 0)
+		} else if (sym == KBIT_KEY_LEFT || sym == KBIT_KEY_RIGHT || sym == KBIT_KEY_HOME || sym == KBIT_KEY_END) {
+			app->cmd_cursor = sym == KBIT_KEY_HOME ? 0 : sym == KBIT_KEY_END ? app->cmd_len
+			                : sym == KBIT_KEY_LEFT ? (app->cmd_cursor > 0 ? app->cmd_cursor - 1 : 0)
 			                : (app->cmd_cursor < app->cmd_len ? app->cmd_cursor + 1 : app->cmd_len);
 			app->dirty = true;
 		} else if (!ctrl && !alt && utf32 >= 0x20 && utf32 <= 0x7E && app->cmd_len + 1 < (int)sizeof(app->cmd_buf)) {
@@ -271,9 +271,9 @@ static void on_key(void *ud, uint32_t sym, uint32_t utf32, uint32_t mods, const 
 		}
 		return;
 	}
-	if (!ctrl && !alt && (sym == XKB_KEY_colon || utf32 == ':')) { app->key_seq[0] = '\0'; cmd_reset(app, true); return; }
-	if (sym == XKB_KEY_Escape) { app->key_seq[0] = '\0'; return; }
-	char tok[64]; if (!config_format_key((xkb_keysym_t)sym, ctrl, alt, shift, tok, sizeof(tok))) return;
+	if (!ctrl && !alt && (sym == ':' || utf32 == ':')) { app->key_seq[0] = '\0'; cmd_reset(app, true); return; }
+	if (sym == KBIT_KEY_ESCAPE) { app->key_seq[0] = '\0'; return; }
+	char tok[64]; if (!config_format_key(sym, ctrl, alt, shift, tok, sizeof(tok))) return;
 	size_t clen = strlen(app->key_seq), tlen = strlen(tok);
 	if (clen + tlen + 1 >= sizeof(app->key_seq)) { app->key_seq[0] = '\0'; clen = 0; }
 	memcpy(app->key_seq + clen, tok, tlen + 1);

@@ -1,5 +1,6 @@
 #include "config.h"
 #include <kbit.h>
+#include <xkbcommon/xkbcommon.h>
 
 #include <ctype.h>
 #include <math.h>
@@ -172,15 +173,15 @@ void config_load_default_files(struct kimv_config *cfg) {
 	if (!cfg->suppress_default_binds) add_default_binds(cfg, false);
 }
 
-bool config_format_key(xkb_keysym_t sym, bool ctrl, bool alt, bool shift, char *out, size_t out_sz) {
-	static const xkb_keysym_t skip[] = {
+bool config_format_key(uint32_t sym, bool ctrl, bool alt, bool shift, char *out, size_t out_sz) {
+	static const uint32_t skip[] = {
 		XKB_KEY_NoSymbol, XKB_KEY_Shift_L, XKB_KEY_Shift_R, XKB_KEY_Control_L, XKB_KEY_Control_R,
 		XKB_KEY_Alt_L, XKB_KEY_Alt_R, XKB_KEY_Super_L, XKB_KEY_Super_R, XKB_KEY_Caps_Lock,
 	};
 	if (!out || !out_sz) return false;
 	for (size_t i = 0; i < ARRAY_LEN(skip); i++) if (sym == skip[i]) return false;
 	char name[64];
-	if (xkb_keysym_get_name(sym, name, sizeof(name)) <= 0) return false;
+	if (xkb_keysym_get_name((xkb_keysym_t)sym, name, sizeof(name)) <= 0) return false;
 	if (!ctrl && !alt && !shift && name[0] && !name[1]) snprintf(out, out_sz, "%s", name);
 	else snprintf(out, out_sz, "<%s%s%s%s>", ctrl ? "Ctrl+" : "", alt ? "Meta+" : "", shift ? "Shift+" : "", name);
 	return true;

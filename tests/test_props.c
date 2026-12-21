@@ -1355,10 +1355,10 @@ static void prop_snprintf_truncation_safety(void) {
 	struct rng r = { derive_seed(name) };
 	int iters = scale_iters(500);
 
-	static const xkb_keysym_t syms[] = {
-		XKB_KEY_a, XKB_KEY_q, XKB_KEY_Left, XKB_KEY_Right,
-		XKB_KEY_Return, XKB_KEY_Escape, XKB_KEY_XF86AudioRaiseVolume,
-		XKB_KEY_BackSpace, XKB_KEY_Tab, XKB_KEY_Shift_L,
+	static const uint32_t syms[] = {
+		'a', 'q', KBIT_KEY_LEFT, KBIT_KEY_RIGHT,
+		KBIT_KEY_RETURN, KBIT_KEY_ESCAPE, 0x1008FF13u /* XF86AudioRaiseVolume */,
+		KBIT_KEY_BACKSPACE, KBIT_KEY_TAB, 0xFFE1u /* Shift_L */,
 	};
 
 	for (int it = 0; it < iters; it++) {
@@ -1409,7 +1409,7 @@ static void prop_snprintf_truncation_safety(void) {
 		/* Tiny buffer truncation on config_format_key with guard canaries */
 		size_t ksz = (size_t)rng_range(&r, 1, 48);
 		char *kbuf = guard_alloc_str(ksz);
-		xkb_keysym_t sym = syms[rng_range(&r, 0, (int)(sizeof(syms)/sizeof(syms[0])) - 1)];
+		uint32_t sym = syms[rng_range(&r, 0, (int)(sizeof(syms)/sizeof(syms[0])) - 1)];
 		bool ok = config_format_key(sym, rng_bool(&r), rng_bool(&r), rng_bool(&r), kbuf, ksz);
 		PROP_CHECK(guard_check_str(kbuf, ksz), name, it,
 		           "config_format_key canary corrupted (ksz=%zu)", ksz);
@@ -2489,10 +2489,13 @@ static void prop_config_keybinds_commands_aliases_vars(void) {
 	}
 
 	/* 18b. Key formatter invariants */
-	static const xkb_keysym_t mod_syms[] = {
-		XKB_KEY_NoSymbol, XKB_KEY_Shift_L, XKB_KEY_Shift_R,
-		XKB_KEY_Control_L, XKB_KEY_Control_R, XKB_KEY_Alt_L, XKB_KEY_Alt_R,
-		XKB_KEY_Super_L, XKB_KEY_Super_R, XKB_KEY_Caps_Lock,
+	static const uint32_t mod_syms[] = {
+		0x0000u, /* NoSymbol */
+		0xFFE1u, 0xFFE2u, /* Shift_L, Shift_R */
+		0xFFE3u, 0xFFE4u, /* Control_L, Control_R */
+		0xFFE9u, 0xFFEAu, /* Alt_L, Alt_R */
+		0xFFEBu, 0xFFECu, /* Super_L, Super_R */
+		0xFFE5u, /* Caps_Lock */
 	};
 	for (size_t i = 0; i < sizeof(mod_syms)/sizeof(mod_syms[0]); i++) {
 		char kbuf[32];
@@ -2502,8 +2505,8 @@ static void prop_config_keybinds_commands_aliases_vars(void) {
 	for (int m = 0; m < 8; m++) {
 		bool ctrl = (m & 1) != 0, alt = (m & 2) != 0, shift = (m & 4) != 0;
 		char kbuf[64];
-		PROP_CHECK(config_format_key(XKB_KEY_x, ctrl, alt, shift, kbuf, sizeof(kbuf)),
-		           name, m, "format XKB_KEY_x failed");
+		PROP_CHECK(config_format_key('x', ctrl, alt, shift, kbuf, sizeof(kbuf)),
+		           name, m, "format 'x' failed");
 		if (m == 0) {
 			PROP_CHECK(strcmp(kbuf, "x") == 0, name, m, "bare x got '%s'", kbuf);
 		} else {

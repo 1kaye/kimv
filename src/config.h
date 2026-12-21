@@ -5,7 +5,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <xkbcommon/xkbcommon.h>
 
 struct kimv_kv { char *key, *val; };
 struct kimv_kv_list { struct kimv_kv *items; size_t count, cap; };
@@ -50,7 +49,7 @@ bool parse_hex_byte(const char *s, uint8_t *out_byte);
 bool parse_bg(const char *s, bool *out_checks, uint32_t *out_rgb);
 bool parse_scaling_mode(const char *s, enum kimv_scaling *out);
 bool parse_upscaling_mode(const char *s, enum kimv_upscaling *out);
-bool config_format_key(xkb_keysym_t sym, bool ctrl, bool alt, bool shift, char *out, size_t out_sz);
+bool config_format_key(uint32_t sym, bool ctrl, bool alt, bool shift, char *out, size_t out_sz);
 enum key_match_result config_match_key(const struct kimv_config *cfg, const char *seq, const char **out_cmd);
 void config_split_commands(const char *cmd_line, void (*cb)(const char *cmd, void *ud), void *ud);
 void config_expand_vars(const char *tmpl, const struct kimv_vars *vars, char *out, size_t out_sz);
