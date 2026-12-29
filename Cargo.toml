@@ -1,0 +1,16 @@
+[package]
+name = "kimv"
+version = "0.2.0"
+edition = "2024"
+
+[dependencies]
+kbit = { git = "https://github.com/1kaye/kbit.git" }
+kbit-core = { git = "https://github.com/1kaye/kbit.git" }
+kimv-codecs = { path = "kimv-codecs" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

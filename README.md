@@ -4,30 +4,17 @@
 
 # kimv
 
-Fast, ultra-low-RAM native Wayland image viewer written in C11, designed as a lightweight drop-in replacement for `imv` on Wayland compositors (including **Umbriel**, Sway, Hyprland, Niri, River, KDE, GNOME).
+Fast, memory-safe, ultra-low-RAM native Wayland image viewer written in **Rust** on top of **[kbit](https://github.com/1kaye/kbit)** (Mode 2 zero-copy subsurface + `wp_viewporter` + overlay stack), designed as a lightweight drop-in replacement for `imv` on Wayland compositors (Umbriel, Sway, Hyprland, Niri, River, KDE, GNOME).
 
-## Benchmark (`kimv` vs `imv-wayland`)
-
-Measured live on Umbriel Wayland opening the same **4K JPEG (3840×2160)** with overlay (`-d`):
-
-| Metric | `kimv` | `imv-wayland` | Difference |
-|---|---:|---:|---|
-| **VmRSS** (active RAM) | **17.63 MB** | 182.56 MB | **10.4× lower RAM** |
-| **Peak VmHWM** | **19.02 MB** | 182.56 MB | **9.6× lower peak RAM** |
-| **Linked shared libraries** | **16** | 81 | Zero Mesa/OpenGL, Cairo, Pango, GLib, ICU, C++ |
-| **4K JPEG decode (1280×720)** | **16.1 ms** | — | TurboJPEG DCT downscale (auto-upgrades on zoom) |
-| **4K bilinear zoom/pan (1920×1080)** | **4.0 ms (~252 FPS)** | — | 4-thread parallel SWAR bilinear (zero pixelation, 0% idle CPU) |
-
-### Why `kimv` uses ~10× less RAM
-- **Pure `wl_shm` + `xdg-shell`** (no OpenGL/EGL/Mesa context overhead) with native `wp_fractional_scale_v1`, `wp_viewporter`, `zxdg_decoration_manager_v1` (SSD), and `wp_cursor_shape_manager_v1`.
-- **Embedded 8×16 monospace bitmap font** (no Pango/Cairo/Fontconfig/HarfBuzz/ICU).
-- **Direct `mmap`/`munmap` pixel buffers**: switching images returns 100% of freed pixel memory back to the Linux kernel immediately.
-- **BGR24 for opaque images** (25% smaller than RGBA), **TurboJPEG DCT downscaling** for huge JPEGs, and **1-frame streaming** for animated GIF/WebP.
+## Architecture
+- **100% `kbit` platform stack**: Wayland (`xdg-shell`, `wp_viewporter`, `wp_fractional_scale_v1`, `zxdg_decoration_manager_v1`, `wp_cursor_shape_manager_v1`, `zxdg_exporter_v2`, `wl_data_device`), `EventLoop`, `IpcServer`, non-blocking XDG Portal `Picker`, `inotify` `FileWatch`, `font::draw_bar`, and `toml` config parser/bootstrap.
+- **Zero `unsafe` in application code**: `src/lib.rs` and `src/main.rs` enforce `#![forbid(unsafe_code)]`. Pure-Rust decoders handle EXIF, BMP, QOI, PPM/PGM (`P3`/`P5`/`P6`), and Farbfeld; only `kimv-codecs/` wraps the 4 system image libraries (`libturbojpeg`, `libpng`, `libwebp`, `libnsgif`) via minimal RAII FFI.
+- **Zero crates.io dependencies, `Threads=1`, 0% idle CPU**: static images decode straight into zero-copy `memfd` (`kbit::wl::ShmBuffer`) so zoom, pan, and 90°/flip D4 transforms happen compositor-side with zero buffer re-upload and immediate `munmap` RAM release on image switch.
 
 ## Supported Formats & Features
-- **Formats**: JPEG (with EXIF auto-orientation & DCT scaling), PNG, WebP (static & animated), GIF (animated via `libnsgif`), BMP (24/32-bit BI_RGB), QOI, PPM/PGM (`P3`/`P5`/`P6`), Farbfeld.
+- **Formats**: JPEG (with EXIF auto-orientation & TurboJPEG DCT downscaling + automatic full-res upgrade on zoom), PNG, WebP (static & animated), GIF (animated via `libnsgif`), BMP (24/32-bit BI_RGB), QOI, PPM/PGM (`P3`/`P5`/`P6`), Farbfeld.
 - **Native Wayland**: drag-and-drop files/folders (`wl_data_device`), non-blocking `Ctrl+O` native file chooser (XDG Desktop Portal / `zenity`/`kdialog`/`yad` fallback), HiDPI fractional scaling, server-side decorations, compositor-native cursor shapes.
-- **Workflow**: `imv`-compatible CLI flags, TOML config (`~/.config/kimv/config.toml`), `inotify` auto-reload on file change, stdin path piping, and Unix socket IPC (`$XDG_RUNTIME_DIR/kimv-$PID.sock`).
+- **Workflow**: `imv`-compatible CLI flags, TOML config (`~/.config/kimv/config.toml`), `inotify` auto-reload on file change, stdin path piping, Unix socket IPC (`$XDG_RUNTIME_DIR/kimv-$PID.sock`), and `KBIT_INSPECT=1` runtime inspection.
 
 ## Shortcuts & Controls
 
@@ -70,26 +57,17 @@ printf 'next\n' | nc -U "$XDG_RUNTIME_DIR/kimv-$PID.sock"
 
 ## Configuration
 
-Installation places the commented default TOML config at `/etc/kimv/config.toml`. On first launch, `kimv` automatically copies it to `~/.config/kimv/config.toml` (or `$XDG_CONFIG_HOME/kimv/config.toml`).
+Place the default TOML config at `/etc/kimv/config.toml` (or copy [`assets/config.toml`](assets/config.toml)). On first launch, `kimv` automatically copies it to `~/.config/kimv/config.toml` (or `$XDG_CONFIG_HOME/kimv/config.toml`).
 
 ```toml
 [options]
-# Enable Wayland drag-and-drop onto the kimv window (default: true)
 drag_and_drop = true
-
-# Enable Ctrl+O native file chooser dialog via XDG Desktop Portal (default: true)
 file_dialog = true
-
-# Open Ctrl+O file chooser as a floating modal dialog (false = tiled by compositor, default: true)
 file_dialog_floating = true
-
-# When opening a single photo, automatically load sibling images in the same
-# folder so Left/Right arrow keys can step to previous/next photos (default: false)
 browse_directory = false
-
-background = "000000"       # 6-digit hex or "checks"
-scaling_mode = "full"       # "none", "shrink", "full", "crop"
-upscaling_method = "linear" # "linear" or "nearest_neighbour"
+background = "000000"
+scaling_mode = "full"
+upscaling_method = "linear"
 initial_pan = [50, 50]
 
 [aliases]
@@ -121,36 +99,33 @@ kimv [options] [paths...]
 ## Installation
 
 ### Dependencies
-- `gcc` (or `clang`), `make`, `pkg-config`
-- [`kbit`](https://github.com/1kaye/kbit) (either checked out at `../kbit` via `KBIT_DIR=../kbit` or installed system-wide via `pkg-config kbit`)
-- `wayland`, `libxkbcommon`
+- Rust toolchain (edition 2024), `pkg-config`, `wayland-scanner`
+- `wayland`, `wayland-protocols`, `libxkbcommon`
 - `libjpeg-turbo`, `libpng`, `libwebp`, `libnsgif`
+- [`kbit`](https://github.com/1kaye/kbit) is fetched automatically by Cargo from GitHub (`Cargo.toml`)
 
 On Arch Linux:
 ```bash
-sudo pacman -S --needed base-devel wayland libxkbcommon \
+sudo pacman -S --needed rust pkgconf wayland wayland-protocols libxkbcommon \
   libjpeg-turbo libpng libwebp libnsgif
 ```
 
-### Build & Install
+### Build, Test & Install
 ```bash
-git clone https://github.com/1kaye/kbit.git
-make -C kbit
 git clone https://github.com/1kaye/kimv.git
 cd kimv
-make            # uses KBIT_DIR=../kbit by default (or pkg-config kbit if installed)
-make test
-sudo make install
+cargo test
+cargo build --release
+sudo install -Dm755 target/release/kimv /usr/local/bin/kimv
+sudo install -Dm644 assets/kimv.desktop /usr/local/share/applications/kimv.desktop
+sudo install -Dm644 assets/kimv.svg /usr/local/share/icons/hicolor/scalable/apps/kimv.svg
+sudo install -Dm644 assets/config.toml /etc/kimv/config.toml
+sudo install -Dm644 LICENSE /usr/local/share/licenses/kimv/LICENSE
 ```
 
 Set as default image viewer (optional):
 ```bash
 xdg-mime default kimv.desktop image/jpeg image/png image/webp image/gif image/bmp
-```
-
-Uninstall:
-```bash
-sudo make uninstall
 ```
 
 ## License
