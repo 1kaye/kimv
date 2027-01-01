@@ -1,0 +1,462 @@
+namespace kimv
+
+priv fn make_test_png(r: u8, g: u8, b: u8) -> Vec<u8> {
+    let px: Vec<u8> = [
+        r, g, b, 255,
+        r, g, b, 255,
+        r, g, b, 255,
+        r, g, b, 255,
+    ]
+    let img = image.Image { w: 2, h: 2, pixels: move px }
+    match try image.png_encode(img) {
+        .Ok(v) => move v,
+        .Err(_) => [],
+    }
+}
+
+priv fn make_test_app_with_memfs() -> AppState needs { std.sys.Fs, std.sys.Stdio } {
+    let p1 = make_test_png(220, 40, 40)
+    let p2 = make_test_png(40, 220, 40)
+    let p3 = make_test_png(40, 40, 220)
+    let _ = try std.sys.Fs.make_dir_all("/photos/sub")
+    let _ = try std.sys.Fs.write("/photos/a.png", p1)
+    let _ = try std.sys.Fs.write("/photos/b.png", p2)
+    let _ = try std.sys.Fs.write("/photos/sub/c.png", p3)
+
+    let cfg = default_config()
+    let app = AppState.new(move cfg, "kimv", 4242)
+    app.initialized = true
+    app.win_w = 320
+    app.win_h = 200
+    app.list.add_file("/photos/a.png")
+    app.list.add_file("/photos/b.png")
+    load_current_image(mut app, false)
+    app
+}
+
+test "cli flags bundling terminator version help and errors" {
+    let cfg = default_config()
+    let args: Vec<str> = [
+        "-dfxrl",
+        "-b", "checks",
+        "-i", "my-kimv",
+        "-n", "2",
+        "-s", "crop",
+        "-u", "nearest_neighbour",
+        "-t", "15",
+        "-w", "custom title",
+        "-W", "800",
+        "-H", "600",
+        "-c", "overlay",
+        "-c", "zoom 1",
+        "--",
+        "-weird-file.png",
+        "-",
+    ]
+    let cli = parse_cli(args, mut cfg)
+    assert cli.action == .Run
+    assert cfg.overlay
+    assert cfg.fullscreen
+    assert !cfg.loop_input
+    assert cfg.recursively
+    assert cfg.list_files_at_exit
+    assert cfg.bg_mode == .Checks
+    assert cli.app_id == "my-kimv"
+    assert cli.start_select == "2"
+    assert cfg.scaling == .Crop
+    assert cfg.upscaling == .Nearest
+    assert cfg.slideshow_duration == 15.0
+    assert cfg.title_text == "custom title"
+    assert cfg.width == 800 && cfg.height == 600
+    assert cli.startup_cmds.len() == 2
+    assert cli.startup_cmds[0] == "overlay"
+    assert cli.startup_cmds[1] == "zoom 1"
+    assert cli.paths.len() == 2
+    assert cli.paths[0] == "-weird-file.png"
+    assert cli.paths[1] == "-"
+
+    let cfg_h = default_config()
+    assert parse_cli(["-h"], mut cfg_h).action == .Help
+    let cfg_v = default_config()
+    assert parse_cli(["-v"], mut cfg_v).action == .Version
+    let cfg_bad = default_config()
+    assert parse_cli(["-Z"], mut cfg_bad).action == .Error
+    let cfg_miss = default_config()
+    assert parse_cli(["-W"], mut cfg_miss).action == .Error
+    let cfg_oob = default_config()
+    assert parse_cli(["-W", "99999"], mut cfg_oob).action == .Error
+    let cfg_bad_bg = default_config()
+    assert parse_cli(["-b", "zzzzzz"], mut cfg_bad_bg).action == .Error
+}
+
+test "commands aliases multi-key gg and cmd bar editing" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let app = make_test_app_with_memfs()
+        assert app.list.len() == 2
+        assert app.list.idx == 0
+
+        run_command_line(mut app, "n; bg checks; overlay; scaling next; upscaling next; ss +5; center; reset")
+        assert app.list.idx == 1
+        assert app.cfg.bg_mode == .Checks
+        assert app.cfg.overlay
+        assert app.cfg.scaling == .Crop
+        assert app.cfg.upscaling == .Nearest
+        assert app.cfg.slideshow_duration == 5.0
+
+        run_command_line(mut app, "z actual")
+        assert app.view.scale == 1.0
+        run_command_line(mut app, "pan 10 -5; rotate by 90; flip horizontal; flip vertical; rotate to 0")
+        assert app.view.flip_h && app.view.flip_v
+        assert app.view.rotation == 0.0
+
+        run_command_line(mut app, "g 1")
+        assert app.list.idx == 0
+        run_command_line(mut app, "fullscreen")
+        assert app.fullscreen_toggle_requested
+        run_command_line(mut app, "toggle_playing")
+        assert app.playing
+        run_command_line(mut app, "bind y quit")
+        let (km_y, cmd_y) = match_key(app.cfg, "y")
+        assert km_y == .Exact && cmd_y == "quit"
+
+        handle_key_input(mut app, 'g', 0, "g")
+        assert app.key_seq == "g"
+        handle_key_input(mut app, 'g', 0, "g")
+        assert app.key_seq.is_empty()
+        assert app.list.idx == 0
+
+        handle_key_input(mut app, 'G', kbit.types.MOD_SHIFT, "G")
+        assert app.list.idx == 1
+
+        handle_key_input(mut app, ':', kbit.types.MOD_SHIFT, ":")
+        assert app.cmd_mode
+        handle_key_input(mut app, 'q', 0, "q")
+        handle_key_input(mut app, 'x', 0, "x")
+        handle_key_input(mut app, kbit.types.KEY_BACKSPACE, 0, "")
+        assert app.cmd_text == "q"
+        handle_key_input(mut app, kbit.types.KEY_RETURN, 0, "")
+        assert !app.cmd_mode
+        assert app.quit_requested
+
+        app.quit_requested = false
+        run_command_line(mut app, "open -r /photos/sub")
+        assert app.list.len() == 3
+        run_command_line(mut app, "close all")
+        assert app.list.is_empty()
+        assert app.img is .None
+    }
+}
+
+test "open_dialog request gating and native dialog URI selection" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let app = make_test_app_with_memfs()
+        app.list.clear()
+        app.img = .None
+        assert !app.open_dialog_requested
+
+        app.cfg.file_dialog = false
+        run_command_line(mut app, "open_dialog")
+        assert !app.open_dialog_requested
+
+        app.cfg.file_dialog = true
+        handle_key_input(mut app, 'o', kbit.types.MOD_CTRL, "")
+        assert app.open_dialog_requested
+        app.open_dialog_requested = false
+
+        apply_dialog_selection(mut app, "")
+        assert app.list.is_empty()
+        assert app.img is .None
+
+        app.cfg.browse_directory = false
+        apply_dialog_selection(mut app, "file:///photos/a.png\n")
+        assert app.list.len() == 1
+        assert app.list.current() == .Some("/photos/a.png")
+        assert app.img is .Some(_)
+
+        apply_dialog_selection(mut app, "file:///photos/b.png\n/photos/sub/c.png\n")
+        assert app.list.len() == 3
+        assert app.list.idx == 1
+        assert app.list.current() == .Some("/photos/b.png")
+
+        app.cfg.browse_directory = true
+        apply_dialog_selection(mut app, "file:///photos/b.png\n")
+        assert app.list.len() == 2
+        assert app.list.current() == .Some("/photos/b.png")
+        assert app.img is .Some(_)
+    }
+}
+
+test "empty state renders pure background with zero text pixels" {
+    let cfg = default_config()
+    let app = AppState.new(move cfg, "kimv", 7)
+    app.win_w = 320
+    app.win_h = 200
+    let fb = Vec.filled<u32>(320 * 200, 0xFF12_3456)
+    let c = kbit.types.CanvasMeta.new(320, 200, 320, 1)
+    let fb_sl = fb.slice_mut(0, fb.len())
+    render_frame_into(app, mut fb_sl, c)
+    for i in 0u64..(320 * 200) {
+        assert fb_sl[i] == 0xFF00_0000
+    }
+
+    app.cfg.bg_color = 0x001A_2B3C
+    render_frame_into(app, mut fb_sl, c)
+    for i in 0u64..(320 * 200) {
+        assert fb_sl[i] == 0xFF1A_2B3C
+    }
+}
+
+test "headless test harness empty loaded overlay and cmd bar" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let .Some(th) = kbit.test_harness.TestHarness.new_logical(640, 400, 1) else {
+            assert false
+            return
+        }
+        let app = make_test_app_with_memfs()
+        app.cfg.overlay = true
+        app.overlay_dirty = true
+        app.title_dirty = true
+
+        th.frame { u, p => draw_viewer_ui(mut u, mut p, mut app) }
+        th.assert_clean()
+
+        app.cmd_mode = true
+        app.cmd_text.clear()
+        app.cmd_text.push("zoom actual")
+        app.cmd_cursor = 11
+        th.frame { u, p => draw_viewer_ui(mut u, mut p, mut app) }
+        th.assert_clean()
+
+        app.cmd_mode = false
+        app.cfg.overlay = false
+        app.list.clear()
+        app.img = .None
+        th.frame { u, p => draw_viewer_ui(mut u, mut p, mut app) }
+        th.assert_clean()
+
+        th.resize(1280, 800, 2)
+        th.frame { u, p => draw_viewer_ui(mut u, mut p, mut app) }
+        th.assert_clean()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_render_step(app: AppState, mut px: [u32], c: kbit.types.CanvasMeta) -> u32 {
+    render_frame_into(app, mut px, c)
+    px[0]
+}
+
+test "steady state render_frame_into zero heap allocs with non-sso overlay" {
+    let cfg = default_config()
+    cfg.overlay = true
+    cfg.overlay_position_bottom = true
+    let app = AppState.new(move cfg, "kimv", 77)
+    app.win_w = 256
+    app.win_h = 160
+    app.overlay_cache.clear()
+    app.overlay_cache.push("[1/12] 4096x2160 [100%] /home/user/pictures/very_long_dynamic_non_sso_filename.png")
+    app.overlay_dirty = false
+    app.title_dirty = false
+    app.cmd_mode = true
+    app.cmd_text.clear()
+    app.cmd_text.push("open /home/user/pictures/another_long_non_sso_command_line.png")
+    app.cmd_cursor = app.cmd_text.len()
+
+    let src = Vec.filled<u32>(32 * 32, 0xFF33_6699)
+    let img = DecodedImage {
+        orig_w: 32,
+        orig_h: 32,
+        w: 32,
+        h: 32,
+        pixels: move src,
+        fmt: .Xrgb8888,
+    }
+    app.img = .Some(move img)
+    reset_view(mut app.view, 32, 32, 256, 160)
+    prepare_image_orientation(mut app)
+
+    let fb = Vec.filled<u32>(256 * 160, 0)
+    let c = kbit.types.CanvasMeta.new(256, 160, 256, 1)
+    let fb_sl = fb.slice_mut(0, fb.len())
+
+    let _ = zero_alloc_render_step(app, mut fb_sl, c)
+    for _ in 0..8 {
+        let px0 = zero_alloc_render_step(app, mut fb_sl, c)
+        assert (px0 & 0xFF00_0000) == 0xFF00_0000
+    }
+}
+
+test "slideshow saturates extreme offsets and supports fractional durations" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let cfg = default_config()
+        let cli = parse_cli(["-t", "0.5"], mut cfg)
+        assert cli.action == .Run
+        assert cfg.slideshow_duration == 0.5
+
+        let app = make_test_app_with_memfs()
+        app.cfg.slideshow_duration = 0.5
+        run_command_line(mut app, "slideshow +0.5")
+        assert app.cfg.slideshow_duration == 1.0
+        run_command_line(mut app, "slideshow -0.25")
+        assert app.cfg.slideshow_duration == 0.75
+
+        app.cfg.slideshow_duration = 1.0
+        run_command_line(mut app, "slideshow +999999999")
+        assert app.cfg.slideshow_duration == 86400.0
+
+        app.cfg.slideshow_duration = 5.0
+        run_command_line(mut app, "slideshow -999999999")
+        assert app.cfg.slideshow_duration == 0.0
+    }
+}
+
+test "rotate marks overlay and title dirty and updates scale percentage" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let cfg = default_config()
+        cfg.overlay = true
+        let app = AppState.new(move cfg, "kimv", 99)
+        app.initialized = true
+        app.win_w = 200
+        app.win_h = 100
+        app.list.add_file("/rect.png")
+        let src = Vec.filled<u32>(40 * 10, 0xFF11_2233)
+        app.img = .Some(DecodedImage {
+            orig_w: 40,
+            orig_h: 10,
+            w: 40,
+            h: 10,
+            pixels: move src,
+            fmt: .Xrgb8888,
+        })
+        reset_view(mut app.view, 40, 10, 200, 100)
+        refresh_cached_strings(mut app)
+        assert !app.overlay_dirty && !app.title_dirty
+        assert app.overlay_cache.contains("[500%]")
+
+        run_command_line(mut app, "rotate by 90")
+        assert app.overlay_dirty && app.title_dirty
+        refresh_cached_strings(mut app)
+        assert app.overlay_cache.contains("[250%]")
+
+        run_command_line(mut app, "rotate to 0")
+        assert app.overlay_dirty && app.title_dirty
+        refresh_cached_strings(mut app)
+        assert app.overlay_cache.contains("[500%]")
+    }
+}
+
+test "browse_directory default single-file sibling next prev and recursive dir" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let p1 = make_test_png(220, 40, 40)
+        let p2 = make_test_png(40, 220, 40)
+        let p3 = make_test_png(40, 40, 220)
+        let _ = try std.sys.Fs.make_dir_all("/album/sub")
+        let _ = try std.sys.Fs.write("/album/a.png", p1)
+        let _ = try std.sys.Fs.write("/album/b.png", p2)
+        let _ = try std.sys.Fs.write("/album/sub/c.png", p3)
+
+        let cfg = default_config()
+        assert cfg.browse_directory
+        let app = AppState.new(move cfg, "kimv", 101)
+        app.initialized = true
+        apply_dialog_selection(mut app, "file:///album/a.png\n")
+        assert app.list.len() == 2
+        assert app.list.current() == .Some("/album/a.png")
+        handle_key_input(mut app, kbit.types.KEY_RIGHT, 0, "")
+        assert app.list.current() == .Some("/album/b.png")
+        handle_key_input(mut app, kbit.types.KEY_LEFT, 0, "")
+        assert app.list.current() == .Some("/album/a.png")
+
+        app.cfg.recursively = true
+        apply_dialog_selection(mut app, "file:///album\n")
+        assert app.list.len() == 3
+    }
+}
+
+test "resize and scaling preserve rotation and flip and deferred startup cmds survive configure" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let .Some(th) = kbit.test_harness.TestHarness.new_logical(400, 200, 1) else {
+            assert false
+            return
+        }
+        let p1 = make_test_png(200, 100, 50)
+        let _ = try std.sys.Fs.make_dir_all("/rot")
+        let _ = try std.sys.Fs.write("/rot/a.png", p1)
+
+        let cfg = default_config()
+        let app = AppState.new(move cfg, "kimv", 102)
+        app.list.add_file("/rot/a.png")
+        app.startup_cmds.push("rotate by 90")
+        app.startup_cmds.push("flip horizontal")
+
+        th.frame { u, p => draw_viewer_ui(mut u, mut p, mut app) }
+        assert app.initialized
+        assert app.win_w == 400 && app.win_h == 200
+        assert app.view.rotation == 90.0 && app.view.flip_h
+
+        th.resize(500, 300, 1)
+        th.frame { u, p => draw_viewer_ui(mut u, mut p, mut app) }
+        assert app.win_w == 500 && app.win_h == 300
+        assert app.view.rotation == 90.0 && app.view.flip_h
+
+        run_command_line(mut app, "scaling crop")
+        assert app.view.rotation == 90.0 && app.view.flip_h
+    }
+}
+
+test "multi-key burst gg and rapid arrows via TestHarness" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let .Some(th) = kbit.test_harness.TestHarness.new_logical(320, 200, 1) else {
+            assert false
+            return
+        }
+        let app = make_test_app_with_memfs()
+        app.list.add_file("/photos/sub/c.png")
+        assert app.list.len() == 3
+
+        th.ui.key(kbit.types.KEY_RIGHT, 0, "")
+        th.ui.key(kbit.types.KEY_RIGHT, 0, "")
+        th.frame { u, p => draw_viewer_ui(mut u, mut p, mut app) }
+        assert app.list.idx == 2
+
+        th.ui.key('g', 0, "g")
+        th.ui.key('g', 0, "g")
+        th.frame { u, p => draw_viewer_ui(mut u, mut p, mut app) }
+        assert app.list.idx == 0
+    }
+}
+
+test "exif 90 swap var context next 0 prev 0 and quoted open no glob" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let p1 = make_test_png(220, 40, 40)
+        let p2 = make_test_png(40, 220, 40)
+        let _ = try std.sys.Fs.make_dir_all("/qdir")
+        let _ = try std.sys.Fs.write("/qdir/foo1.png", p1)
+        let _ = try std.sys.Fs.write("/qdir/foo2.png", p2)
+
+        let app = make_test_app_with_memfs()
+        app.img = .Some(DecodedImage {
+            orig_w: 800,
+            orig_h: 600,
+            w: 800,
+            h: 600,
+            exif_rot: 90,
+            pixels: Vec.filled<u32>(4, 0xFF00_0000),
+            fmt: .Xrgb8888,
+        })
+        let vc = make_var_context(app)
+        assert vc.width == 600 && vc.height == 800
+
+        assert app.list.idx == 0
+        run_command_line(mut app, "next 0")
+        assert app.list.idx == 1
+        run_command_line(mut app, "prev 0")
+        assert app.list.idx == 0
+
+        let before = app.list.len()
+        run_command_line(mut app, "open \"/qdir/foo*.png\"")
+        assert app.list.len() == before
+        run_command_line(mut app, "open /qdir/foo*.png")
+        assert app.list.len() == before + 2
+    }
+}

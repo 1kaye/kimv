@@ -1,0 +1,1792 @@
+namespace kbit.draw
+
+const IMG_TILE_W: u64 = 512
+const I32_MAX: i64 = 2147483647
+const I32_MIN: i64 = -2147483648
+
+@inline(always)
+priv fn clamp_i32(v: i64) -> i32 {
+    if v > I32_MAX {
+        std.i32.MAX
+    } else if v < I32_MIN {
+        std.i32.MIN
+    } else {
+        v.to_i32()
+    }
+}
+
+@inline(always)
+priv fn max_i64(a: i64, b: i64) -> i64 {
+    if a > b { a } else { b }
+}
+
+@inline(always)
+priv fn min_i64(a: i64, b: i64) -> i64 {
+    if a < b { a } else { b }
+}
+
+@inline(always)
+priv fn fill_span_u32(mut px: [u32], start: u64, count: u64, col: u32) {
+    if count == 0 || start > px.len() || px.len() - start < count {
+        return
+    }
+    let pos: u64 = start
+    let end: u64 = start + count
+    if count >= 8 {
+        let v = std.simd.u32x8.splat(col)
+        while end - pos >= 32 {
+            std.simd.u32x8.store_slice(v, mut px, pos)
+            std.simd.u32x8.store_slice(v, mut px, pos + 8)
+            std.simd.u32x8.store_slice(v, mut px, pos + 16)
+            std.simd.u32x8.store_slice(v, mut px, pos + 24)
+            pos += 32
+        }
+        while end - pos >= 8 {
+            std.simd.u32x8.store_slice(v, mut px, pos)
+            pos += 8
+        }
+    }
+    if end - pos >= 4 {
+        std.simd.u32x4.store_slice(std.simd.u32x4.splat(col), mut px, pos)
+        pos += 4
+    }
+    let rem: u64 = end - pos
+    if rem >= 1 {
+        px[pos] = col
+        if rem >= 2 {
+            px[pos + 1] = col
+            if rem >= 3 {
+                px[pos + 2] = col
+            }
+        }
+    }
+}
+
+priv fn fill_rect_raw(mut px: [u32], stride: i32, d: kbit.types.Rect, col: u32) {
+    if d.w <= 0 || d.h <= 0 || stride <= 0 {
+        return
+    }
+    let su: u64 = stride.to_u64()
+    let w: u64 = d.w.to_u64()
+    let h: u64 = d.h.to_u64()
+    if d.x == 0 && d.w == stride {
+        fill_span_u32(mut px, d.y.to_u64() * su, w * h, col)
+        return
+    }
+    let base: u64 = d.y.to_u64() * su + d.x.to_u64()
+    let span_rows: u64 = (h - 1) * su
+    if base > px.len() || px.len() - base < w || span_rows > px.len() - base - w {
+        return
+    }
+    let last_p: u64 = base + span_rows
+    if last_p + w > px.len() {
+        return
+    }
+    match w {
+        1 => {
+            let p: u64 = base
+            loop {
+                px[p] = col
+                if p >= last_p {
+                    break
+                }
+                p += su
+            }
+        },
+        2 => {
+            let p: u64 = base
+            loop {
+                px[p] = col
+                px[p + 1] = col
+                if p >= last_p {
+                    break
+                }
+                p += su
+            }
+        },
+        3 => {
+            let p: u64 = base
+            loop {
+                px[p] = col
+                px[p + 1] = col
+                px[p + 2] = col
+                if p >= last_p {
+                    break
+                }
+                p += su
+            }
+        },
+        4 => {
+            let p: u64 = base
+            loop {
+                px[p] = col
+                px[p + 1] = col
+                px[p + 2] = col
+                px[p + 3] = col
+                if p >= last_p {
+                    break
+                }
+                p += su
+            }
+        },
+        _ => {
+            let p: u64 = base
+            for _ in 0u64..h {
+                fill_span_u32(mut px, p, w, col)
+                p += su
+            }
+        },
+    }
+}
+
+@inline(always)
+priv fn fill_rect_i64(mut px: [u32], stride: i32, cx0: i64, cy0: i64, cx1: i64, cy1: i64, x0: i64, y0: i64, x1: i64, y1: i64, col: u32) {
+    let rx0: i64 = max_i64(x0, cx0)
+    let ry0: i64 = max_i64(y0, cy0)
+    let rx1: i64 = min_i64(x1, cx1)
+    let ry1: i64 = min_i64(y1, cy1)
+    if rx1 > rx0 && ry1 > ry0 {
+        fill_rect_raw(mut px, stride, kbit.types.Rect { x: rx0.to_i32(), y: ry0.to_i32(), w: (rx1 - rx0).to_i32(), h: (ry1 - ry0).to_i32() }, col)
+    }
+}
+
+pub fn clear(mut px: [u32], c: kbit.types.CanvasMeta, rgb: u32) {
+    if !c.is_valid_for(px.len()) {
+        return
+    }
+    let col: u32 = kbit.color.rgb_to_xrgb(rgb)
+    let w: u64 = c.w.to_u64()
+    let h: u64 = c.h.to_u64()
+    let stride: u64 = c.stride.to_u64()
+    if stride == w {
+        fill_span_u32(mut px, 0, w * h, col)
+        return
+    }
+    let p: u64 = 0
+    for _ in 0u64..h {
+        fill_span_u32(mut px, p, w, col)
+        p += stride
+    }
+}
+
+pub fn rect(mut px: [u32], c: kbit.types.CanvasMeta, r: kbit.types.Rect, rgb: u32) {
+    if !c.is_valid_for(px.len()) {
+        return
+    }
+    let clip = c.effective_clip()
+    fill_rect_raw(mut px, c.stride, r.intersect(clip), kbit.color.rgb_to_xrgb(rgb))
+}
+
+pub fn hline(mut px: [u32], c: kbit.types.CanvasMeta, x: i32, y: i32, w: i32, rgb: u32, thick: i32) {
+    if thick > 0 && w > 0 {
+        rect(mut px, c, kbit.types.Rect { x, y, w, h: thick }, rgb)
+    }
+}
+
+pub fn vline(mut px: [u32], c: kbit.types.CanvasMeta, x: i32, y: i32, h: i32, rgb: u32, thick: i32) {
+    if thick > 0 && h > 0 {
+        rect(mut px, c, kbit.types.Rect { x, y, w: thick, h }, rgb)
+    }
+}
+
+pub fn rect_outline(mut px: [u32], c: kbit.types.CanvasMeta, r: kbit.types.Rect, rgb: u32, thick: i32) {
+    if !c.is_valid_for(px.len()) || r.w <= 0 || r.h <= 0 || thick <= 0 {
+        return
+    }
+    let clip = c.effective_clip()
+    if clip.is_empty() {
+        return
+    }
+    let col: u32 = kbit.color.rgb_to_xrgb(rgb)
+    let t: i64 = thick.to_i64()
+    let x0: i64 = r.x.to_i64()
+    let y0: i64 = r.y.to_i64()
+    let x1: i64 = x0 + r.w.to_i64()
+    let y1: i64 = y0 + r.h.to_i64()
+    let cx0: i64 = clip.x.to_i64()
+    let cy0: i64 = clip.y.to_i64()
+    let cx1: i64 = cx0 + clip.w.to_i64()
+    let cy1: i64 = cy0 + clip.h.to_i64()
+    if t * 2 >= r.w.to_i64() || t * 2 >= r.h.to_i64() {
+        fill_rect_i64(mut px, c.stride, cx0, cy0, cx1, cy1, x0, y0, x1, y1, col)
+        return
+    }
+    fill_rect_i64(mut px, c.stride, cx0, cy0, cx1, cy1, x0, y0, x1, y0 + t, col)
+    fill_rect_i64(mut px, c.stride, cx0, cy0, cx1, cy1, x0, y1 - t, x1, y1, col)
+    fill_rect_i64(mut px, c.stride, cx0, cy0, cx1, cy1, x0, y0 + t, x0 + t, y1 - t, col)
+    fill_rect_i64(mut px, c.stride, cx0, cy0, cx1, cy1, x1 - t, y0 + t, x1, y1 - t, col)
+}
+
+@inline(always)
+priv fn isqrt_u64(n: u64) -> u64 {
+    if n < 2 {
+        return n
+    }
+    let bits: u64 = 64 - std.u64.leading_zeros(n)
+    let x: u64 = 1u64 << ((bits + 1) / 2)
+    let y: u64 = (x + n / x) / 2
+    while y < x {
+        x = y
+        y = (x + n / x) / 2
+    }
+    x
+}
+
+pub fn circle(mut px: [u32], c: kbit.types.CanvasMeta, cx: i32, cy: i32, radius: i32, rgb: u32) {
+    if !c.is_valid_for(px.len()) || radius <= 0 {
+        return
+    }
+    let clip = c.effective_clip()
+    if clip.is_empty() {
+        return
+    }
+    let col: u32 = kbit.color.rgb_to_xrgb(rgb)
+    let cx64: i64 = cx.to_i64()
+    let cy64: i64 = cy.to_i64()
+    let r64: i64 = radius.to_i64()
+    let r2: i64 = r64 * r64
+    let cy_min: i64 = clip.y.to_i64()
+    let cy_max: i64 = clip.y.to_i64() + clip.h.to_i64() - 1
+    let cx_min: i64 = clip.x.to_i64()
+    let cx_max: i64 = clip.x.to_i64() + clip.w.to_i64() - 1
+    let y0: i64 = max_i64(cy64 - r64, cy_min)
+    let y1: i64 = min_i64(cy64 + r64, cy_max)
+    let stride: u64 = c.stride.to_u64()
+    for y in y0..=y1 {
+        let dy: i64 = y - cy64
+        let rem: i64 = r2 - dy * dy
+        if rem < 0 {
+            continue
+        }
+        let span: i64 = isqrt_u64(rem.to_u64()).to_i64()
+        let x0: i64 = max_i64(cx64 - span, cx_min)
+        let x1: i64 = min_i64(cx64 + span, cx_max)
+        if x1 >= x0 {
+            fill_span_u32(mut px, y.to_u64() * stride + x0.to_u64(), (x1 - x0 + 1).to_u64(), col)
+        }
+    }
+}
+
+pub fn focus_ring(mut px: [u32], c: kbit.types.CanvasMeta, r: kbit.types.Rect, color: u32) {
+    if r.w > 0 && r.h > 0 {
+        rect_outline(mut px, c, r, color, kbit.types.clamp_font_scale(c.scale))
+    }
+}
+
+pub fn text(mut px: [u32], c: kbit.types.CanvasMeta, x: i32, y: i32, s: str, rgb: u32) -> i32 {
+    text_styled(mut px, c, x, y, s, rgb, kbit.types.TEXT_STYLE_NORMAL)
+}
+
+priv fn draw_styled_glyph_in_clip(mut px: [u32], eff: kbit.types.Rect, stride: i32, x: i32, y: i32, cp: u32, col: u32, sc: i32, bold_dx: i32, italic: bool) {
+    let g: [u8; 16] = kbit.font.glyph_bitmap(cp)
+    let stride_u: u64 = stride.to_u64()
+    let sc64: i64 = sc.to_i64()
+    let bdx64: i64 = bold_dx.to_i64()
+    let cx0: i64 = eff.x.to_i64()
+    let cy0: i64 = eff.y.to_i64()
+    let cx1: i64 = cx0 + eff.w.to_i64()
+    let cy1: i64 = cy0 + eff.h.to_i64()
+    for row in 0u64..16 {
+        let bits: u8 = g[row]
+        if bits == 0 {
+            continue
+        }
+        let py0: i64 = y.to_i64() + row.to_i64() * sc64
+        let py1: i64 = py0 + sc64
+        if py1 <= cy0 || py0 >= cy1 {
+            continue
+        }
+        let ry0: i64 = max_i64(py0, cy0)
+        let ry1: i64 = min_i64(py1, cy1)
+        let shear: i64 = if italic {
+            (if row < 5 { 2 } else if row < 10 { 1 } else { 0 }) * sc64
+        } else {
+            0
+        }
+        for col_i in 0u64..8 {
+            if (bits & (0x80 >> col_i.to_u8())) == 0 {
+                continue
+            }
+            let px0: i64 = x.to_i64() + col_i.to_i64() * sc64 + shear
+            let px1: i64 = px0 + sc64 + bdx64
+            if px1 <= cx0 || px0 >= cx1 {
+                continue
+            }
+            let rx0: i64 = max_i64(px0, cx0)
+            let rx1: i64 = min_i64(px1, cx1)
+            let w: u64 = (rx1 - rx0).to_u64()
+            let rx0_u: u64 = rx0.to_u64()
+            for ry in ry0.to_u64()..ry1.to_u64() {
+                fill_span_u32(mut px, ry * stride_u + rx0_u, w, col)
+            }
+        }
+    }
+}
+
+priv fn draw_styled_bytes_in_clip(mut px: [u32], eff: kbit.types.Rect, stride: i32, x: i32, y: i32, bytes: [u8], max_chars: u64, dots: i32, rgb: u32, sc: i32, style: kbit.types.TextStyle) -> i32 {
+    let adv: i32 = kbit.types.FONT_W * sc
+    let col: u32 = kbit.color.rgb_to_xrgb(rgb)
+    let bold: bool = style.contains(kbit.types.TEXT_STYLE_BOLD)
+    let italic: bool = style.contains(kbit.types.TEXT_STYLE_ITALIC)
+    let bold_dx: i32 = if bold { if sc > 1 { sc / 2 } else { 1 } } else { 0 }
+    let pad: i32 = bold_dx + if italic { 2 * sc } else { 0 }
+    let cx0: i64 = eff.x.to_i64()
+    let cy0: i64 = eff.y.to_i64()
+    let cx1: i64 = cx0 + eff.w.to_i64()
+    let cy1: i64 = cy0 + eff.h.to_i64()
+    let y_vis: bool = y.to_i64() < cy1 && y.to_i64() + kbit.types.FONT_H.to_i64() * sc.to_i64() > cy0
+    let cx: i32 = x
+    let pos: u64 = 0
+    let count: u64 = 0
+    while pos < bytes.len() && count < max_chars {
+        let .Some((cp0, step)) = kbit.font.utf8_next(bytes, pos) else {
+            break
+        }
+        pos += step
+        if dots == 0 && (cp0 == 10 || cp0 == 13) {
+            continue
+        }
+        count += 1
+        let cp: u32 = if cp0 == 10 || cp0 == 13 || cp0 == 9 { 32 } else { cp0 }
+        if y_vis && cx.to_i64() < cx1 && cx.to_i64() + adv.to_i64() + pad.to_i64() > cx0 {
+            draw_styled_glyph_in_clip(mut px, eff, stride, cx, y, cp, col, sc, bold_dx, italic)
+        }
+        if cx > std.i32.MAX - adv {
+            break
+        }
+        cx += adv
+    }
+    for _ in 0..dots {
+        if y_vis && cx.to_i64() < cx1 && cx.to_i64() + adv.to_i64() + pad.to_i64() > cx0 {
+            draw_styled_glyph_in_clip(mut px, eff, stride, cx, y, 46, col, sc, bold_dx, italic)
+        }
+        if cx > std.i32.MAX - adv {
+            break
+        }
+        cx += adv
+    }
+    if cx > x && (style.contains(kbit.types.TEXT_STYLE_UNDERLINE) || style.contains(kbit.types.TEXT_STYLE_STRIKE)) {
+        let lh: i32 = kbit.types.FONT_H * sc
+        if style.contains(kbit.types.TEXT_STYLE_UNDERLINE) {
+            let uy: i64 = if lh >= 2 * sc {
+                y.to_i64() + lh.to_i64() - 2 * sc.to_i64()
+            } else {
+                y.to_i64() + lh.to_i64() - 1
+            }
+            fill_rect_i64(mut px, stride, cx0, cy0, cx1, cy1, x.to_i64(), uy, cx.to_i64(), uy + sc.to_i64(), col)
+        }
+        if style.contains(kbit.types.TEXT_STYLE_STRIKE) {
+            let sy: i64 = y.to_i64() + (lh / 2).to_i64()
+            fill_rect_i64(mut px, stride, cx0, cy0, cx1, cy1, x.to_i64(), sy, cx.to_i64(), sy + sc.to_i64(), col)
+        }
+    }
+    cx
+}
+
+pub fn text_styled(mut px: [u32], c: kbit.types.CanvasMeta, x: i32, y: i32, s: str, rgb: u32, style: kbit.types.TextStyle) -> i32 {
+    if s.is_empty() || !c.is_valid_for(px.len()) {
+        return x
+    }
+    let clip = c.effective_clip()
+    if clip.is_empty() {
+        return x
+    }
+    if clip.x == 0 && clip.y == 0 && clip.w == c.w && clip.h == c.h {
+        return kbit.font.draw_text_styled(mut px, c.w, c.h, c.stride, x, y, s, rgb, c.scale, style)
+    }
+    if style.is_empty() {
+        return kbit.font.draw_text_clipped(mut px, c.w, c.h, c.stride, clip, x, y, std.i32.MAX, s, rgb, c.scale)
+    }
+    let bytes: [u8] = s
+    draw_styled_bytes_in_clip(mut px, clip, c.stride, x, y, bytes, bytes.len(), 0, rgb, kbit.types.clamp_font_scale(c.scale), style)
+}
+
+pub fn text_clipped(mut px: [u32], c: kbit.types.CanvasMeta, x: i32, y: i32, max_w: i32, s: str, rgb: u32) -> i32 {
+    if s.is_empty() || max_w <= 0 || !c.is_valid_for(px.len()) {
+        return x
+    }
+    let clip = c.effective_clip()
+    if clip.is_empty() {
+        return x
+    }
+    kbit.font.draw_text_clipped(mut px, c.w, c.h, c.stride, clip, x, y, max_w, s, rgb, c.scale)
+}
+
+pub fn text_styled_clipped(mut px: [u32], c: kbit.types.CanvasMeta, x: i32, y: i32, max_w: i32, s: str, rgb: u32, style: kbit.types.TextStyle) -> i32 {
+    if !c.is_valid_for(px.len()) || s.is_empty() || max_w <= 0 {
+        return x
+    }
+    if style.is_empty() {
+        return text_clipped(mut px, c, x, y, max_w, s, rgb)
+    }
+    let clip = c.effective_clip()
+    if clip.is_empty() {
+        return x
+    }
+    let sc: i32 = kbit.types.clamp_font_scale(c.scale)
+    let adv: i32 = kbit.types.FONT_W * sc
+    if kbit.font.text_width(s, sc) <= max_w {
+        return text_styled(mut px, c, x, y, s, rgb, style)
+    }
+    let ell_w: i64 = adv.to_i64() * 3
+    let bytes: [u8] = s
+    if ell_w > max_w.to_i64() {
+        let d_raw: i32 = max_w / adv
+        let dots: i32 = if d_raw > 3 { 3 } else { d_raw }
+        return draw_styled_bytes_in_clip(mut px, clip, c.stride, x, y, bytes, 0, dots, rgb, sc, style)
+    }
+    let keep_chars: u64 = ((max_w - adv * 3) / adv).to_u64()
+    draw_styled_bytes_in_clip(mut px, clip, c.stride, x, y, bytes, keep_chars, 3, rgb, sc, style)
+}
+
+pub fn progress(mut px: [u32], c: kbit.types.CanvasMeta, r: kbit.types.Rect, frac: f32, track_rgb: u32, fill_rgb: u32) {
+    if !c.is_valid_for(px.len()) || r.w <= 0 || r.h <= 0 {
+        return
+    }
+    rect(mut px, c, r, track_rgb)
+    if frac.is_nan() || frac.is_infinite() || frac <= 0.0 {
+        return
+    }
+    let f: f32 = if frac > 1.0 { 1.0 } else { frac }
+    let fw: i32 = (r.w.to_f32() * f + 0.5).to_i32()
+    let clamped: i32 = if fw < 1 { 1 } else if fw > r.w { r.w } else { fw }
+    rect(mut px, c, kbit.types.Rect { x: r.x, y: r.y, w: clamped, h: r.h }, fill_rgb)
+}
+
+priv fn draw_scrollbar_axis(mut px: [u32], c: kbit.types.CanvasMeta, track: kbit.types.Rect, horiz: bool, scroll_px: i32, total_px: i32, track_rgb: u32, thumb_rgb: u32) {
+    let view_px: i32 = if horiz { track.w } else { track.h }
+    if !c.is_valid_for(px.len()) || track.w <= 0 || track.h <= 0 || total_px <= view_px || view_px <= 0 {
+        return
+    }
+    rect(mut px, c, track, track_rgb)
+    let span: i32 = view_px
+    let min_thm_raw: i32 = 16 * kbit.types.clamp_font_scale(c.scale)
+    let min_thm: i32 = if min_thm_raw < span { min_thm_raw } else { span }
+    let thm_raw: i32 = ((span.to_i64() * view_px.to_i64()) / total_px.to_i64()).to_i32()
+    let thm: i32 = if thm_raw < min_thm { min_thm } else if thm_raw > span { span } else { thm_raw }
+    let max_s: i32 = total_px - view_px
+    let cs: i32 = if scroll_px < 0 { 0 } else if scroll_px > max_s { max_s } else { scroll_px }
+    let off: i32 = if max_s > 0 {
+        (((span - thm).to_i64() * cs.to_i64()) / max_s.to_i64()).to_i32()
+    } else {
+        0
+    }
+    let th = if horiz {
+        kbit.types.Rect { x: clamp_i32(track.x.to_i64() + off.to_i64()), y: track.y, w: thm, h: track.h }
+    } else {
+        kbit.types.Rect { x: track.x, y: clamp_i32(track.y.to_i64() + off.to_i64()), w: track.w, h: thm }
+    }
+    rect(mut px, c, th, thumb_rgb)
+}
+
+pub fn scrollbar(mut px: [u32], c: kbit.types.CanvasMeta, track: kbit.types.Rect, scroll_px: i32, content_h: i32, track_rgb: u32, thumb_rgb: u32) {
+    draw_scrollbar_axis(mut px, c, track, false, scroll_px, content_h, track_rgb, thumb_rgb)
+}
+
+pub fn scrollbar_h(mut px: [u32], c: kbit.types.CanvasMeta, track: kbit.types.Rect, scroll_px: i32, content_w: i32, track_rgb: u32, thumb_rgb: u32) {
+    draw_scrollbar_axis(mut px, c, track, true, scroll_px, content_w, track_rgb, thumb_rgb)
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn blend_xrgb_scalar(d: u32, s: u32, a: u32, inv: u32) -> u32 {
+    let w0: u32 = (s & 0xFF) * a + (d & 0xFF) * inv
+    let w1: u32 = ((s >> 8) & 0xFF) * a + ((d >> 8) & 0xFF) * inv
+    let w2: u32 = ((s >> 16) & 0xFF) * a + ((d >> 16) & 0xFF) * inv
+    let b: u32 = (w0 + 1 + (w0 >> 8)) >> 8
+    let g: u32 = (w1 + 1 + (w1 >> 8)) >> 8
+    let r: u32 = (w2 + 1 + (w2 >> 8)) >> 8
+    0xFF00_0000 | b | (g << 8) | (r << 16)
+}
+
+@inline(always)
+priv fn blend_alpha_scalar(d: u32, sp: u32, is_rgba: bool, has_ga: bool, g32: u32) -> u32 {
+    let s: u32 = if is_rgba { kbit.color.rgba_to_argb(sp) } else { sp }
+    let sa: u32 = s >> 24
+    let a: u32 = if has_ga {
+        let t: u32 = sa * g32
+        (t + 1 + (t >> 8)) >> 8
+    } else {
+        sa
+    }
+    let inv: u32 = 255 - a
+    let w0: u32 = (s & 0xFF) * a + (d & 0xFF) * inv
+    let w1: u32 = ((s >> 8) & 0xFF) * a + ((d >> 8) & 0xFF) * inv
+    let w2: u32 = ((s >> 16) & 0xFF) * a + ((d >> 16) & 0xFF) * inv
+    let b: u32 = (w0 + 1 + (w0 >> 8)) >> 8
+    let g: u32 = (w1 + 1 + (w1 >> 8)) >> 8
+    let r: u32 = (w2 + 1 + (w2 >> 8)) >> 8
+    let oa: u32 = if a != 0 { 0xFF00_0000 } else { d & 0xFF00_0000 }
+    oa | b | (g << 8) | (r << 16)
+}
+
+@inline
+priv fn blit_row_xrgb_opaque(mut dst: [u32], d_at: u64, src: [u32], s_at: u64, n: u64) {
+    if n == 0 || d_at > dst.len() || dst.len() - d_at < n || s_at > src.len() || src.len() - s_at < n {
+        return
+    }
+    let m_a = std.simd.u32x8.splat(0xFF00_0000)
+    let i: u64 = 0
+    while n - i >= 32 {
+        let v0 = std.simd.u32x8.load_slice(src, s_at + i) | m_a
+        let v1 = std.simd.u32x8.load_slice(src, s_at + i + 8) | m_a
+        let v2 = std.simd.u32x8.load_slice(src, s_at + i + 16) | m_a
+        let v3 = std.simd.u32x8.load_slice(src, s_at + i + 24) | m_a
+        std.simd.u32x8.store_slice(v0, mut dst, d_at + i)
+        std.simd.u32x8.store_slice(v1, mut dst, d_at + i + 8)
+        std.simd.u32x8.store_slice(v2, mut dst, d_at + i + 16)
+        std.simd.u32x8.store_slice(v3, mut dst, d_at + i + 24)
+        i += 32
+    }
+    while n - i >= 8 {
+        let v = std.simd.u32x8.load_slice(src, s_at + i) | m_a
+        std.simd.u32x8.store_slice(v, mut dst, d_at + i)
+        i += 8
+    }
+    while i < n {
+        dst[d_at + i] = src[s_at + i] | 0xFF00_0000
+        i += 1
+    }
+}
+
+@inline(always)
+priv fn u32x8_to_u16x16(v: simd<u32, 8>) -> simd<u16, 16> {
+    let a = std.simd.u32x8.to_array(v)
+    let w: [u16; 16] = [
+        a[0].to_u16(), (a[0] >> 16).to_u16(),
+        a[1].to_u16(), (a[1] >> 16).to_u16(),
+        a[2].to_u16(), (a[2] >> 16).to_u16(),
+        a[3].to_u16(), (a[3] >> 16).to_u16(),
+        a[4].to_u16(), (a[4] >> 16).to_u16(),
+        a[5].to_u16(), (a[5] >> 16).to_u16(),
+        a[6].to_u16(), (a[6] >> 16).to_u16(),
+        a[7].to_u16(), (a[7] >> 16).to_u16(),
+    ]
+    std.simd.u16x16.from_array(w)
+}
+
+@inline(always)
+priv fn u16x16_to_u32x8(v: simd<u16, 16>) -> simd<u32, 8> {
+    let vo = std.simd.u16x16.to_array(v)
+    let out: [u32; 8] = [
+        vo[0].to_u32() | (vo[1].to_u32() << 16),
+        vo[2].to_u32() | (vo[3].to_u32() << 16),
+        vo[4].to_u32() | (vo[5].to_u32() << 16),
+        vo[6].to_u32() | (vo[7].to_u32() << 16),
+        vo[8].to_u32() | (vo[9].to_u32() << 16),
+        vo[10].to_u32() | (vo[11].to_u32() << 16),
+        vo[12].to_u32() | (vo[13].to_u32() << 16),
+        vo[14].to_u32() | (vo[15].to_u32() << 16),
+    ]
+    std.simd.u32x8.from_array(out)
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn lerp_u16x16(va: simd<u16, 16>, vb: simd<u16, 16>, vw: simd<u16, 16>) -> simd<u16, 16> {
+    let m_lo = std.simd.u16x16.splat(0x00FF)
+    let m_hi = std.simd.u16x16.splat(0xFF00)
+    let h = std.simd.u16x16.splat(128)
+    let a_lo = va & m_lo
+    let b_lo = vb & m_lo
+    let lo = ((a_lo << 8) + h + (b_lo - a_lo) * vw) >> 8
+    let a_hi = va >> 8
+    let b_hi = vb >> 8
+    let hi = ((va & m_hi) + h + (b_hi - a_hi) * vw) & m_hi
+    lo | hi
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn lerp_xrgb_u16_v8(p0: simd<u32, 8>, p1: simd<u32, 8>, vw: simd<u16, 16>) -> simd<u32, 8> {
+    let m_a = std.simd.u32x8.splat(0xFF00_0000)
+    u16x16_to_u32x8(lerp_u16x16(u32x8_to_u16x16(p0), u32x8_to_u16x16(p1), vw)) | m_a
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn lerp_xrgb_u16_v16(a0: simd<u32, 8>, b0: simd<u32, 8>, a1: simd<u32, 8>, b1: simd<u32, 8>, vw: simd<u16, 16>) -> (simd<u32, 8>, simd<u32, 8>) {
+    let m_lo = std.simd.u16x16.splat(0x00FF)
+    let m_hi = std.simd.u16x16.splat(0xFF00)
+    let h = std.simd.u16x16.splat(128)
+    let m_ff = std.simd.u32x8.splat(0x0000_00FF)
+    let m_g = std.simd.u32x8.splat(0x0000_FF00)
+    let m_r = std.simd.u32x8.splat(0x00FF_0000)
+    let m_a = std.simd.u32x8.splat(0xFF00_0000)
+
+    let a0w = u32x8_to_u16x16(a0)
+    let b0w = u32x8_to_u16x16(b0)
+    let a0_lo = a0w & m_lo
+    let b0_lo = b0w & m_lo
+    let br0 = u16x16_to_u32x8(((a0_lo << 8) + h + (b0_lo - a0_lo) * vw) >> 8)
+
+    let a1w = u32x8_to_u16x16(a1)
+    let b1w = u32x8_to_u16x16(b1)
+    let a1_lo = a1w & m_lo
+    let b1_lo = b1w & m_lo
+    let br1 = u16x16_to_u32x8(((a1_lo << 8) + h + (b1_lo - a1_lo) * vw) >> 8)
+
+    let ag = u32x8_to_u16x16(((a0 >> 8) & m_ff) | ((a1 << 8) & m_r))
+    let bg = u32x8_to_u16x16(((b0 >> 8) & m_ff) | ((b1 << 8) & m_r))
+    let og = u16x16_to_u32x8(((ag << 8) + h + (bg - ag) * vw) & m_hi)
+
+    (br0 | (og & m_g) | m_a, br1 | (og >> 16) | m_a)
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn lerp_xrgb_v8(p0: simd<u32, 8>, p1: simd<u32, 8>, fx: simd<u32, 8>) -> simd<u32, 8> {
+    let fxa = std.simd.u32x8.to_array(fx)
+    let wa: [u16; 16] = [
+        fxa[0].to_u16(), fxa[0].to_u16(),
+        fxa[1].to_u16(), fxa[1].to_u16(),
+        fxa[2].to_u16(), fxa[2].to_u16(),
+        fxa[3].to_u16(), fxa[3].to_u16(),
+        fxa[4].to_u16(), fxa[4].to_u16(),
+        fxa[5].to_u16(), fxa[5].to_u16(),
+        fxa[6].to_u16(), fxa[6].to_u16(),
+        fxa[7].to_u16(), fxa[7].to_u16(),
+    ]
+    lerp_xrgb_u16_v8(p0, p1, std.simd.u16x16.from_array(wa))
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn lerp_argb_v8(p0: simd<u32, 8>, p1: simd<u32, 8>, fx: simd<u32, 8>) -> simd<u32, 8> {
+    let fxa = std.simd.u32x8.to_array(fx)
+    let wa: [u16; 16] = [
+        fxa[0].to_u16(), fxa[0].to_u16(),
+        fxa[1].to_u16(), fxa[1].to_u16(),
+        fxa[2].to_u16(), fxa[2].to_u16(),
+        fxa[3].to_u16(), fxa[3].to_u16(),
+        fxa[4].to_u16(), fxa[4].to_u16(),
+        fxa[5].to_u16(), fxa[5].to_u16(),
+        fxa[6].to_u16(), fxa[6].to_u16(),
+        fxa[7].to_u16(), fxa[7].to_u16(),
+    ]
+    u16x16_to_u32x8(lerp_u16x16(u32x8_to_u16x16(p0), u32x8_to_u16x16(p1), std.simd.u16x16.from_array(wa)))
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn premul_v8(sp: simd<u32, 8>, is_rgba: bool) -> simd<u32, 8> {
+    let m_rb = std.simd.u32x8.splat(0x00FF_00FF)
+    let m_ff = std.simd.u32x8.splat(0xFF)
+    let m_ag = std.simd.u32x8.splat(0xFF00_FF00)
+    let one_rb = std.simd.u32x8.splat(0x0001_0001)
+    let one = std.simd.u32x8.splat(1)
+    let s = if is_rgba {
+        (sp & m_ag) | ((sp & m_ff) << 16) | ((sp >> 16) & m_ff)
+    } else {
+        sp
+    }
+    let a = s >> 24
+    let rb = (s & m_rb) * a
+    let rb2 = ((rb + one_rb + ((rb >> 8) & m_rb)) >> 8) & m_rb
+    let g = ((s >> 8) & m_ff) * a
+    let g2 = ((g + one + (g >> 8)) >> 8) << 8
+    (a << 24) | rb2 | g2
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn scale_premul_v8(p: simd<u32, 8>, g: simd<u32, 8>) -> simd<u32, 8> {
+    let m_rb = std.simd.u32x8.splat(0x00FF_00FF)
+    let one_rb = std.simd.u32x8.splat(0x0001_0001)
+    let rb = (p & m_rb) * g
+    let rb2 = ((rb + one_rb + ((rb >> 8) & m_rb)) >> 8) & m_rb
+    let ag = ((p >> 8) & m_rb) * g
+    let ag2 = (((ag + one_rb + ((ag >> 8) & m_rb)) >> 8) & m_rb) << 8
+    rb2 | ag2
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn blend_premul_v8(d: simd<u32, 8>, sp: simd<u32, 8>) -> simd<u32, 8> {
+    let m_rb = std.simd.u32x8.splat(0x00FF_00FF)
+    let m_ff = std.simd.u32x8.splat(0xFF)
+    let m_a = std.simd.u32x8.splat(0xFF00_0000)
+    let one_rb = std.simd.u32x8.splat(0x0001_0001)
+    let one = std.simd.u32x8.splat(1)
+    let zero = std.simd.u32x8.splat(0)
+    let sa = sp >> 24
+    let inv = std.simd.u32x8.splat(255) - sa
+    let d_rb = (d & m_rb) * inv
+    let d_rb2 = ((d_rb + one_rb + ((d_rb >> 8) & m_rb)) >> 8) & m_rb
+    let d_g = ((d >> 8) & m_ff) * inv
+    let d_g2 = ((d_g + one + (d_g >> 8)) >> 8) << 8
+    let rb = (sp & m_rb) + d_rb2
+    let g = (sp & std.simd.u32x8.splat(0xFF00)) + d_g2
+    let oa = std.simd.u32x8.select(sa == zero, d & m_a, m_a)
+    oa | rb | g
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn blend_xrgb_v8(d: simd<u32, 8>, s: simd<u32, 8>, av: simd<u16, 16>, invv: simd<u16, 16>) -> simd<u32, 8> {
+    let m_lo = std.simd.u16x16.splat(0x00FF)
+    let m_hi = std.simd.u16x16.splat(0xFF00)
+    let m_a = std.simd.u32x8.splat(0xFF00_0000)
+    let one = std.simd.u16x16.splat(1)
+    let sw = u32x8_to_u16x16(s)
+    let dw = u32x8_to_u16x16(d)
+    let lo = (sw & m_lo) * av + (dw & m_lo) * invv
+    let lo2 = (lo + one + (lo >> 8)) >> 8
+    let hi = (sw >> 8) * av + (dw >> 8) * invv
+    let hi2 = (hi + one + (hi >> 8)) & m_hi
+    u16x16_to_u32x8(lo2 | hi2) | m_a
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn blend_xrgb_v16(d0: simd<u32, 8>, s0: simd<u32, 8>, d1: simd<u32, 8>, s1: simd<u32, 8>, av: simd<u16, 16>, invv: simd<u16, 16>) -> (simd<u32, 8>, simd<u32, 8>) {
+    let m_lo = std.simd.u16x16.splat(0x00FF)
+    let m_hi = std.simd.u16x16.splat(0xFF00)
+    let one = std.simd.u16x16.splat(1)
+    let m_a = std.simd.u32x8.splat(0xFF00_0000)
+    let m_ff = std.simd.u32x8.splat(0x0000_00FF)
+    let m_g = std.simd.u32x8.splat(0x0000_FF00)
+    let m_r = std.simd.u32x8.splat(0x00FF_0000)
+
+    let s0w = u32x8_to_u16x16(s0)
+    let d0w = u32x8_to_u16x16(d0)
+    let br0 = (s0w & m_lo) * av + (d0w & m_lo) * invv
+    let br0_o = u16x16_to_u32x8((br0 + one + (br0 >> 8)) >> 8)
+
+    let s1w = u32x8_to_u16x16(s1)
+    let d1w = u32x8_to_u16x16(d1)
+    let br1 = (s1w & m_lo) * av + (d1w & m_lo) * invv
+    let br1_o = u16x16_to_u32x8((br1 + one + (br1 >> 8)) >> 8)
+
+    let sg = u32x8_to_u16x16(((s0 >> 8) & m_ff) | ((s1 << 8) & m_r))
+    let dg = u32x8_to_u16x16(((d0 >> 8) & m_ff) | ((d1 << 8) & m_r))
+    let gw = sg * av + dg * invv
+    let og = u16x16_to_u32x8((gw + one + (gw >> 8)) & m_hi)
+
+    let o0 = br0_o | (og & m_g) | m_a
+    let o1 = br1_o | (og >> 16) | m_a
+    (o0, o1)
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn blend_alpha_v8(d: simd<u32, 8>, sp: simd<u32, 8>, is_rgba: bool, has_ga: bool, gv: simd<u32, 8>) -> simd<u32, 8> {
+    let m_rb = std.simd.u32x8.splat(0x00FF_00FF)
+    let m_ff = std.simd.u32x8.splat(0xFF)
+    let m_a = std.simd.u32x8.splat(0xFF00_0000)
+    let m_ag = std.simd.u32x8.splat(0xFF00_FF00)
+    let one_rb = std.simd.u32x8.splat(0x0001_0001)
+    let one = std.simd.u32x8.splat(1)
+    let zero = std.simd.u32x8.splat(0)
+    let v255 = std.simd.u32x8.splat(255)
+    let s = if is_rgba {
+        (sp & m_ag) | ((sp & m_ff) << 16) | ((sp >> 16) & m_ff)
+    } else {
+        sp
+    }
+    let sa = if has_ga {
+        let t = (s >> 24) * gv
+        (t + one + (t >> 8)) >> 8
+    } else {
+        s >> 24
+    }
+    let invv = v255 - sa
+    let rb = (s & m_rb) * sa + (d & m_rb) * invv
+    let rb2 = ((rb + one_rb + ((rb >> 8) & m_rb)) >> 8) & m_rb
+    let g = ((s >> 8) & m_ff) * sa + ((d >> 8) & m_ff) * invv
+    let g2 = ((g + one + (g >> 8)) >> 8) << 8
+    let oa = std.simd.u32x8.select(sa == zero, d & m_a, m_a)
+    oa | rb2 | g2
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn blend_alpha_v16(d0: simd<u32, 8>, sp0: simd<u32, 8>, d1: simd<u32, 8>, sp1: simd<u32, 8>, is_rgba: bool, has_ga: bool, gv16: simd<u16, 16>) -> (simd<u32, 8>, simd<u32, 8>) {
+    let m_lo = std.simd.u16x16.splat(0x00FF)
+    let m_hi = std.simd.u16x16.splat(0xFF00)
+    let one16 = std.simd.u16x16.splat(1)
+    let v255 = std.simd.u16x16.splat(255)
+    let m_ff = std.simd.u32x8.splat(0x0000_00FF)
+    let m_g = std.simd.u32x8.splat(0x0000_FF00)
+    let m_r = std.simd.u32x8.splat(0x00FF_0000)
+    let m_a = std.simd.u32x8.splat(0xFF00_0000)
+    let zero = std.simd.u32x8.splat(0)
+
+    let sa01_raw = u32x8_to_u16x16((sp0 >> 24) | ((sp1 >> 8) & m_r))
+    let sa01 = if has_ga {
+        let t = sa01_raw * gv16
+        (t + one16 + (t >> 8)) >> 8
+    } else {
+        sa01_raw
+    }
+    let inv01 = v255 - sa01
+    let sa01_32 = u16x16_to_u32x8(sa01)
+    let sa0_lo = sa01_32 & m_ff
+    let sa1_hi = sa01_32 & m_r
+    let sa0 = u32x8_to_u16x16(sa0_lo | (sa0_lo << 16))
+    let sa1 = u32x8_to_u16x16((sa1_hi >> 16) | sa1_hi)
+    let inv0 = v255 - sa0
+    let inv1 = v255 - sa1
+
+    let s0_br = if is_rgba {
+        u32x8_to_u16x16(((sp0 & m_ff) << 16) | ((sp0 >> 16) & m_ff))
+    } else {
+        u32x8_to_u16x16(sp0) & m_lo
+    }
+    let br0 = s0_br * sa0 + (u32x8_to_u16x16(d0) & m_lo) * inv0
+    let br0_o = u16x16_to_u32x8((br0 + one16 + (br0 >> 8)) >> 8)
+
+    let s1_br = if is_rgba {
+        u32x8_to_u16x16(((sp1 & m_ff) << 16) | ((sp1 >> 16) & m_ff))
+    } else {
+        u32x8_to_u16x16(sp1) & m_lo
+    }
+    let br1 = s1_br * sa1 + (u32x8_to_u16x16(d1) & m_lo) * inv1
+    let br1_o = u16x16_to_u32x8((br1 + one16 + (br1 >> 8)) >> 8)
+
+    let sg = u32x8_to_u16x16(((sp0 >> 8) & m_ff) | ((sp1 << 8) & m_r))
+    let dg = u32x8_to_u16x16(((d0 >> 8) & m_ff) | ((d1 << 8) & m_r))
+    let gw = sg * sa01 + dg * inv01
+    let og = u16x16_to_u32x8((gw + one16 + (gw >> 8)) & m_hi)
+
+    let oa0 = std.simd.u32x8.select(sa0_lo == zero, d0 & m_a, m_a)
+    let oa1 = std.simd.u32x8.select(sa1_hi == zero, d1 & m_a, m_a)
+    let o0 = oa0 | br0_o | (og & m_g)
+    let o1 = oa1 | br1_o | (og >> 16)
+    (o0, o1)
+}
+
+@inline
+priv fn blend_row_at(mut dst: [u32], d_at: u64, src: [u32], s_at: u64, n: u64, fmt: kbit.types.ImgFmt, ga: u8) {
+    if n == 0 || d_at > dst.len() || dst.len() - d_at < n || s_at > src.len() || src.len() - s_at < n {
+        return
+    }
+    let d_end: u64 = d_at + n
+    let s_end: u64 = s_at + n
+    match fmt {
+        .Xrgb8888 => {
+            if ga == 255 {
+                blit_row_xrgb_opaque(mut dst, d_at, src, s_at, n)
+                return
+            }
+            let a: u32 = ga.to_u32()
+            let inv: u32 = 255 - a
+            let av = std.simd.u16x16.splat(ga.to_u16())
+            let invv = std.simd.u16x16.splat(inv.to_u16())
+            let dp: u64 = d_at
+            let sp: u64 = s_at
+            while d_end - dp >= 16 && s_end - sp >= 16 {
+                let s0 = std.simd.u32x8.load_slice(src, sp)
+                let d0 = std.simd.u32x8.load_slice(dst, dp)
+                let s1 = std.simd.u32x8.load_slice(src, sp + 8)
+                let d1 = std.simd.u32x8.load_slice(dst, dp + 8)
+                let (o0, o1) = blend_xrgb_v16(d0, s0, d1, s1, av, invv)
+                std.simd.u32x8.store_slice(o0, mut dst, dp)
+                std.simd.u32x8.store_slice(o1, mut dst, dp + 8)
+                dp += 16
+                sp += 16
+            }
+            while d_end - dp >= 8 && s_end - sp >= 8 {
+                let s = std.simd.u32x8.load_slice(src, sp)
+                let d = std.simd.u32x8.load_slice(dst, dp)
+                std.simd.u32x8.store_slice(blend_xrgb_v8(d, s, av, invv), mut dst, dp)
+                dp += 8
+                sp += 8
+            }
+            while dp < d_end && sp < s_end {
+                dst[dp] = blend_xrgb_scalar(dst[dp], src[sp], a, inv)
+                dp += 1
+                sp += 1
+            }
+        },
+        .Argb8888 => {
+            if ga == 255 {
+                let gv16 = std.simd.u16x16.splat(255)
+                let gv = std.simd.u32x8.splat(255)
+                let dp: u64 = d_at
+                let sp: u64 = s_at
+                while d_end - dp >= 16 && s_end - sp >= 16 {
+                    let s0 = std.simd.u32x8.load_slice(src, sp)
+                    let d0 = std.simd.u32x8.load_slice(dst, dp)
+                    let s1 = std.simd.u32x8.load_slice(src, sp + 8)
+                    let d1 = std.simd.u32x8.load_slice(dst, dp + 8)
+                    let (o0, o1) = blend_alpha_v16(d0, s0, d1, s1, false, false, gv16)
+                    std.simd.u32x8.store_slice(o0, mut dst, dp)
+                    std.simd.u32x8.store_slice(o1, mut dst, dp + 8)
+                    dp += 16
+                    sp += 16
+                }
+                while d_end - dp >= 8 && s_end - sp >= 8 {
+                    let s = std.simd.u32x8.load_slice(src, sp)
+                    let d = std.simd.u32x8.load_slice(dst, dp)
+                    std.simd.u32x8.store_slice(blend_alpha_v8(d, s, false, false, gv), mut dst, dp)
+                    dp += 8
+                    sp += 8
+                }
+                while dp < d_end && sp < s_end {
+                    dst[dp] = blend_alpha_scalar(dst[dp], src[sp], false, false, 255)
+                    dp += 1
+                    sp += 1
+                }
+            } else {
+                let g32: u32 = ga.to_u32()
+                let gv16 = std.simd.u16x16.splat(ga.to_u16())
+                let gv = std.simd.u32x8.splat(g32)
+                let dp: u64 = d_at
+                let sp: u64 = s_at
+                while d_end - dp >= 16 && s_end - sp >= 16 {
+                    let s0 = std.simd.u32x8.load_slice(src, sp)
+                    let d0 = std.simd.u32x8.load_slice(dst, dp)
+                    let s1 = std.simd.u32x8.load_slice(src, sp + 8)
+                    let d1 = std.simd.u32x8.load_slice(dst, dp + 8)
+                    let (o0, o1) = blend_alpha_v16(d0, s0, d1, s1, false, true, gv16)
+                    std.simd.u32x8.store_slice(o0, mut dst, dp)
+                    std.simd.u32x8.store_slice(o1, mut dst, dp + 8)
+                    dp += 16
+                    sp += 16
+                }
+                while d_end - dp >= 8 && s_end - sp >= 8 {
+                    let s = std.simd.u32x8.load_slice(src, sp)
+                    let d = std.simd.u32x8.load_slice(dst, dp)
+                    std.simd.u32x8.store_slice(blend_alpha_v8(d, s, false, true, gv), mut dst, dp)
+                    dp += 8
+                    sp += 8
+                }
+                while dp < d_end && sp < s_end {
+                    dst[dp] = blend_alpha_scalar(dst[dp], src[sp], false, true, g32)
+                    dp += 1
+                    sp += 1
+                }
+            }
+        },
+        .Rgba8888 => {
+            if ga == 255 {
+                let gv16 = std.simd.u16x16.splat(255)
+                let gv = std.simd.u32x8.splat(255)
+                let dp: u64 = d_at
+                let sp: u64 = s_at
+                while d_end - dp >= 16 && s_end - sp >= 16 {
+                    let s0 = std.simd.u32x8.load_slice(src, sp)
+                    let d0 = std.simd.u32x8.load_slice(dst, dp)
+                    let s1 = std.simd.u32x8.load_slice(src, sp + 8)
+                    let d1 = std.simd.u32x8.load_slice(dst, dp + 8)
+                    let (o0, o1) = blend_alpha_v16(d0, s0, d1, s1, true, false, gv16)
+                    std.simd.u32x8.store_slice(o0, mut dst, dp)
+                    std.simd.u32x8.store_slice(o1, mut dst, dp + 8)
+                    dp += 16
+                    sp += 16
+                }
+                while d_end - dp >= 8 && s_end - sp >= 8 {
+                    let spv = std.simd.u32x8.load_slice(src, sp)
+                    let d = std.simd.u32x8.load_slice(dst, dp)
+                    std.simd.u32x8.store_slice(blend_alpha_v8(d, spv, true, false, gv), mut dst, dp)
+                    dp += 8
+                    sp += 8
+                }
+                while dp < d_end && sp < s_end {
+                    dst[dp] = blend_alpha_scalar(dst[dp], src[sp], true, false, 255)
+                    dp += 1
+                    sp += 1
+                }
+            } else {
+                let g32: u32 = ga.to_u32()
+                let gv16 = std.simd.u16x16.splat(ga.to_u16())
+                let gv = std.simd.u32x8.splat(g32)
+                let dp: u64 = d_at
+                let sp: u64 = s_at
+                while d_end - dp >= 16 && s_end - sp >= 16 {
+                    let s0 = std.simd.u32x8.load_slice(src, sp)
+                    let d0 = std.simd.u32x8.load_slice(dst, dp)
+                    let s1 = std.simd.u32x8.load_slice(src, sp + 8)
+                    let d1 = std.simd.u32x8.load_slice(dst, dp + 8)
+                    let (o0, o1) = blend_alpha_v16(d0, s0, d1, s1, true, true, gv16)
+                    std.simd.u32x8.store_slice(o0, mut dst, dp)
+                    std.simd.u32x8.store_slice(o1, mut dst, dp + 8)
+                    dp += 16
+                    sp += 16
+                }
+                while d_end - dp >= 8 && s_end - sp >= 8 {
+                    let spv = std.simd.u32x8.load_slice(src, sp)
+                    let d = std.simd.u32x8.load_slice(dst, dp)
+                    std.simd.u32x8.store_slice(blend_alpha_v8(d, spv, true, true, gv), mut dst, dp)
+                    dp += 8
+                    sp += 8
+                }
+                while dp < d_end && sp < s_end {
+                    dst[dp] = blend_alpha_scalar(dst[dp], src[sp], true, true, g32)
+                    dp += 1
+                    sp += 1
+                }
+            }
+        },
+    }
+}
+
+pub fn image(mut px: [u32], c: kbit.types.CanvasMeta, x: i32, y: i32, src: [u32], img: kbit.types.ImageMeta, alpha: u8) {
+    if !c.is_valid_for(px.len()) || !img.is_valid_for(src.len()) || alpha == 0 {
+        return
+    }
+    let clip = c.effective_clip()
+    if clip.is_empty() {
+        return
+    }
+    let dx0: i64 = max_i64(x.to_i64(), clip.x.to_i64())
+    let dy0: i64 = max_i64(y.to_i64(), clip.y.to_i64())
+    let dx1: i64 = min_i64(x.to_i64() + img.w.to_i64(), clip.x.to_i64() + clip.w.to_i64())
+    let dy1: i64 = min_i64(y.to_i64() + img.h.to_i64(), clip.y.to_i64() + clip.h.to_i64())
+    if dx1 <= dx0 || dy1 <= dy0 {
+        return
+    }
+    let cw: u64 = (dx1 - dx0).to_u64()
+    let ch: u64 = (dy1 - dy0).to_u64()
+    let s_stride: u64 = img.stride.to_u64()
+    let d_stride: u64 = c.stride.to_u64()
+    let s_at: u64 = (dy0 - y.to_i64()).to_u64() * s_stride + (dx0 - x.to_i64()).to_u64()
+    let d_at: u64 = dy0.to_u64() * d_stride + dx0.to_u64()
+    for _ in 0u64..ch {
+        blend_row_at(mut px, d_at, src, s_at, cw, img.fmt, alpha)
+        s_at += s_stride
+        d_at += d_stride
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn bilinear_coord(i: i64, src_n: i64, dst_n: i64) -> (i32, i32, u32) {
+    if src_n <= 1 {
+        return (0, 0, 0)
+    }
+    let prod: i64 = i * src_n
+    let q: i64 = prod / dst_n
+    let r: i64 = prod % dst_n
+    let den: i64 = 2 * dst_n
+    let num: i64 = 2 * r + src_n - dst_n
+    if num < 0 {
+        let b: i64 = (-num + den - 1) / den
+        q -= b
+        num += b * den
+    } else if num >= den {
+        let carry: i64 = num / den
+        q += carry
+        num -= carry * den
+    }
+    if q < 0 {
+        return (0, 0, 0)
+    }
+    if q >= src_n - 1 {
+        let last: i32 = (src_n - 1).to_i32()
+        return (last, last, 0)
+    }
+    (q.to_i32(), (q + 1).to_i32(), ((num * 256) / den).to_u32())
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn scale_premul_scalar(p: u32, g32: u32) -> u32 {
+    let b: u32 = (p & 0xFF) * g32
+    let g: u32 = ((p >> 8) & 0xFF) * g32
+    let r: u32 = ((p >> 16) & 0xFF) * g32
+    let a: u32 = (p >> 24) * g32
+    let b2: u32 = (b + 1 + (b >> 8)) >> 8
+    let g2: u32 = (g + 1 + (g >> 8)) >> 8
+    let r2: u32 = (r + 1 + (r >> 8)) >> 8
+    let a2: u32 = (a + 1 + (a >> 8)) >> 8
+    b2 | (g2 << 8) | (r2 << 16) | (a2 << 24)
+}
+
+priv fn blit_nearest_xrgb_row(mut px: [u32], d_at: u64, src: [u32], sy_off: u64, src_w: u64, cw: u64, fp0: u64, step: u64) {
+    if cw == 0 || src_w == 0 || d_at > px.len() || px.len() - d_at < cw || sy_off > src.len() || src.len() - sy_off < src_w {
+        return
+    }
+    let max_x: u64 = src_w - 1
+    let fp: u64 = fp0
+    let i: u64 = 0
+    while cw - i >= 4 {
+        let r0: u64 = fp >> 32
+        fp += step
+        let r1: u64 = fp >> 32
+        fp += step
+        let r2: u64 = fp >> 32
+        fp += step
+        let r3: u64 = fp >> 32
+        fp += step
+        let i0: u64 = if r0 < max_x { r0 } else { max_x }
+        let i1: u64 = if r1 < max_x { r1 } else { max_x }
+        let i2: u64 = if r2 < max_x { r2 } else { max_x }
+        let i3: u64 = if r3 < max_x { r3 } else { max_x }
+        px[d_at + i] = src[sy_off + i0] | 0xFF00_0000
+        px[d_at + i + 1] = src[sy_off + i1] | 0xFF00_0000
+        px[d_at + i + 2] = src[sy_off + i2] | 0xFF00_0000
+        px[d_at + i + 3] = src[sy_off + i3] | 0xFF00_0000
+        i += 4
+    }
+    while i < cw {
+        let r: u64 = fp >> 32
+        let idx: u64 = if r < max_x { r } else { max_x }
+        px[d_at + i] = src[sy_off + idx] | 0xFF00_0000
+        fp += step
+        i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn blit_nearest_general_row(mut px: [u32], d_at: u64, src: [u32], sy_off: u64, cw: u64, fp0: u64, step: u64, fmt: kbit.types.ImgFmt, alpha: u8, mut tmp: [u32; 512]) {
+    let fp: u64 = fp0
+    let tx: u64 = 0
+    while tx < cw {
+        let rem: u64 = cw - tx
+        let tw: u64 = if rem < IMG_TILE_W { rem } else { IMG_TILE_W }
+        for k in 0u64..tw {
+            tmp[k] = src[sy_off + (fp >> 32)]
+            fp += step
+        }
+        blend_row_at(mut px, d_at + tx, tmp, 0, tw, fmt, alpha)
+        tx += tw
+    }
+}
+
+priv fn horiz_filter_xrgb(src: [u32], sy_off: u64, mut out: [u32; 512], src_w: u64, tw: u64, left_n: u64, right_start: u64, hx0: [i32; 512], hfx: [u8; 512]) {
+    if src_w == 0 || tw > 512 || right_start > tw || left_n > right_start || sy_off > src.len() || src.len() - sy_off < src_w {
+        return
+    }
+    let c0: u32 = src[sy_off] | 0xFF00_0000
+    let c1: u32 = src[sy_off + src_w - 1] | 0xFF00_0000
+    for i in 0u64..left_n {
+        out[i] = c0
+    }
+    if left_n < right_start && src_w >= 2 {
+        let max_x: u64 = src_w - 2
+        let i: u64 = left_n
+        while right_start - i >= 8 {
+            let x0 = hx0[i].to_u64()
+            let x1 = hx0[i + 1].to_u64()
+            let x2 = hx0[i + 2].to_u64()
+            let x3 = hx0[i + 3].to_u64()
+            let x4 = hx0[i + 4].to_u64()
+            let x5 = hx0[i + 5].to_u64()
+            let x6 = hx0[i + 6].to_u64()
+            let x7 = hx0[i + 7].to_u64()
+            let i0 = if x0 < max_x { x0 } else { max_x }
+            let i1 = if x1 < max_x { x1 } else { max_x }
+            let i2 = if x2 < max_x { x2 } else { max_x }
+            let i3 = if x3 < max_x { x3 } else { max_x }
+            let i4 = if x4 < max_x { x4 } else { max_x }
+            let i5 = if x5 < max_x { x5 } else { max_x }
+            let i6 = if x6 < max_x { x6 } else { max_x }
+            let i7 = if x7 < max_x { x7 } else { max_x }
+            let p0a: [u32; 8] = [src[sy_off + i0], src[sy_off + i1], src[sy_off + i2], src[sy_off + i3], src[sy_off + i4], src[sy_off + i5], src[sy_off + i6], src[sy_off + i7]]
+            let p1a: [u32; 8] = [src[sy_off + i0 + 1], src[sy_off + i1 + 1], src[sy_off + i2 + 1], src[sy_off + i3 + 1], src[sy_off + i4 + 1], src[sy_off + i5 + 1], src[sy_off + i6 + 1], src[sy_off + i7 + 1]]
+            let fxa: [u32; 8] = [hfx[i].to_u32(), hfx[i + 1].to_u32(), hfx[i + 2].to_u32(), hfx[i + 3].to_u32(), hfx[i + 4].to_u32(), hfx[i + 5].to_u32(), hfx[i + 6].to_u32(), hfx[i + 7].to_u32()]
+            let res = lerp_xrgb_v8(std.simd.u32x8.from_array(p0a), std.simd.u32x8.from_array(p1a), std.simd.u32x8.from_array(fxa))
+            std.simd.u32x8.store_slice(res, mut out, i)
+            i += 8
+        }
+        while i < right_start {
+            let raw_x: u64 = hx0[i].to_u64()
+            let idx: u64 = if raw_x < max_x { raw_x } else { max_x }
+            out[i] = kbit.color.lerp_xrgb(src[sy_off + idx], src[sy_off + idx + 1], hfx[i].to_u32())
+            i += 1
+        }
+    }
+    for i in right_start..tw {
+        out[i] = c1
+    }
+}
+
+priv fn vert_blend_xrgb(mut px: [u32], d_at: u64, h0: [u32; 512], h1: [u32; 512], mut vtmp: [u32; 512], tw: u64, fy: u32, ga: u8) {
+    if tw == 0 || tw > 512 || d_at > px.len() || px.len() - d_at < tw {
+        return
+    }
+    let fyv = std.simd.u16x16.splat(fy.to_u16())
+    let d_end: u64 = d_at + tw
+    if ga == 255 {
+        if fy == 0 {
+            let dp: u64 = d_at
+            let i: u64 = 0
+            while d_end - dp >= 8 && tw - i >= 8 {
+                std.simd.u32x8.store_slice(std.simd.u32x8.load_slice(h0, i), mut px, dp)
+                dp += 8
+                i += 8
+            }
+            while dp < d_end && i < tw {
+                px[dp] = h0[i]
+                dp += 1
+                i += 1
+            }
+            return
+        }
+        let dp: u64 = d_at
+        let i: u64 = 0
+        while d_end - dp >= 16 && tw - i >= 16 {
+            let (r0, r1) = lerp_xrgb_u16_v16(
+                std.simd.u32x8.load_slice(h0, i),
+                std.simd.u32x8.load_slice(h1, i),
+                std.simd.u32x8.load_slice(h0, i + 8),
+                std.simd.u32x8.load_slice(h1, i + 8),
+                fyv,
+            )
+            std.simd.u32x8.store_slice(r0, mut px, dp)
+            std.simd.u32x8.store_slice(r1, mut px, dp + 8)
+            dp += 16
+            i += 16
+        }
+        while d_end - dp >= 8 && tw - i >= 8 {
+            let res = lerp_xrgb_u16_v8(std.simd.u32x8.load_slice(h0, i), std.simd.u32x8.load_slice(h1, i), fyv)
+            std.simd.u32x8.store_slice(res, mut px, dp)
+            dp += 8
+            i += 8
+        }
+        while dp < d_end && i < tw {
+            px[dp] = kbit.color.lerp_xrgb(h0[i], h1[i], fy)
+            dp += 1
+            i += 1
+        }
+        return
+    }
+    if fy == 0 {
+        blend_row_at(mut px, d_at, h0, 0, tw, .Xrgb8888, ga)
+    } else {
+        let i: u64 = 0
+        while tw - i >= 16 {
+            let (r0, r1) = lerp_xrgb_u16_v16(
+                std.simd.u32x8.load_slice(h0, i),
+                std.simd.u32x8.load_slice(h1, i),
+                std.simd.u32x8.load_slice(h0, i + 8),
+                std.simd.u32x8.load_slice(h1, i + 8),
+                fyv,
+            )
+            std.simd.u32x8.store_slice(r0, mut vtmp, i)
+            std.simd.u32x8.store_slice(r1, mut vtmp, i + 8)
+            i += 16
+        }
+        while tw - i >= 8 {
+            let res = lerp_xrgb_u16_v8(std.simd.u32x8.load_slice(h0, i), std.simd.u32x8.load_slice(h1, i), fyv)
+            std.simd.u32x8.store_slice(res, mut vtmp, i)
+            i += 8
+        }
+        while i < tw {
+            vtmp[i] = kbit.color.lerp_xrgb(h0[i], h1[i], fy)
+            i += 1
+        }
+        blend_row_at(mut px, d_at, vtmp, 0, tw, .Xrgb8888, ga)
+    }
+}
+
+@overflow(wrap)
+priv fn horiz_filter_alpha(src: [u32], sy_off: u64, mut out: [u32; 512], src_w: u64, tw: u64, left_n: u64, right_start: u64, s_min: u64, s_span: u64, hx0: [i32; 512], hfx: [u8; 512], is_rgba: bool, mut pbuf: [u32; 1024]) {
+    let use_pbuf: bool = s_span > 0 && s_span <= 1024
+    if use_pbuf {
+        let i: u64 = 0
+        while i + 8 <= s_span {
+            let sp = std.simd.u32x8.load_slice(src, sy_off + s_min + i)
+            std.simd.u32x8.store_slice(premul_v8(sp, is_rgba), mut pbuf, i)
+            i += 8
+        }
+        while i < s_span {
+            pbuf[i] = kbit.color.premul_px(src[sy_off + s_min + i], is_rgba)
+            i += 1
+        }
+    }
+    let c0: u32 = kbit.color.premul_px(src[sy_off], is_rgba)
+    let c1: u32 = kbit.color.premul_px(src[sy_off + src_w - 1], is_rgba)
+    for i in 0u64..left_n {
+        out[i] = c0
+    }
+    if use_pbuf && left_n < right_start && s_span >= 2 {
+        let max_x: u64 = s_span - 2
+        let i: u64 = left_n
+        while i + 8 <= right_start {
+            let r0 = hx0[i].to_u64() - s_min
+            let r1 = hx0[i + 1].to_u64() - s_min
+            let r2 = hx0[i + 2].to_u64() - s_min
+            let r3 = hx0[i + 3].to_u64() - s_min
+            let r4 = hx0[i + 4].to_u64() - s_min
+            let r5 = hx0[i + 5].to_u64() - s_min
+            let r6 = hx0[i + 6].to_u64() - s_min
+            let r7 = hx0[i + 7].to_u64() - s_min
+            let i0 = if r0 < max_x { r0 } else { max_x }
+            let i1 = if r1 < max_x { r1 } else { max_x }
+            let i2 = if r2 < max_x { r2 } else { max_x }
+            let i3 = if r3 < max_x { r3 } else { max_x }
+            let i4 = if r4 < max_x { r4 } else { max_x }
+            let i5 = if r5 < max_x { r5 } else { max_x }
+            let i6 = if r6 < max_x { r6 } else { max_x }
+            let i7 = if r7 < max_x { r7 } else { max_x }
+            let p0a: [u32; 8] = [pbuf[i0], pbuf[i1], pbuf[i2], pbuf[i3], pbuf[i4], pbuf[i5], pbuf[i6], pbuf[i7]]
+            let p1a: [u32; 8] = [pbuf[i0 + 1], pbuf[i1 + 1], pbuf[i2 + 1], pbuf[i3 + 1], pbuf[i4 + 1], pbuf[i5 + 1], pbuf[i6 + 1], pbuf[i7 + 1]]
+            let fxa: [u32; 8] = [hfx[i].to_u32(), hfx[i + 1].to_u32(), hfx[i + 2].to_u32(), hfx[i + 3].to_u32(), hfx[i + 4].to_u32(), hfx[i + 5].to_u32(), hfx[i + 6].to_u32(), hfx[i + 7].to_u32()]
+            let res = lerp_argb_v8(std.simd.u32x8.from_array(p0a), std.simd.u32x8.from_array(p1a), std.simd.u32x8.from_array(fxa))
+            std.simd.u32x8.store_slice(res, mut out, i)
+            i += 8
+        }
+        while i < right_start {
+            let raw_x: u64 = hx0[i].to_u64() - s_min
+            let idx: u64 = if raw_x < max_x { raw_x } else { max_x }
+            out[i] = kbit.color.lerp_argb(pbuf[idx], pbuf[idx + 1], hfx[i].to_u32())
+            i += 1
+        }
+    } else if !use_pbuf && left_n < right_start && src_w >= 2 {
+        let max_x: u64 = src_w - 2
+        for i in left_n..right_start {
+            let raw_x: u64 = hx0[i].to_u64()
+            let idx: u64 = if raw_x < max_x { raw_x } else { max_x }
+            let p0: u32 = kbit.color.premul_px(src[sy_off + idx], is_rgba)
+            let p1: u32 = kbit.color.premul_px(src[sy_off + idx + 1], is_rgba)
+            out[i] = kbit.color.lerp_argb(p0, p1, hfx[i].to_u32())
+        }
+    }
+    for i in right_start..tw {
+        out[i] = c1
+    }
+}
+
+@overflow(wrap)
+priv fn vert_blend_alpha(mut px: [u32], d_at: u64, h0: [u32; 512], h1: [u32; 512], tw: u64, fy: u32, ga: u8) {
+    if tw == 0 || d_at + tw > px.len() {
+        return
+    }
+    let g32: u32 = ga.to_u32()
+    let gv = std.simd.u32x8.splat(g32)
+    let fyv = std.simd.u32x8.splat(fy)
+    if fy == 0 {
+        if ga == 255 {
+            let i: u64 = 0
+            while i + 8 <= tw {
+                let d = std.simd.u32x8.load_slice(px, d_at + i)
+                let v = std.simd.u32x8.load_slice(h0, i)
+                std.simd.u32x8.store_slice(blend_premul_v8(d, v), mut px, d_at + i)
+                i += 8
+            }
+            while i < tw {
+                px[d_at + i] = kbit.color.blend_premul_over(px[d_at + i], h0[i])
+                i += 1
+            }
+        } else {
+            let i: u64 = 0
+            while i + 8 <= tw {
+                let d = std.simd.u32x8.load_slice(px, d_at + i)
+                let v = scale_premul_v8(std.simd.u32x8.load_slice(h0, i), gv)
+                std.simd.u32x8.store_slice(blend_premul_v8(d, v), mut px, d_at + i)
+                i += 8
+            }
+            while i < tw {
+                px[d_at + i] = kbit.color.blend_premul_over(px[d_at + i], scale_premul_scalar(h0[i], g32))
+                i += 1
+            }
+        }
+    } else if ga == 255 {
+        let i: u64 = 0
+        while i + 8 <= tw {
+            let d = std.simd.u32x8.load_slice(px, d_at + i)
+            let v = lerp_argb_v8(std.simd.u32x8.load_slice(h0, i), std.simd.u32x8.load_slice(h1, i), fyv)
+            std.simd.u32x8.store_slice(blend_premul_v8(d, v), mut px, d_at + i)
+            i += 8
+        }
+        while i < tw {
+            let vp: u32 = kbit.color.lerp_argb(h0[i], h1[i], fy)
+            px[d_at + i] = kbit.color.blend_premul_over(px[d_at + i], vp)
+            i += 1
+        }
+    } else {
+        let i: u64 = 0
+        while i + 8 <= tw {
+            let d = std.simd.u32x8.load_slice(px, d_at + i)
+            let v = scale_premul_v8(lerp_argb_v8(std.simd.u32x8.load_slice(h0, i), std.simd.u32x8.load_slice(h1, i), fyv), gv)
+            std.simd.u32x8.store_slice(blend_premul_v8(d, v), mut px, d_at + i)
+            i += 8
+        }
+        while i < tw {
+            let vp: u32 = scale_premul_scalar(kbit.color.lerp_argb(h0[i], h1[i], fy), g32)
+            px[d_at + i] = kbit.color.blend_premul_over(px[d_at + i], vp)
+            i += 1
+        }
+    }
+}
+
+@inline(always)
+priv fn copy_row_u32(mut px: [u32], dst_at: u64, src_at: u64, cw: u64) {
+    if cw == 0 || dst_at > px.len() || px.len() - dst_at < cw || src_at > px.len() || px.len() - src_at < cw {
+        return
+    }
+    let i: u64 = 0
+    while cw - i >= 32 {
+        let v0 = std.simd.u32x8.load_slice(px, src_at + i)
+        let v1 = std.simd.u32x8.load_slice(px, src_at + i + 8)
+        let v2 = std.simd.u32x8.load_slice(px, src_at + i + 16)
+        let v3 = std.simd.u32x8.load_slice(px, src_at + i + 24)
+        std.simd.u32x8.store_slice(v0, mut px, dst_at + i)
+        std.simd.u32x8.store_slice(v1, mut px, dst_at + i + 8)
+        std.simd.u32x8.store_slice(v2, mut px, dst_at + i + 16)
+        std.simd.u32x8.store_slice(v3, mut px, dst_at + i + 24)
+        i += 32
+    }
+    while cw - i >= 8 {
+        let v = std.simd.u32x8.load_slice(px, src_at + i)
+        std.simd.u32x8.store_slice(v, mut px, dst_at + i)
+        i += 8
+    }
+    while i < cw {
+        px[dst_at + i] = px[src_at + i]
+        i += 1
+    }
+}
+
+priv fn image_scaled_nearest(mut px: [u32], d_stride: u64, dx0: i64, dy0: i64, dy1: i64, dst_y: i64, dst_w: i64, dst_h: i64, start_x: i64, cw: u64, src: [u32], s_stride: u64, src_w: i64, src_h: i64, fmt: kbit.types.ImgFmt, alpha: u8) {
+    let dw_u: u64 = dst_w.to_u64()
+    let sw_u: u64 = src_w.to_u64()
+    let prod0: u64 = start_x.to_u64() * sw_u
+    let fp0: u64 = ((prod0 / dw_u) << 32) | (((prod0 % dw_u) << 32) / dw_u)
+    let step: u64 = ((sw_u / dw_u) << 32) | (((sw_u % dw_u) << 32) / dw_u)
+    let is_xrgb_opaque: bool = fmt == .Xrgb8888 && alpha == 255
+    let prev_sy: i64 = -1
+    let prev_at: u64 = 0
+    if is_xrgb_opaque {
+        for dy in dy0..dy1 {
+            let sy: i64 = ((dy - dst_y) * src_h) / dst_h
+            let d_at: u64 = dy.to_u64() * d_stride + dx0.to_u64()
+            if sy == prev_sy {
+                copy_row_u32(mut px, d_at, prev_at, cw)
+                continue
+            }
+            let sy_off: u64 = sy.to_u64() * s_stride
+            blit_nearest_xrgb_row(mut px, d_at, src, sy_off, sw_u, cw, fp0, step)
+            prev_sy = sy
+            prev_at = d_at
+        }
+        return
+    }
+    let tmp: [u32; 512] = [0; 512]
+    for dy in dy0..dy1 {
+        let sy: i64 = ((dy - dst_y) * src_h) / dst_h
+        let d_at: u64 = dy.to_u64() * d_stride + dx0.to_u64()
+        let sy_off: u64 = sy.to_u64() * s_stride
+        blit_nearest_general_row(mut px, d_at, src, sy_off, cw, fp0, step, fmt, alpha, mut tmp)
+    }
+}
+
+@overflow(wrap)
+priv fn image_scaled_bilinear(mut px: [u32], d_stride: u64, dx0: i64, dy0: i64, dy1: i64, dst_y: i64, dst_w: i64, dst_h: i64, start_x: i64, cw: u64, src: [u32], s_stride: u64, img_w: i32, src_w: i64, src_h: i64, fmt: kbit.types.ImgFmt, alpha: u8) {
+    let src_w_u: u64 = img_w.to_u64()
+    let hx0: [i32; 512] = [0; 512]
+    let hfx: [u8; 512] = [0; 512]
+    let h0: [u32; 512] = [0; 512]
+    let h1: [u32; 512] = [0; 512]
+    let vbuf: [u32; 512] = [0; 512]
+    let pbuf: [u32; 1024] = [0; 1024]
+    let is_xrgb: bool = fmt == .Xrgb8888
+    let is_rgba: bool = fmt == .Rgba8888
+    let tx: u64 = 0
+    while tx < cw {
+        let rem: u64 = cw - tx
+        let tw: u64 = if rem < IMG_TILE_W { rem } else { IMG_TILE_W }
+        let left_n: u64 = 0
+        let right_start: u64 = tw
+        let s_min: u64 = src_w_u
+        let s_max: i32 = -1
+        for i in 0u64..tw {
+            let (x0, x1, fx) = bilinear_coord(start_x + (tx + i).to_i64(), src_w, dst_w)
+            hx0[i] = x0
+            hfx[i] = fx.to_u8()
+            if x0.to_u64() < s_min {
+                s_min = x0.to_u64()
+            }
+            if x1 > s_max {
+                s_max = x1
+            }
+            if x0 == 0 && x1 == 0 {
+                left_n = i + 1
+            } else if x0 == img_w - 1 && x1 == img_w - 1 && right_start == tw {
+                right_start = i
+            }
+        }
+        if right_start < left_n {
+            right_start = left_n
+        }
+        let s_span: u64 = if s_max >= s_min.to_i32() {
+            (s_max - s_min.to_i32()).to_u64() + 1
+        } else {
+            0
+        }
+        let cy_a: i32 = -1
+        let cy_b: i32 = -1
+        let next_a: bool = true
+        for dy in dy0..dy1 {
+            let (y0, y1, fy) = bilinear_coord(dy - dst_y, src_h, dst_h)
+            let s0_a: bool = if cy_a == y0 {
+                true
+            } else if cy_b == y0 {
+                false
+            } else {
+                let fill_a: bool = if cy_a == y1 {
+                    false
+                } else if cy_b == y1 {
+                    true
+                } else {
+                    next_a
+                }
+                next_a = !fill_a
+                let sy0_off: u64 = y0.to_u64() * s_stride
+                if fill_a {
+                    cy_a = y0
+                    if is_xrgb {
+                        horiz_filter_xrgb(src, sy0_off, mut h0, src_w_u, tw, left_n, right_start, hx0, hfx)
+                    } else {
+                        horiz_filter_alpha(src, sy0_off, mut h0, src_w_u, tw, left_n, right_start, s_min, s_span, hx0, hfx, is_rgba, mut pbuf)
+                    }
+                } else {
+                    cy_b = y0
+                    if is_xrgb {
+                        horiz_filter_xrgb(src, sy0_off, mut h1, src_w_u, tw, left_n, right_start, hx0, hfx)
+                    } else {
+                        horiz_filter_alpha(src, sy0_off, mut h1, src_w_u, tw, left_n, right_start, s_min, s_span, hx0, hfx, is_rgba, mut pbuf)
+                    }
+                }
+                fill_a
+            }
+            let use_fy: u32 = if y1 != y0 && fy != 0 { fy } else { 0 }
+            if use_fy != 0 && cy_a != y1 && cy_b != y1 {
+                let fill_a: bool = !s0_a
+                next_a = s0_a
+                let sy1_off: u64 = y1.to_u64() * s_stride
+                if fill_a {
+                    cy_a = y1
+                    if is_xrgb {
+                        horiz_filter_xrgb(src, sy1_off, mut h0, src_w_u, tw, left_n, right_start, hx0, hfx)
+                    } else {
+                        horiz_filter_alpha(src, sy1_off, mut h0, src_w_u, tw, left_n, right_start, s_min, s_span, hx0, hfx, is_rgba, mut pbuf)
+                    }
+                } else {
+                    cy_b = y1
+                    if is_xrgb {
+                        horiz_filter_xrgb(src, sy1_off, mut h1, src_w_u, tw, left_n, right_start, hx0, hfx)
+                    } else {
+                        horiz_filter_alpha(src, sy1_off, mut h1, src_w_u, tw, left_n, right_start, s_min, s_span, hx0, hfx, is_rgba, mut pbuf)
+                    }
+                }
+            }
+            let d_at: u64 = dy.to_u64() * d_stride + dx0.to_u64() + tx
+            if is_xrgb {
+                if s0_a {
+                    vert_blend_xrgb(mut px, d_at, h0, h1, mut vbuf, tw, use_fy, alpha)
+                } else {
+                    vert_blend_xrgb(mut px, d_at, h1, h0, mut vbuf, tw, use_fy, alpha)
+                }
+            } else if s0_a {
+                vert_blend_alpha(mut px, d_at, h0, h1, tw, use_fy, alpha)
+            } else {
+                vert_blend_alpha(mut px, d_at, h1, h0, tw, use_fy, alpha)
+            }
+        }
+        tx += tw
+    }
+}
+
+pub fn image_scaled(mut px: [u32], c: kbit.types.CanvasMeta, dst: kbit.types.Rect, src: [u32], img: kbit.types.ImageMeta, bilinear: bool, alpha: u8) {
+    if !c.is_valid_for(px.len()) || !img.is_valid_for(src.len()) || alpha == 0 || dst.w <= 0 || dst.h <= 0 {
+        return
+    }
+    if dst.w == img.w && dst.h == img.h {
+        image(mut px, c, dst.x, dst.y, src, img, alpha)
+        return
+    }
+    let clip = c.effective_clip()
+    if clip.is_empty() {
+        return
+    }
+    let dx0: i64 = max_i64(dst.x.to_i64(), clip.x.to_i64())
+    let dy0: i64 = max_i64(dst.y.to_i64(), clip.y.to_i64())
+    let dx1: i64 = min_i64(dst.x.to_i64() + dst.w.to_i64(), clip.x.to_i64() + clip.w.to_i64())
+    let dy1: i64 = min_i64(dst.y.to_i64() + dst.h.to_i64(), clip.y.to_i64() + clip.h.to_i64())
+    if dx1 <= dx0 || dy1 <= dy0 {
+        return
+    }
+    if !bilinear {
+        image_scaled_nearest(mut px, c.stride.to_u64(), dx0, dy0, dy1, dst.y.to_i64(), dst.w.to_i64(), dst.h.to_i64(), dx0 - dst.x.to_i64(), (dx1 - dx0).to_u64(), src, img.stride.to_u64(), img.w.to_i64(), img.h.to_i64(), img.fmt, alpha)
+    } else {
+        image_scaled_bilinear(mut px, c.stride.to_u64(), dx0, dy0, dy1, dst.y.to_i64(), dst.w.to_i64(), dst.h.to_i64(), dx0 - dst.x.to_i64(), (dx1 - dx0).to_u64(), src, img.stride.to_u64(), img.w, img.w.to_i64(), img.h.to_i64(), img.fmt, alpha)
+    }
+}
+
+test "canvas clipping and clear" {
+    let px = Vec.filled<u32>(32 * 32, 0)
+    let c = kbit.types.CanvasMeta.new(32, 32, 32, 1)
+    clear(mut px, c, 0x000000)
+    let prev = c.push_clip(kbit.types.Rect.new(8, 8, 8, 8))
+    rect(mut px, c, kbit.types.Rect.new(0, 0, 32, 32), 0xFF0000)
+    c.pop_clip(prev)
+    for y in 0u64..32 {
+        for x in 0u64..32 {
+            let inside = x >= 8 && x < 16 && y >= 8 && y < 16
+            let want: u32 = if inside { 0xFF0000 } else { 0x000000 }
+            assert (px[y * 32 + x] & 0xFFFFFF) == want
+        }
+    }
+}
+
+test "rect 100 mixed benchmark pixel count parity" {
+    let w: i32 = 1920
+    let h: i32 = 1080
+    let c = kbit.types.CanvasMeta.new(w, h, w, 1)
+    let rng = kbit.rng.Rng.new(0xCAFE_BABE)
+    let total_px: u64 = 0
+    for _ in 0..100 {
+        let rw: i32 = 16 + (rng.next() % 480).to_i32()
+        let rh: i32 = 12 + (rng.next() % 360).to_i32()
+        let rx: i32 = (rng.next() % (w + 60).to_u32()).to_i32() - 30
+        let ry: i32 = (rng.next() % (h + 60).to_u32()).to_i32() - 30
+        let r = kbit.types.Rect.new(rx, ry, rw, rh)
+        let cl = r.intersect(c.clip)
+        total_px += cl.w.to_u64() * cl.h.to_u64()
+    }
+    assert total_px == 3_726_260
+}
+
+test "empty px slice guard and narrow rects" {
+    let empty: [u32; 0] = []
+    let c = kbit.types.CanvasMeta.new(64, 64, 64, 1)
+    let img_px: [u32; 4] = [0xFFFF_FFFF, 0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF]
+    let img = kbit.types.ImageMeta.new(2, 2, 2, .Xrgb8888)
+    clear(mut empty, c, 0x112233)
+    rect(mut empty, c, kbit.types.Rect.new(0, 0, 10, 10), 0x112233)
+    rect_outline(mut empty, c, kbit.types.Rect.new(0, 0, 10, 10), 0x112233, 2)
+    circle(mut empty, c, 32, 32, 10, 0x112233)
+    image(mut empty, c, 0, 0, img_px, img, 255)
+    image_scaled(mut empty, c, kbit.types.Rect.new(0, 0, 8, 8), img_px, img, true, 255)
+    assert text(mut empty, c, 4, 4, "hi", 0xFFFFFF) == 4
+
+    let px = Vec.filled<u32>(32 * 32, 0xFF00_0000)
+    let mc = kbit.types.CanvasMeta.new(32, 32, 32, 1)
+    for w_u in 1u64..=4 {
+        let w: i32 = w_u.to_i32()
+        clear(mut px, mc, 0x000000)
+        rect(mut px, mc, kbit.types.Rect.new(4, 4, w, 6), 0x00AA55)
+        for dy in 0u64..6 {
+            for dx in 0u64..w_u {
+                assert (px[(4 + dy) * 32 + (4 + dx)] & 0xFFFFFF) == 0x00AA55
+            }
+            assert (px[(4 + dy) * 32 + (4 + w_u)] & 0xFFFFFF) == 0
+        }
+    }
+}
+
+test "image blit and bilinear parity" {
+    let dst = Vec.filled<u32>(32 * 32, 0)
+    let c = kbit.types.CanvasMeta.new(32, 32, 32, 1)
+    let src_xrgb: [u32; 4] = [0x00FF0000, 0x0000FF00, 0x000000FF, 0x00FFFFFF]
+    let img_x = kbit.types.ImageMeta.new(2, 2, 2, .Xrgb8888)
+    clear(mut dst, c, 0x101010)
+    image(mut dst, c, 4, 4, src_xrgb, img_x, 255)
+    assert dst[4 * 32 + 4] == 0xFFFF0000
+    assert dst[4 * 32 + 5] == 0xFF00FF00
+    assert dst[5 * 32 + 4] == 0xFF0000FF
+    assert dst[5 * 32 + 5] == 0xFFFFFFFF
+
+    let src_argb: [u32; 4] = [0x80FF0000, 0xFF00FF00, 0x400000FF, 0xC0FFFFFF]
+    let src_rgba: [u32; 4] = [0x800000FF, 0xFF00FF00, 0x40FF0000, 0xC0FFFFFF]
+    let dst_a = Vec.filled<u32>(16 * 16, 0xFF20_3040)
+    let dst_r = Vec.filled<u32>(16 * 16, 0xFF20_3040)
+    let ca = kbit.types.CanvasMeta.new(16, 16, 16, 1)
+    let img_a = kbit.types.ImageMeta.new(2, 2, 2, .Argb8888)
+    let img_r = kbit.types.ImageMeta.new(2, 2, 2, .Rgba8888)
+    image_scaled(mut dst_a, ca, kbit.types.Rect.new(0, 0, 12, 12), src_argb, img_a, true, 128)
+    image_scaled(mut dst_r, ca, kbit.types.Rect.new(0, 0, 12, 12), src_rgba, img_r, true, 128)
+    for i in 0u64..256 {
+        assert dst_a[i] == dst_r[i]
+    }
+}
+
+test "circle progress scrollbar and focus ring" {
+    let px = Vec.filled<u32>(64 * 64, 0)
+    let c = kbit.types.CanvasMeta.new(64, 64, 64, 1)
+    clear(mut px, c, 0x000000)
+    circle(mut px, c, 32, 32, 10, 0x00FF00)
+    assert (px[32 * 64 + 32] & 0xFFFFFF) == 0x00FF00
+    assert (px[22 * 64 + 32] & 0xFFFFFF) == 0x00FF00
+    assert (px[21 * 64 + 32] & 0xFFFFFF) == 0x000000
+
+    clear(mut px, c, 0x000000)
+    progress(mut px, c, kbit.types.Rect.new(4, 4, 20, 4), 0.5, 0x111111, 0x22AA44)
+    assert (px[4 * 64 + 4] & 0xFFFFFF) == 0x22AA44
+    assert (px[4 * 64 + 13] & 0xFFFFFF) == 0x22AA44
+    assert (px[4 * 64 + 14] & 0xFFFFFF) == 0x111111
+
+    clear(mut px, c, 0x000000)
+    scrollbar(mut px, c, kbit.types.Rect.new(50, 0, 8, 60), 75, 240, 0x101010, 0x808080)
+    assert (px[50] & 0xFFFFFF) == 0x101010
+
+    clear(mut px, c, 0x000000)
+    scrollbar_h(mut px, c, kbit.types.Rect.new(0, 50, 60, 8), 150, 240, 0x101010, 0x808080)
+    assert (px[50 * 64] & 0xFFFFFF) == 0x101010
+
+    clear(mut px, c, 0x000000)
+    focus_ring(mut px, c, kbit.types.Rect.new(10, 10, 12, 12), 0xABCDEF)
+    assert (px[10 * 64 + 10] & 0xFFFFFF) == 0xABCDEF
+    assert (px[11 * 64 + 11] & 0xFFFFFF) == 0x000000
+}
+
+test "blend_row_at exact matches scalar color helpers" {
+    let rng = kbit.rng.Rng.new(0x1234_5678)
+    let src: [u32; 32] = [0; 32]
+    let d_orig: [u32; 32] = [0; 32]
+    let d_x: [u32; 32] = [0; 32]
+    let d_a: [u32; 32] = [0; 32]
+    let d_r: [u32; 32] = [0; 32]
+    let alphas: [u8; 6] = [1, 127, 128, 180, 254, 255]
+    for ga in alphas {
+        for i in 0u64..32 {
+            let d: u32 = rng.next()
+            let s: u32 = rng.next()
+            d_orig[i] = d
+            d_x[i] = d
+            d_a[i] = d
+            d_r[i] = d
+            src[i] = s
+        }
+        blend_row_at(mut d_x, 0, src, 0, 32, .Xrgb8888, ga)
+        blend_row_at(mut d_a, 0, src, 0, 32, .Argb8888, ga)
+        blend_row_at(mut d_r, 0, src, 0, 32, .Rgba8888, ga)
+        for i in 0u64..32 {
+            assert d_x[i] == kbit.color.blend_rgb_alpha(d_orig[i], src[i], ga)
+            assert d_a[i] == kbit.color.blend_argb_over(d_orig[i], src[i], ga)
+            assert d_r[i] == kbit.color.blend_argb_over(d_orig[i], kbit.color.rgba_to_argb(src[i]), ga)
+        }
+    }
+    let noop_dst: [u32; 4] = [0xFF11_2233; 4]
+    let noop_c = kbit.types.CanvasMeta.new(2, 2, 2, 1)
+    let noop_im = kbit.types.ImageMeta.new(2, 2, 2, .Xrgb8888)
+    image(mut noop_dst, noop_c, 0, 0, src, noop_im, 0)
+    assert noop_dst[0] == 0xFF11_2233
+}
+
+test "zero alloc steady state draw and invalid stride guard" {
+    let guard = Vec.filled<u32>(64, 0xDEAD_BEEF)
+    let img_px: [u32; 4] = [0xFFFF_FFFF, 0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF]
+    let img = kbit.types.ImageMeta.new(2, 2, 2, .Xrgb8888)
+    let bad_c = kbit.types.CanvasMeta { w: 8, h: 8, stride: 4, scale: 1, clip: kbit.types.Rect.new(0, 0, 8, 8) }
+    clear(mut guard, bad_c, 0x112233)
+    rect(mut guard, bad_c, kbit.types.Rect.new(0, 0, 8, 8), 0x112233)
+    rect_outline(mut guard, bad_c, kbit.types.Rect.new(0, 0, 8, 8), 0x112233, 2)
+    circle(mut guard, bad_c, 4, 4, 3, 0x112233)
+    image(mut guard, bad_c, 0, 0, img_px, img, 255)
+    image_scaled(mut guard, bad_c, kbit.types.Rect.new(0, 0, 8, 8), img_px, img, true, 255)
+    for i in 0u64..64 {
+        assert guard[i] == 0xDEAD_BEEF
+    }
+
+    let px = Vec.filled<u32>(256 * 128, 0xFF00_0000)
+    let c = kbit.types.CanvasMeta.new(256, 128, 256, 1)
+    let src = kbit.rng.make_img_buf(32, 32, .Argb8888, 0x4242)
+    let im = kbit.types.ImageMeta.new(32, 32, 32, .Argb8888)
+    let a0: u64 = std.perf.heap_allocs()
+    clear(mut px, c, 0x10141A)
+    rect(mut px, c, kbit.types.Rect.new(10, 10, 80, 40), 0x224466)
+    rect_outline(mut px, c, kbit.types.Rect.new(5, 5, 100, 60), 0x88AABB, 2)
+    circle(mut px, c, 128, 64, 24, 0x33AA55)
+    let _ = text(mut px, c, 8, 8, "hello world", 0xFFFFFF)
+    let _ = text_styled_clipped(mut px, c, 8, 28, 64, "hello world clipped", 0xFFFFFF, kbit.types.TEXT_STYLE_BOLD.with(kbit.types.TEXT_STYLE_UNDERLINE))
+    image(mut px, c, 160, 16, src, im, 200)
+    image_scaled(mut px, c, kbit.types.Rect.new(160, 56, 64, 48), src, im, false, 255)
+    image_scaled(mut px, c, kbit.types.Rect.new(20, 60, 64, 48), src, im, true, 180)
+    let a1: u64 = std.perf.heap_allocs()
+    assert a1 == a0
+}

@@ -1,0 +1,1950 @@
+namespace kimv
+
+pub const MAX_STARTUP_CMDS: u64 = 32
+pub const MAX_CMD_LEN: u64 = 511
+pub const FULLRES_DEBOUNCE_MS: i64 = 120
+pub const MAX_STDIN_BYTES: u64 = 16_777_216
+
+@derive(Eq, Copy)
+pub enum CliAction {
+    Run,
+    Help,
+    Version,
+    Error,
+}
+
+pub struct CliOptions {
+    pub action: CliAction = .Run,
+    pub app_id: str = "kimv",
+    pub start_select: str = "",
+    pub startup_cmds: Vec<str> = [],
+    pub paths: Vec<str> = [],
+}
+
+pub struct AppState {
+    pub cfg: Config,
+    pub list: FileList,
+    pub img: Option<DecodedImage> = .None,
+    pub view: ViewState = ViewState {},
+    pub app_id: str = "kimv",
+    pub playing: bool = true,
+    pub cmd_mode: bool = false,
+    pub cmd_text: str = "",
+    pub cmd_cursor: u64 = 0,
+    pub key_seq: str = "",
+    pub last_title: str = "kimv",
+    pub overlay_cache: str = "",
+    pub overlay_dirty: bool = true,
+    pub title_dirty: bool = true,
+    pub visual_dirty: bool = true,
+    pub watch_dirty: bool = true,
+    pub memory_trim_needed: bool = false,
+    pub initialized: bool = false,
+    pub startup_cmds: Vec<str> = [],
+    pub slideshow_elapsed_s: f64 = 0.0,
+    pub slideshow_start_ms: i64 = 0,
+    pub quit_requested: bool = false,
+    pub needs_reload: bool = false,
+    pub needs_fullres: bool = false,
+    pub fullres_debounce_requested: bool = false,
+    pub anim_timer_dirty: bool = false,
+    pub slideshow_timer_dirty: bool = false,
+    pub fullscreen_toggle_requested: bool = false,
+    pub open_dialog_requested: bool = false,
+    pub win_w: i32 = 1280,
+    pub win_h: i32 = 720,
+    pub pid: u32 = 0,
+    pub loading: bool = false,
+    pub anim_timer_id: i32 = -1,
+    pub slideshow_timer_id: i32 = -1,
+    pub fullres_timer_id: i32 = -1,
+    pub next_anim_ms: i64 = 0,
+    pub next_slideshow_ms: i64 = 0,
+    pub fullres_due_ms: i64 = 0,
+}
+
+pub fn AppState.new(move cfg: Config, app_id: str, pid: u32) -> AppState {
+    let view = view_default(cfg.scaling, cfg.upscaling, cfg.initial_pan_x, cfg.initial_pan_y)
+    let list = FileList.new(cfg.loop_input)
+    let w = cfg.width
+    let h = cfg.height
+    let has_slideshow = cfg.slideshow_duration > 0.0
+    AppState {
+        cfg: move cfg,
+        list,
+        view,
+        app_id: app_id.clone(),
+        cmd_text: std.text.with_capacity(512),
+        key_seq: std.text.with_capacity(64),
+        last_title: std.text.with_capacity(256),
+        overlay_cache: std.text.with_capacity(256),
+        slideshow_timer_dirty: has_slideshow,
+        win_w: w,
+        win_h: h,
+        pid,
+    }
+}
+
+pub fn usage_text() -> str {
+    """
+    Usage: kimv [options] [paths...]
+      -h                  Show this help message
+      -v                  Print version and exit
+      -b <checks|RRGGBB>  Background color or checkerboard
+      -c <command>        Run command on launch (repeatable, max 32)
+      -d                  Show overlay on launch
+      -f                  Start fullscreen
+      -i <id>             Wayland app_id (default: kimv)
+      -l                  Print remaining open files to stdout on exit
+      -n <path|index>     Start at given path or 1-based/negative index
+      -r                  Scan directories recursively
+      -s <mode>           Scaling mode: none, shrink, full, crop
+      -t <seconds>        Slideshow interval (0..86400)
+      -u <method>         Upscaling: linear, nearest_neighbour
+      -w <title>          Window title template
+      -x                  Disable looping at end of file list
+      -W <width> -H <h>   Initial logical window size (1..16384)
+    """
+}
+
+priv fn parse_bounded_i32(raw: str, lo: i32, hi: i32) -> Option<i32> {
+    let t = raw.trim()
+    if t.is_empty() {
+        return .None
+    }
+    let parsed: Option<i64> = try std.num.parse_i64(t)
+    match parsed {
+        .Some(v) => {
+            if v < lo.to_i64() || v > hi.to_i64() {
+                .None
+            } else {
+                .Some(v.to_i32())
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn parse_bounded_f64(raw: str, lo: f64, hi: f64) -> Option<f64> {
+    let t = raw.trim()
+    if t.is_empty() {
+        return .None
+    }
+    match try std.num.parse_f64(t) {
+        .Ok(v) => {
+            if !std.f64.is_finite(v) || v < lo || v > hi {
+                .None
+            } else {
+                .Some(v)
+            }
+        },
+        .Err(_) => .None,
+    }
+}
+
+priv fn take_opt_val(args: Vec<str>, mut idx: u64, flag_arg: str, char_pos: u64) -> Option<str> {
+    let bytes: [u8] = flag_arg
+    if char_pos + 1 < bytes.len() {
+        let rest: view str = flag_arg[char_pos + 1..]
+        return .Some(rest.to_owned())
+    }
+    if idx + 1 < args.len() {
+        idx += 1
+        return .Some(args[idx].clone())
+    }
+    .None
+}
+
+pub fn parse_cli(args: Vec<str>, mut cfg: Config) -> CliOptions {
+    let res = CliOptions {}
+    let end_flags = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        if end_flags {
+            res.paths.push(move arg)
+            i += 1
+            continue
+        }
+        if arg == "--" {
+            end_flags = true
+            i += 1
+            continue
+        }
+        if arg == "-" || !arg.starts_with("-") {
+            res.paths.push(move arg)
+            i += 1
+            continue
+        }
+        let ab: [u8] = arg
+        let j: u64 = 1
+        while j < ab.len() {
+            let ch = ab[j]
+            if ch == 'h' {
+                res.action = .Help
+                return res
+            } else if ch == 'v' {
+                res.action = .Version
+                return res
+            } else if ch == 'd' {
+                cfg.overlay = true
+                j += 1
+            } else if ch == 'f' {
+                cfg.fullscreen = true
+                j += 1
+            } else if ch == 'l' {
+                cfg.list_files_at_exit = true
+                j += 1
+            } else if ch == 'r' {
+                cfg.recursively = true
+                j += 1
+            } else if ch == 'x' {
+                cfg.loop_input = false
+                j += 1
+            } else if ch == 'b' {
+                let .Some(val) = take_opt_val(args, mut i, arg, j) else {
+                    res.action = .Error
+                    return res
+                }
+                let .Some((bm, rgb)) = parse_background(val) else {
+                    res.action = .Error
+                    return res
+                }
+                cfg.bg_mode = bm
+                cfg.bg_color = rgb
+                break
+            } else if ch == 'c' {
+                let .Some(val) = take_opt_val(args, mut i, arg, j) else {
+                    res.action = .Error
+                    return res
+                }
+                if res.startup_cmds.len() < MAX_STARTUP_CMDS {
+                    res.startup_cmds.push(move val)
+                }
+                break
+            } else if ch == 'i' {
+                let .Some(val) = take_opt_val(args, mut i, arg, j) else {
+                    res.action = .Error
+                    return res
+                }
+                if val.is_empty() {
+                    res.action = .Error
+                    return res
+                }
+                res.app_id = move val
+                break
+            } else if ch == 'n' {
+                let .Some(val) = take_opt_val(args, mut i, arg, j) else {
+                    res.action = .Error
+                    return res
+                }
+                res.start_select = move val
+                break
+            } else if ch == 's' {
+                let .Some(val) = take_opt_val(args, mut i, arg, j) else {
+                    res.action = .Error
+                    return res
+                }
+                let .Some(sc) = Scaling.parse(val) else {
+                    res.action = .Error
+                    return res
+                }
+                cfg.scaling = sc
+                break
+            } else if ch == 't' {
+                let .Some(val) = take_opt_val(args, mut i, arg, j) else {
+                    res.action = .Error
+                    return res
+                }
+                let .Some(secs) = parse_bounded_f64(val, 0.0, 86400.0) else {
+                    res.action = .Error
+                    return res
+                }
+                cfg.slideshow_duration = secs
+                break
+            } else if ch == 'u' {
+                let .Some(val) = take_opt_val(args, mut i, arg, j) else {
+                    res.action = .Error
+                    return res
+                }
+                let .Some(up) = Upscaling.parse(val) else {
+                    res.action = .Error
+                    return res
+                }
+                cfg.upscaling = up
+                break
+            } else if ch == 'w' {
+                let .Some(val) = take_opt_val(args, mut i, arg, j) else {
+                    res.action = .Error
+                    return res
+                }
+                let cap = if val.len() <= 255 { val.len() } else { val.floor_char_boundary(255) }
+                let sub: view str = val[0..cap]
+                cfg.title_text = sub.to_owned()
+                break
+            } else if ch == 'W' {
+                let .Some(val) = take_opt_val(args, mut i, arg, j) else {
+                    res.action = .Error
+                    return res
+                }
+                let .Some(w) = parse_bounded_i32(val, MIN_WIN_DIM, MAX_WIN_DIM) else {
+                    res.action = .Error
+                    return res
+                }
+                cfg.width = w
+                break
+            } else if ch == 'H' {
+                let .Some(val) = take_opt_val(args, mut i, arg, j) else {
+                    res.action = .Error
+                    return res
+                }
+                let .Some(h) = parse_bounded_i32(val, MIN_WIN_DIM, MAX_WIN_DIM) else {
+                    res.action = .Error
+                    return res
+                }
+                cfg.height = h
+                break
+            } else {
+                res.action = .Error
+                return res
+            }
+        }
+        i += 1
+    }
+    res
+}
+
+pub fn make_var_context(app: AppState) -> VarContext {
+    let cur_file = app.list.current() ?? ""
+    let (w, h) = match app.img {
+        .Some(ref_img) => {
+            if ref_img.exif_rot == 90 || ref_img.exif_rot == 270 {
+                (ref_img.orig_h, ref_img.orig_w)
+            } else {
+                (ref_img.orig_w, ref_img.orig_h)
+            }
+        },
+        .None => (0u32, 0u32),
+    }
+    let scale_f = if std.f64.is_finite(app.view.scale) {
+        app.view.scale * 100.0 + 0.5
+    } else {
+        100.0
+    }
+    let scale_pct = if scale_f < 0.0 { 0i64 } else { scale_f.to_i64() }
+    let cur_idx: u64 = if app.list.is_empty() { 0 } else { app.list.idx + 1 }
+    VarContext {
+        pid: app.pid,
+        current_file: cur_file,
+        scaling_mode: app.view.scaling.as_str(),
+        loading: app.loading,
+        current_index: cur_idx,
+        file_count: app.list.len(),
+        width: w,
+        height: h,
+        scale_pct,
+        slideshow_duration: app.cfg.slideshow_duration,
+        slideshow_elapsed: app.slideshow_elapsed_s,
+    }
+}
+
+priv fn mark_ui_strings_dirty(mut app: AppState) {
+    app.overlay_dirty = true
+    app.title_dirty = true
+}
+
+pub fn refresh_cached_strings(mut app: AppState) needs { std.sys.Env } {
+    if !app.overlay_dirty && !app.title_dirty {
+        return
+    }
+    let ctx = make_var_context(app)
+    if app.overlay_dirty {
+        let expanded = expand_vars(app.cfg.overlay_text, ctx)
+        app.overlay_cache.clear()
+        app.overlay_cache.push(expanded)
+        app.overlay_dirty = false
+    }
+    if app.title_dirty {
+        app.last_title.clear()
+        if app.list.is_empty() {
+            app.last_title.push("kimv")
+        } else {
+            let expanded = expand_vars(app.cfg.title_text, ctx)
+            if expanded.is_empty() {
+                app.last_title.push("kimv")
+            } else {
+                app.last_title.push(expanded)
+            }
+        }
+        app.title_dirty = false
+    }
+}
+
+pub fn prepare_image_orientation(mut app: AppState) {
+    let opt = std.mem.replace<Option<DecodedImage>>(mut app.img, .None)
+    match move opt {
+        .Some(decoded) => {
+            let mut_img = move decoded
+            if effective_d4(app.view) is .Some(d4) {
+                ensure_oriented(mut mut_img, d4)
+            }
+            app.img = .Some(move mut_img)
+        },
+        .None => {},
+    }
+}
+
+priv fn image_needs_fullres(app: AppState) -> bool {
+    match app.img {
+        .Some(img) => {
+            if !img.is_downscaled || img.source_path.is_empty() {
+                return false
+            }
+            let sc = if std.f64.is_finite(app.view.scale) { app.view.scale } else { 1.0 }
+            sc * img.orig_w.to_f64() > img.w.to_f64() * 1.05
+        },
+        .None => false,
+    }
+}
+
+priv fn current_orig_dims(app: AppState) -> (u32, u32) {
+    match app.img {
+        .Some(img) => (img.orig_w, img.orig_h),
+        .None => (0u32, 0u32),
+    }
+}
+
+pub fn load_current_image(mut app: AppState, preserve_view: bool) needs { std.sys.Fs, std.sys.Stdio } {
+    app.loading = true
+    let tw: u32 = if app.win_w > 0 { app.win_w.to_u32() } else { 0 }
+    let th: u32 = if app.win_h > 0 { app.win_h.to_u32() } else { 0 }
+    if preserve_view {
+        let .Some(path) = app.list.current() else {
+            app.loading = false
+            return
+        }
+        match try load_image(path, tw, th) {
+            .Ok(loaded) => {
+                let mut_img = move loaded
+                let orig_w = mut_img.orig_w
+                let orig_h = mut_img.orig_h
+                app.view.exif_rot = mut_img.exif_rot
+                app.view.exif_flip_h = mut_img.exif_flip_h
+                clamp_pan(mut app.view, orig_w, orig_h, app.win_w, app.win_h)
+                if effective_d4(app.view) is .Some(d4) {
+                    ensure_oriented(mut mut_img, d4)
+                }
+                let is_anim = mut_img.is_animated
+                app.img = .None
+                app.img = .Some(move mut_img)
+                app.playing = is_anim
+                app.loading = false
+                app.needs_reload = false
+                app.needs_fullres = false
+                app.fullres_debounce_requested = false
+                app.anim_timer_dirty = true
+                app.watch_dirty = true
+                app.memory_trim_needed = true
+                app.visual_dirty = true
+                mark_ui_strings_dirty(mut app)
+                if image_needs_fullres(app) {
+                    let _ = perform_fullres_upgrade(mut app)
+                }
+            },
+            .Err(_) => {
+                app.loading = false
+                app.needs_reload = false
+            },
+        }
+        return
+    }
+
+    app.img = .None
+    while !app.list.is_empty() {
+        let .Some(path) = app.list.current() else { break }
+        match try load_image(path, tw, th) {
+            .Ok(loaded) => {
+                let mut_img = move loaded
+                let orig_w = mut_img.orig_w
+                let orig_h = mut_img.orig_h
+                app.view.exif_rot = mut_img.exif_rot
+                app.view.exif_flip_h = mut_img.exif_flip_h
+                reset_view(mut app.view, orig_w, orig_h, app.win_w, app.win_h)
+                if effective_d4(app.view) is .Some(d4) {
+                    ensure_oriented(mut mut_img, d4)
+                }
+                let is_anim = mut_img.is_animated
+                app.img = .Some(move mut_img)
+                app.playing = is_anim
+                app.loading = false
+                app.needs_reload = false
+                app.needs_fullres = false
+                app.fullres_debounce_requested = false
+                app.anim_timer_dirty = true
+                app.slideshow_elapsed_s = 0.0
+                app.slideshow_start_ms = 0
+                app.slideshow_timer_dirty = true
+                app.watch_dirty = true
+                app.memory_trim_needed = true
+                app.visual_dirty = true
+                mark_ui_strings_dirty(mut app)
+                return
+            },
+            .Err(_) => {
+                let msg = std.text.with_capacity(path.len() + 32)
+                msg.push("kimv: failed to load '")
+                msg.push(path)
+                msg.push("'")
+                std.sys.Stdio.eprintln(msg)
+                let _ = app.list.remove_current()
+            },
+        }
+    }
+    app.img = .None
+    app.playing = false
+    app.loading = false
+    app.needs_reload = false
+    app.needs_fullres = false
+    app.fullres_debounce_requested = false
+    app.anim_timer_dirty = true
+    app.slideshow_timer_dirty = true
+    app.watch_dirty = true
+    app.memory_trim_needed = true
+    app.visual_dirty = true
+    mark_ui_strings_dirty(mut app)
+}
+
+pub fn perform_fullres_upgrade(mut app: AppState) -> bool needs { std.sys.Fs } {
+    app.needs_fullres = false
+    app.fullres_debounce_requested = false
+    let opt = std.mem.replace<Option<DecodedImage>>(mut app.img, .None)
+    match move opt {
+        .Some(decoded) => {
+            let mut_img = move decoded
+            let upgraded = upgrade_fullres(mut mut_img)
+            if upgraded {
+                if effective_d4(app.view) is .Some(d4) {
+                    ensure_oriented(mut mut_img, d4)
+                }
+                app.memory_trim_needed = true
+                app.visual_dirty = true
+                mark_ui_strings_dirty(mut app)
+            }
+            app.img = .Some(move mut_img)
+            upgraded
+        },
+        .None => false,
+    }
+}
+
+pub fn step_gif_frame(mut app: AppState) -> bool {
+    let opt = std.mem.replace<Option<DecodedImage>>(mut app.img, .None)
+    match move opt {
+        .Some(decoded) => {
+            let mut_img = move decoded
+            let stepped = next_frame(mut mut_img)
+            if stepped {
+                if effective_d4(app.view) is .Some(d4) {
+                    ensure_oriented(mut mut_img, d4)
+                }
+                app.visual_dirty = true
+            }
+            app.img = .Some(move mut_img)
+            stepped
+        },
+        .None => false,
+    }
+}
+
+priv fn dialog_default_dir(app: AppState) -> str needs { std.sys.Env, std.sys.Fs } {
+    if app.list.current() is .Some(cur) {
+        match try std.path.parent(cur) {
+            .Ok(p) => {
+                if !p.is_empty() {
+                    return match try std.sys.Fs.resolve(p) {
+                        .Ok(r) => move r,
+                        .Err(_) => move p,
+                    }
+                }
+            },
+            .Err(_) => {},
+        }
+    }
+    match std.sys.Env.var("HOME") {
+        .Some(home) => {
+            if !home.is_empty() {
+                return home
+            }
+        },
+        .None => {},
+    }
+    match try std.sys.Fs.resolve(".") {
+        .Ok(r) => move r,
+        .Err(_) => ".",
+    }
+}
+
+pub fn apply_dialog_selection(mut app: AppState, raw: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let paths = parse_uri_list(raw)
+    if paths.is_empty() {
+        return
+    }
+    if paths.len() == 1 && app.cfg.browse_directory {
+        app.list.clear()
+        app.list.add_with_siblings(paths[0], app.cfg.recursively)
+    } else {
+        let first = app.list.len()
+        for i in 0u64..paths.len() {
+            app.list.add_path(paths[i], app.cfg.recursively)
+        }
+        if app.list.len() > first {
+            app.list.idx = first
+        }
+    }
+    app.slideshow_timer_dirty = true
+    if !app.list.is_empty() {
+        load_current_image(mut app, false)
+    }
+}
+
+pub fn init_app_state(mut app: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if app.initialized {
+        return
+    }
+    app.initialized = true
+    if !app.list.is_empty() {
+        load_current_image(mut app, false)
+    }
+    let cmds = std.mem.take(mut app.startup_cmds)
+    for i in 0u64..cmds.len() {
+        run_command_line(mut app, cmds[i])
+        if app.quit_requested {
+            break
+        }
+    }
+}
+
+priv fn split_first_word(s: str) -> (str, str) {
+    let t = s.trim()
+    let b: [u8] = t
+    let i: u64 = 0
+    while i < b.len() && b[i] != ' ' && b[i] != '\t' {
+        i += 1
+    }
+    let head: view str = t[0..i]
+    while i < b.len() && (b[i] == ' ' || b[i] == '\t') {
+        i += 1
+    }
+    let tail: view str = t[i..]
+    (head.to_owned(), tail.to_owned())
+}
+
+priv fn parse_quoted_args(s: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    let b: [u8] = s
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && (b[i] == ' ' || b[i] == '\t') {
+            i += 1
+        }
+        if i >= n {
+            break
+        }
+        let cur = std.bytes.Bytes.with_capacity(64)
+        let in_sq = false
+        let in_dq = false
+        let was_quoted = false
+        while i < n {
+            let ch = b[i]
+            if in_sq {
+                if ch == '\'' {
+                    in_sq = false
+                } else {
+                    cur.push_byte(ch)
+                }
+                i += 1
+            } else if in_dq {
+                if ch == '\\' && i + 1 < n {
+                    cur.push_byte(b[i + 1])
+                    i += 2
+                } else if ch == '"' {
+                    in_dq = false
+                    i += 1
+                } else {
+                    cur.push_byte(ch)
+                    i += 1
+                }
+            } else {
+                if ch == ' ' || ch == '\t' {
+                    break
+                } else if ch == '\'' {
+                    in_sq = true
+                    was_quoted = true
+                    i += 1
+                } else if ch == '"' {
+                    in_dq = true
+                    was_quoted = true
+                    i += 1
+                } else if ch == '\\' && i + 1 < n {
+                    cur.push_byte(b[i + 1])
+                    i += 2
+                } else {
+                    cur.push_byte(ch)
+                    i += 1
+                }
+            }
+        }
+        match try cur.to_str() {
+            .Ok(tok) => {
+                if !tok.is_empty() {
+                    out.push((move tok, was_quoted))
+                }
+            },
+            .Err(_) => {},
+        }
+    }
+    out
+}
+
+priv fn parse_f64_opt(s: str) -> Option<f64> {
+    let t = s.trim()
+    if t.is_empty() {
+        return .None
+    }
+    match try std.num.parse_f64(t) {
+        .Ok(v) => {
+            if std.f64.is_finite(v) {
+                .Some(v)
+            } else {
+                .None
+            }
+        },
+        .Err(_) => .None,
+    }
+}
+
+priv fn parse_i64_opt(s: str) -> Option<i64> {
+    let t = s.trim()
+    if t.is_empty() {
+        return .None
+    }
+    let parsed: Option<i64> = try std.num.parse_i64(t)
+    parsed
+}
+
+priv fn run_single_command(
+    mut app: AppState,
+    raw_cmd: str,
+    depth: u32,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let trimmed = raw_cmd.trim()
+    if trimmed.is_empty() {
+        return
+    }
+    let (name, rest) = split_first_word(trimmed)
+    if depth < 2 {
+        if resolve_alias(app.cfg, name) is .Some(aliased) {
+            let expanded = if rest.is_empty() {
+                aliased
+            } else {
+                let buf = std.text.with_capacity(aliased.len() + rest.len() + 1)
+                buf.push(aliased)
+                buf.push(" ")
+                buf.push(rest)
+                buf
+            }
+            let parts = split_commands(expanded)
+            for i in 0u64..parts.len() {
+                run_single_command(mut app, parts[i], depth + 1)
+                if app.quit_requested {
+                    return
+                }
+            }
+            return
+        }
+    }
+
+    let (ow, oh) = current_orig_dims(app)
+    if name == "quit" {
+        app.quit_requested = true
+    } else if name == "next" {
+        let raw_step = if rest.is_empty() { 1i64 } else { parse_i64_opt(rest) ?? 1i64 }
+        let step = if raw_step == 0 { 1i64 } else { raw_step }
+        if app.list.move_by(step) {
+            load_current_image(mut app, false)
+        }
+    } else if name == "prev" {
+        let raw_step = if rest.is_empty() { 1i64 } else { parse_i64_opt(rest) ?? 1i64 }
+        let step = if raw_step == 0 { 1i64 } else { raw_step }
+        let neg = if step == std.i64.MIN { std.i64.MAX } else { -step }
+        if app.list.move_by(neg) {
+            load_current_image(mut app, false)
+        }
+    } else if name == "goto" {
+        if parse_i64_opt(rest) is .Some(idx) {
+            if app.list.goto_index(idx) {
+                load_current_image(mut app, false)
+            }
+        }
+    } else if name == "pan" {
+        let (sx, sy_rest) = split_first_word(rest)
+        let (sy, _) = split_first_word(sy_rest)
+        if parse_f64_opt(sx) is .Some(dx) {
+            if parse_f64_opt(sy) is .Some(dy) {
+                pan_by(mut app.view, dx, dy, ow, oh, app.win_w, app.win_h)
+                app.visual_dirty = true
+            }
+        }
+    } else if name == "zoom" {
+        let arg = rest.trim()
+        if arg == "actual" {
+            zoom_actual(mut app.view, ow, oh, app.win_w, app.win_h)
+            app.visual_dirty = true
+            mark_ui_strings_dirty(mut app)
+            if image_needs_fullres(app) {
+                let _ = perform_fullres_upgrade(mut app)
+            }
+        } else if parse_f64_opt(arg) is .Some(steps) {
+            let px_c = app.win_w.to_f64() * 0.5
+            let py_c = app.win_h.to_f64() * 0.5
+            zoom_at(mut app.view, steps, px_c, py_c, ow, oh, app.win_w, app.win_h)
+            app.visual_dirty = true
+            mark_ui_strings_dirty(mut app)
+            if image_needs_fullres(app) {
+                app.fullres_debounce_requested = true
+            }
+        }
+    } else if name == "rotate" {
+        let (mode, deg_s) = split_first_word(rest)
+        if parse_f64_opt(deg_s) is .Some(deg) {
+            if mode == "by" {
+                rotate_by(mut app.view, deg, ow, oh, app.win_w, app.win_h)
+                prepare_image_orientation(mut app)
+                app.visual_dirty = true
+                mark_ui_strings_dirty(mut app)
+                if image_needs_fullres(app) {
+                    let _ = perform_fullres_upgrade(mut app)
+                }
+            } else if mode == "to" {
+                rotate_to(mut app.view, deg, ow, oh, app.win_w, app.win_h)
+                prepare_image_orientation(mut app)
+                app.visual_dirty = true
+                mark_ui_strings_dirty(mut app)
+                if image_needs_fullres(app) {
+                    let _ = perform_fullres_upgrade(mut app)
+                }
+            }
+        }
+    } else if name == "flip" {
+        let dir = rest.trim()
+        if dir == "horizontal" {
+            flip_horizontal(mut app.view)
+            prepare_image_orientation(mut app)
+            app.visual_dirty = true
+        } else if dir == "vertical" {
+            flip_vertical(mut app.view)
+            prepare_image_orientation(mut app)
+            app.visual_dirty = true
+        }
+    } else if name == "open" {
+        let tokens = parse_quoted_args(rest)
+        let rec = app.cfg.recursively
+        let start_tok: u64 = 0
+        if tokens.len() > 0 && !tokens[0].1 && tokens[0].0 == "-r" {
+            rec = true
+            start_tok = 1
+        }
+        let prev_len = app.list.len()
+        let was_empty = app.list.is_empty()
+        let pat_count = tokens.len() - start_tok
+        for ti in start_tok..tokens.len() {
+            let tok_str = tokens[ti].0
+            let is_quoted = tokens[ti].1
+            let expanded: Vec<str> = if is_quoted {
+                [tok_str.clone()]
+            } else {
+                expand_glob(tok_str)
+            }
+            if pat_count == 1 && expanded.len() == 1 && !rec && app.cfg.browse_directory && was_empty {
+                app.list.add_with_siblings(expanded[0], rec)
+            } else {
+                for ei in 0u64..expanded.len() {
+                    app.list.add_path(expanded[ei], rec)
+                }
+            }
+        }
+        app.slideshow_timer_dirty = true
+        if was_empty && !app.list.is_empty() {
+            load_current_image(mut app, false)
+        } else if app.list.len() > prev_len {
+            mark_ui_strings_dirty(mut app)
+            if app.cfg.overlay {
+                app.visual_dirty = true
+            }
+        }
+    } else if name == "open_dialog" {
+        if app.cfg.file_dialog {
+            app.open_dialog_requested = true
+        }
+    } else if name == "close" {
+        let arg = rest.trim()
+        if arg == "all" {
+            app.list.clear()
+            app.img = .None
+            app.playing = false
+            app.anim_timer_dirty = true
+            app.slideshow_timer_dirty = true
+            app.watch_dirty = true
+            app.memory_trim_needed = true
+            app.visual_dirty = true
+            mark_ui_strings_dirty(mut app)
+        } else if arg.is_empty() {
+            if app.list.remove_current() {
+                load_current_image(mut app, false)
+            }
+        } else if parse_i64_opt(arg) is .Some(n) {
+            let len_i = app.list.len().to_i64()
+            if len_i > 0 {
+                let target_i = if n > 0 { n - 1 } else if n < 0 { len_i + n } else { -1 }
+                if target_i >= 0 && target_i < len_i {
+                    let cur_before = app.list.idx
+                    let t_u = target_i.to_u64()
+                    if app.list.remove_at(t_u) {
+                        app.slideshow_timer_dirty = true
+                        if t_u == cur_before {
+                            load_current_image(mut app, false)
+                        } else {
+                            mark_ui_strings_dirty(mut app)
+                            if app.cfg.overlay {
+                                app.visual_dirty = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if name == "fullscreen" {
+        app.fullscreen_toggle_requested = true
+    } else if name == "overlay" {
+        app.cfg.overlay = !app.cfg.overlay
+        app.overlay_dirty = true
+        app.slideshow_timer_dirty = true
+        app.visual_dirty = true
+    } else if name == "center" {
+        center_view(mut app.view, ow, oh, app.win_w, app.win_h)
+        app.visual_dirty = true
+    } else if name == "reset" {
+        reset_view(mut app.view, ow, oh, app.win_w, app.win_h)
+        prepare_image_orientation(mut app)
+        app.visual_dirty = true
+        mark_ui_strings_dirty(mut app)
+    } else if name == "next_frame" {
+        let _ = step_gif_frame(mut app)
+    } else if name == "toggle_playing" {
+        app.playing = !app.playing
+        app.anim_timer_dirty = true
+    } else if name == "scaling" {
+        let arg = rest.trim()
+        let next_sc: Option<Scaling> = if arg == "next" || arg.is_empty() {
+            .Some(app.view.scaling.next())
+        } else {
+            Scaling.parse(arg)
+        }
+        if next_sc is .Some(sc) {
+            app.view.scaling = sc
+            app.cfg.scaling = sc
+            fit_view(mut app.view, ow, oh, app.win_w, app.win_h)
+            prepare_image_orientation(mut app)
+            app.visual_dirty = true
+            mark_ui_strings_dirty(mut app)
+            if image_needs_fullres(app) {
+                let _ = perform_fullres_upgrade(mut app)
+            }
+        }
+    } else if name == "upscaling" {
+        let arg = rest.trim()
+        let next_up: Option<Upscaling> = if arg == "next" || arg.is_empty() {
+            .Some(app.view.upscaling.next())
+        } else {
+            Upscaling.parse(arg)
+        }
+        if next_up is .Some(up) {
+            app.view.upscaling = up
+            app.cfg.upscaling = up
+            app.visual_dirty = true
+        }
+    } else if name == "slideshow" {
+        let arg = rest.trim()
+        if !arg.is_empty() {
+            let cur_f = if std.f64.is_finite(app.cfg.slideshow_duration) { app.cfg.slideshow_duration } else { 0.0 }
+            let next_f: Option<f64> = if arg.starts_with("+") {
+                let sub: view str = arg[1..]
+                match parse_f64_opt(sub.to_owned()) {
+                    .Some(d) => .Some(cur_f + d),
+                    .None => .None,
+                }
+            } else if arg.starts_with("-") {
+                match parse_f64_opt(arg) {
+                    .Some(d) => .Some(cur_f + d),
+                    .None => .None,
+                }
+            } else {
+                parse_f64_opt(arg)
+            }
+            if next_f is .Some(v) {
+                let clamped = if !std.f64.is_finite(v) || v < 0.0 {
+                    0.0
+                } else if v > 86400.0 {
+                    86400.0
+                } else {
+                    v
+                }
+                app.cfg.slideshow_duration = clamped
+                app.slideshow_elapsed_s = 0.0
+                app.slideshow_start_ms = 0
+                app.slideshow_timer_dirty = true
+                mark_ui_strings_dirty(mut app)
+                if app.cfg.overlay {
+                    app.visual_dirty = true
+                }
+            }
+        }
+    } else if name == "background" {
+        if parse_background(rest) is .Some((bm, rgb)) {
+            app.cfg.bg_mode = bm
+            app.cfg.bg_color = rgb
+            app.visual_dirty = true
+        }
+    } else if name == "bind" {
+        let (keys, cmd_str) = split_first_word(rest)
+        if !keys.is_empty() {
+            bind_set(mut app.cfg, keys, cmd_str)
+        }
+    } else if name == "exec" {
+        if !rest.is_empty() {
+            let ctx = make_var_context(app)
+            let pairs = env_pairs(ctx)
+            let _ = spawn_shell_exec(rest, pairs)
+        }
+    }
+}
+
+pub fn run_command_line(
+    mut app: AppState,
+    line: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let parts = split_commands(line)
+    for i in 0u64..parts.len() {
+        run_single_command(mut app, parts[i], 0)
+        if app.quit_requested {
+            return
+        }
+    }
+}
+
+priv fn cmd_insert_byte(mut app: AppState, ch: u8) {
+    if ch >= 128 || app.cmd_text.len() >= MAX_CMD_LEN {
+        return
+    }
+    let pos = if app.cmd_cursor > app.cmd_text.len() { app.cmd_text.len() } else { app.cmd_cursor }
+    let left: view str = app.cmd_text[0..pos]
+    let right: view str = app.cmd_text[pos..]
+    let rebuilt = std.text.with_capacity(app.cmd_text.len() + 1)
+    rebuilt.push(left)
+    rebuilt.push_byte(ch)
+    rebuilt.push(right)
+    app.cmd_text = move rebuilt
+    app.cmd_cursor = pos + 1
+}
+
+priv fn cmd_backspace(mut app: AppState) {
+    if app.cmd_cursor == 0 || app.cmd_text.is_empty() {
+        return
+    }
+    let pos = if app.cmd_cursor > app.cmd_text.len() { app.cmd_text.len() } else { app.cmd_cursor }
+    let left: view str = app.cmd_text[0..pos - 1]
+    let right: view str = app.cmd_text[pos..]
+    let rebuilt = std.text.with_capacity(app.cmd_text.len())
+    rebuilt.push(left)
+    rebuilt.push(right)
+    app.cmd_text = move rebuilt
+    app.cmd_cursor = pos - 1
+}
+
+priv fn cmd_delete(mut app: AppState) {
+    let pos = app.cmd_cursor
+    if pos >= app.cmd_text.len() {
+        return
+    }
+    let left: view str = app.cmd_text[0..pos]
+    let right: view str = app.cmd_text[pos + 1..]
+    let rebuilt = std.text.with_capacity(app.cmd_text.len())
+    rebuilt.push(left)
+    rebuilt.push(right)
+    app.cmd_text = move rebuilt
+}
+
+pub fn handle_key_input(
+    mut app: AppState,
+    sym: u32,
+    mods: u32,
+    utf8: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if app.cmd_mode {
+        let ctrl_only = (mods & kbit.types.MOD_CTRL) != 0
+            && (mods & (kbit.types.MOD_ALT | kbit.types.MOD_LOGO)) == 0
+        if sym == kbit.types.KEY_ESCAPE || (ctrl_only && (sym == 'c' || sym == 'C' || sym == 'g' || sym == 'G')) {
+            app.cmd_mode = false
+            app.cmd_text.clear()
+            app.cmd_cursor = 0
+            return
+        }
+        if kbit.types.is_enter_key(sym) {
+            let line = app.cmd_text.clone()
+            app.cmd_mode = false
+            app.cmd_text.clear()
+            app.cmd_cursor = 0
+            run_command_line(mut app, line)
+            return
+        }
+        if sym == kbit.types.KEY_BACKSPACE {
+            cmd_backspace(mut app)
+        } else if sym == kbit.types.KEY_DELETE {
+            cmd_delete(mut app)
+        } else if sym == kbit.types.KEY_LEFT {
+            if app.cmd_cursor > 0 {
+                app.cmd_cursor -= 1
+            }
+        } else if sym == kbit.types.KEY_RIGHT {
+            if app.cmd_cursor < app.cmd_text.len() {
+                app.cmd_cursor += 1
+            }
+        } else if sym == kbit.types.KEY_HOME {
+            app.cmd_cursor = 0
+        } else if sym == kbit.types.KEY_END {
+            app.cmd_cursor = app.cmd_text.len()
+        } else if (mods & (kbit.types.MOD_CTRL | kbit.types.MOD_ALT | kbit.types.MOD_LOGO)) == 0 {
+            let ub: [u8] = utf8
+            if ub.len() == 1 && ub[0] >= 0x20 && ub[0] <= 0x7E {
+                cmd_insert_byte(mut app, ub[0])
+            } else if sym >= 0x20 && sym <= 0x7E {
+                cmd_insert_byte(mut app, sym.to_u8())
+            }
+        }
+        return
+    }
+
+    let no_cmd_mods = (mods & (kbit.types.MOD_CTRL | kbit.types.MOD_ALT | kbit.types.MOD_LOGO)) == 0
+    if no_cmd_mods && (sym == ':' || utf8 == ":") {
+        app.cmd_mode = true
+        app.cmd_text.clear()
+        app.cmd_cursor = 0
+        app.key_seq.clear()
+        return
+    }
+
+    if sym == kbit.types.KEY_ESCAPE {
+        app.key_seq.clear()
+        return
+    }
+
+    let .Some(tok) = format_key(sym, mods) else { return }
+    let had_prefix = !app.key_seq.is_empty()
+    app.key_seq.push(tok)
+    let (km, cmd) = match_key(app.cfg, app.key_seq)
+    match km {
+        .Exact => {
+            app.key_seq.clear()
+            run_command_line(mut app, cmd)
+        },
+        .Prefix => {},
+        .None => {
+            app.key_seq.clear()
+            if had_prefix {
+                let (km2, cmd2) = match_key(app.cfg, tok)
+                match km2 {
+                    .Exact => run_command_line(mut app, cmd2),
+                    .Prefix => app.key_seq.push(tok),
+                    .None => {},
+                }
+            }
+        },
+    }
+}
+
+pub fn render_frame_into(app: AppState, mut px: [u32], c: kbit.types.CanvasMeta) {
+    match app.img {
+        .Some(img) => {
+            match effective_d4(app.view) {
+                .Some(d4) => {
+                    if d4 == 0 {
+                        let vp = calc_viewport(app.view, img.orig_w, img.orig_h, img.w, img.h, c.w, c.h)
+                        if vp.visible {
+                            if img.fmt is .Xrgb8888 {
+                                let hx0 = if vp.dst_x > 0 { vp.dst_x + 1 } else { 0 }
+                                let hy0 = if vp.dst_y > 0 { vp.dst_y + 1 } else { 0 }
+                                let hx1 = if vp.dst_x + vp.dst_w < c.w { vp.dst_x + vp.dst_w - 1 } else { c.w }
+                                let hy1 = if vp.dst_y + vp.dst_h < c.h { vp.dst_y + vp.dst_h - 1 } else { c.h }
+                                draw_background_outside(mut px, c, app.cfg.bg_mode, app.cfg.bg_color, hx0, hy0, hx1 - hx0, hy1 - hy0)
+                            } else {
+                                draw_background(mut px, c, app.cfg.bg_mode, app.cfg.bg_color)
+                            }
+                            draw_image_view(mut px, c, app.view, img.orig_w, img.orig_h, img.pixels.view_of(), img.w, img.h, img.fmt, true)
+                        } else {
+                            draw_background(mut px, c, app.cfg.bg_mode, app.cfg.bg_color)
+                        }
+                    } else if img.orient_key == d4 && img.orient_w > 0 && img.orient_h > 0 {
+                        let vp = calc_viewport(app.view, img.orig_w, img.orig_h, img.orient_w, img.orient_h, c.w, c.h)
+                        if vp.visible {
+                            if img.fmt is .Xrgb8888 {
+                                let hx0 = if vp.dst_x > 0 { vp.dst_x + 1 } else { 0 }
+                                let hy0 = if vp.dst_y > 0 { vp.dst_y + 1 } else { 0 }
+                                let hx1 = if vp.dst_x + vp.dst_w < c.w { vp.dst_x + vp.dst_w - 1 } else { c.w }
+                                let hy1 = if vp.dst_y + vp.dst_h < c.h { vp.dst_y + vp.dst_h - 1 } else { c.h }
+                                draw_background_outside(mut px, c, app.cfg.bg_mode, app.cfg.bg_color, hx0, hy0, hx1 - hx0, hy1 - hy0)
+                            } else {
+                                draw_background(mut px, c, app.cfg.bg_mode, app.cfg.bg_color)
+                            }
+                            draw_image_view(mut px, c, app.view, img.orig_w, img.orig_h, img.orient_pixels.view_of(), img.orient_w, img.orient_h, img.fmt, true)
+                        } else {
+                            draw_background(mut px, c, app.cfg.bg_mode, app.cfg.bg_color)
+                        }
+                    } else {
+                        draw_background(mut px, c, app.cfg.bg_mode, app.cfg.bg_color)
+                        draw_image_view(mut px, c, app.view, img.orig_w, img.orig_h, img.pixels.view_of(), img.w, img.h, img.fmt, false)
+                    }
+                },
+                .None => {
+                    draw_background(mut px, c, app.cfg.bg_mode, app.cfg.bg_color)
+                    draw_image_view(mut px, c, app.view, img.orig_w, img.orig_h, img.pixels.view_of(), img.w, img.h, img.fmt, false)
+                },
+            }
+        },
+        .None => {
+            draw_background(mut px, c, app.cfg.bg_mode, app.cfg.bg_color)
+        },
+    }
+    if app.cfg.overlay {
+        let shift_up: i32 = if app.cmd_mode && app.cfg.overlay_position_bottom {
+            bar_height(app.cfg.overlay_font_scale, c.scale)
+        } else {
+            0
+        }
+        let style = OverlayStyle {
+            bg_color: app.cfg.overlay_bg_color,
+            bg_alpha: app.cfg.overlay_bg_alpha,
+            text_color: app.cfg.overlay_text_color,
+            text_alpha: app.cfg.overlay_text_alpha,
+            bottom: app.cfg.overlay_position_bottom,
+            font_scale: app.cfg.overlay_font_scale,
+        }
+        draw_overlay_bar(mut px, c, style, app.overlay_cache, shift_up)
+    }
+    if app.cmd_mode {
+        draw_cmd_bar(mut px, c, app.cfg.overlay_font_scale, app.cmd_text, app.cmd_cursor)
+    }
+}
+
+priv fn handle_drop_uris(mut app: AppState, raw: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if !app.cfg.drag_and_drop {
+        return
+    }
+    apply_dialog_selection(mut app, raw)
+}
+
+pub fn draw_viewer_ui(
+    mut ui: kbit.ui.Ui,
+    mut px: [u32],
+    mut app: AppState,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    ui.canvas(mut px, "kimv_viewport", 0, 0) { u, p, cs =>
+        let c = u.canvas_meta()
+        if !app.initialized {
+            if cs.rect.w > 0 && cs.rect.h > 0 {
+                app.win_w = cs.rect.w
+                app.win_h = cs.rect.h
+            }
+            init_app_state(mut app)
+        } else if cs.rect.w > 0 && cs.rect.h > 0 && (cs.rect.w != app.win_w || cs.rect.h != app.win_h) {
+            app.win_w = cs.rect.w
+            app.win_h = cs.rect.h
+            let (ow, oh) = current_orig_dims(app)
+            if ow > 0 && oh > 0 {
+                fit_view(mut app.view, ow, oh, app.win_w, app.win_h)
+                prepare_image_orientation(mut app)
+                mark_ui_strings_dirty(mut app)
+                if image_needs_fullres(app) {
+                    let _ = perform_fullres_upgrade(mut app)
+                }
+            }
+        }
+
+        if u.take_drop_str(cs.rect) is .Some(dropped) {
+            handle_drop_uris(mut app, dropped)
+        }
+
+        let (ow, oh) = current_orig_dims(app)
+        if cs.dragging && (cs.delta_x != 0 || cs.delta_y != 0) && ow > 0 && oh > 0 {
+            pan_by(mut app.view, cs.delta_x.to_f64(), cs.delta_y.to_f64(), ow, oh, app.win_w, app.win_h)
+        }
+        if cs.scroll_y != 0.0 && ow > 0 && oh > 0 {
+            let raw_steps = -cs.scroll_y
+            let steps = if raw_steps < -1.5 { -1.5 } else if raw_steps > 1.5 { 1.5 } else { raw_steps }
+            zoom_at(mut app.view, steps, cs.local_mx.to_f64(), cs.local_my.to_f64(), ow, oh, app.win_w, app.win_h)
+            mark_ui_strings_dirty(mut app)
+            if image_needs_fullres(app) {
+                app.fullres_debounce_requested = true
+            }
+        }
+
+        let kcount = u.key_event_count()
+        if kcount > 0 && !u.key_consumed {
+            for ki in 0u64..kcount {
+                let (sym, mods, utf8) = u.key_event_at(ki)
+                handle_key_input(mut app, sym, mods, utf8)
+                if app.quit_requested {
+                    break
+                }
+            }
+            u.consume_key_events()
+        } else if u.has_key && !u.key_consumed {
+            let sym = u.key_sym
+            let mods = u.key_mods
+            let utf8 = u.key_utf8.clone()
+            u.key_consumed = true
+            handle_key_input(mut app, sym, mods, utf8)
+        }
+
+        refresh_cached_strings(mut app)
+        render_frame_into(app, mut p, c)
+        app.visual_dirty = false
+    }
+}
+
+priv fn read_stdin_paths(mut list: FileList) needs { std.sys.Stdio } {
+    match try std.sys.Stdio.read_all_bytes(MAX_STDIN_BYTES) {
+        .Ok(raw) => match try raw.to_str() {
+            .Ok(text) => list.add_stdin_text(text),
+            .Err(_) => {},
+        },
+        .Err(_) => {},
+    }
+}
+
+priv struct FileWatcher {
+    ifd: i32 = -1,
+    wd: i32 = -1,
+    watched_path: str = "",
+}
+
+priv fn watcher_open() -> FileWatcher needs { kbit.wl.WlSys } {
+    FileWatcher {
+        ifd: kbit.wl.inotify_init(),
+        wd: -1,
+        watched_path: std.text.with_capacity(256),
+    }
+}
+
+priv fn watcher_sync(mut w: FileWatcher, target: Option<str>, force: bool) needs { kbit.wl.WlSys } {
+    if w.ifd < 0 {
+        return
+    }
+    if !force {
+        let same = match target {
+            .Some(ref_p) => ref_p == w.watched_path,
+            .None => w.watched_path.is_empty(),
+        }
+        if same {
+            return
+        }
+    }
+    if w.wd >= 0 {
+        kbit.wl.inotify_rm_watch(w.ifd, w.wd)
+        w.wd = -1
+    }
+    w.watched_path.clear()
+    if target is .Some(p) {
+        if !p.is_empty() {
+            let wd = kbit.wl.inotify_watch_file(w.ifd, p)
+            if wd >= 0 {
+                w.wd = wd
+                w.watched_path.push(p)
+            }
+        }
+    }
+}
+
+priv fn watcher_close(mut w: FileWatcher) needs { kbit.wl.WlSys } {
+    if w.ifd >= 0 {
+        if w.wd >= 0 {
+            kbit.wl.inotify_rm_watch(w.ifd, w.wd)
+            w.wd = -1
+        }
+        let _ = kbit.wl.WlSys.close_fd(w.ifd)
+        w.ifd = -1
+    }
+    w.watched_path.clear()
+}
+
+priv fn slideshow_duration_ms(secs: f64) -> i64 {
+    if !std.f64.is_finite(secs) || secs <= 0.0 {
+        return 0
+    }
+    let ms_f = secs * 1000.0 + 0.5
+    if !std.f64.is_finite(ms_f) || ms_f < 1.0 {
+        1
+    } else if ms_f > 86_400_000.0 {
+        86_400_000
+    } else {
+        ms_f.to_i64()
+    }
+}
+
+priv fn sync_runtime_timers(mut app: AppState, mut ctx: kbit.app.AppCtx, now_ms: i64) needs { kbit.wl.WlSys } {
+    if app.anim_timer_dirty {
+        app.anim_timer_dirty = false
+        if app.anim_timer_id >= 0 {
+            ctx.cancel_timer(app.anim_timer_id)
+            app.anim_timer_id = -1
+        }
+        let delay: i64 = match app.img {
+            .Some(img) => {
+                if img.is_animated && app.playing {
+                    if img.frame_delay_ms == 0 { 100 } else { img.frame_delay_ms.to_i64() }
+                } else {
+                    0
+                }
+            },
+            .None => 0,
+        }
+        if delay > 0 {
+            app.next_anim_ms = std.i64.saturating_add(now_ms, delay)
+            app.anim_timer_id = ctx.add_timer(delay, 0)
+        } else {
+            app.next_anim_ms = 0
+        }
+    }
+
+    if app.slideshow_timer_dirty {
+        app.slideshow_timer_dirty = false
+        if app.slideshow_timer_id >= 0 {
+            ctx.cancel_timer(app.slideshow_timer_id)
+            app.slideshow_timer_id = -1
+        }
+        let dur_ms = slideshow_duration_ms(app.cfg.slideshow_duration)
+        if dur_ms > 0 && app.list.len() > 1 {
+            if app.slideshow_start_ms <= 0 {
+                app.slideshow_start_ms = now_ms
+            }
+            let due_ms = std.i64.saturating_add(app.slideshow_start_ms, dur_ms)
+            let target_ms = if app.cfg.overlay {
+                let tick_ms = std.i64.saturating_add(now_ms, 1000)
+                if due_ms < tick_ms { due_ms } else { tick_ms }
+            } else {
+                due_ms
+            }
+            let wait_ms = if target_ms > now_ms { target_ms - now_ms } else { 1 }
+            app.next_slideshow_ms = target_ms
+            app.slideshow_timer_id = ctx.add_timer(wait_ms, 0)
+        } else {
+            app.next_slideshow_ms = 0
+            app.slideshow_start_ms = 0
+            app.slideshow_elapsed_s = 0.0
+        }
+    }
+
+    if app.fullres_debounce_requested {
+        app.fullres_debounce_requested = false
+        if app.fullres_timer_id >= 0 {
+            ctx.cancel_timer(app.fullres_timer_id)
+            app.fullres_timer_id = -1
+        }
+        app.fullres_due_ms = std.i64.saturating_add(now_ms, FULLRES_DEBOUNCE_MS)
+        app.fullres_timer_id = ctx.add_timer(FULLRES_DEBOUNCE_MS, 0)
+    }
+}
+
+priv fn process_due_timers(
+    mut app: AppState,
+    mut ctx: kbit.app.AppCtx,
+    now_ms: i64,
+) needs { std.sys.Fs, std.sys.Stdio, kbit.wl.WlSys } {
+    if app.anim_timer_id >= 0 && app.next_anim_ms > 0 && now_ms >= app.next_anim_ms {
+        ctx.cancel_timer(app.anim_timer_id)
+        app.anim_timer_id = -1
+        app.next_anim_ms = 0
+        if step_gif_frame(mut app) {
+            app.anim_timer_dirty = true
+        }
+    }
+
+    if app.slideshow_timer_id >= 0 && app.next_slideshow_ms > 0 && now_ms >= app.next_slideshow_ms {
+        ctx.cancel_timer(app.slideshow_timer_id)
+        app.slideshow_timer_id = -1
+        app.next_slideshow_ms = 0
+        let dur_ms = slideshow_duration_ms(app.cfg.slideshow_duration)
+        if dur_ms > 0 && app.list.len() > 1 {
+            if app.slideshow_start_ms <= 0 {
+                app.slideshow_start_ms = now_ms
+            }
+            let due_ms = std.i64.saturating_add(app.slideshow_start_ms, dur_ms)
+            if now_ms >= due_ms {
+                app.slideshow_start_ms = now_ms
+                app.slideshow_elapsed_s = 0.0
+                if app.list.move_by(1) {
+                    load_current_image(mut app, false)
+                }
+            } else {
+                let elapsed_ms = if now_ms > app.slideshow_start_ms { now_ms - app.slideshow_start_ms } else { 0 }
+                app.slideshow_elapsed_s = elapsed_ms.to_f64() / 1000.0
+                if app.cfg.overlay {
+                    mark_ui_strings_dirty(mut app)
+                    app.visual_dirty = true
+                }
+            }
+            app.slideshow_timer_dirty = true
+        }
+    }
+
+    if app.fullres_timer_id >= 0 && app.fullres_due_ms > 0 && now_ms >= app.fullres_due_ms {
+        ctx.cancel_timer(app.fullres_timer_id)
+        app.fullres_timer_id = -1
+        app.fullres_due_ms = 0
+        let _ = perform_fullres_upgrade(mut app)
+    }
+}
+
+priv fn drain_ipc(
+    mut app: AppState,
+    mut ipc: IpcServer,
+    mut ctx: kbit.app.AppCtx,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Unix, kbit.wl.WlSys } {
+    if ipc.listen_fd >= 0 {
+        let new_fds = ipc_accept(mut ipc)
+        for i in 0u64..new_fds.len() {
+            let _ = ctx.watch_fd(new_fds[i], kbit.loop_ev.POLLIN)
+        }
+    }
+    if ipc.clients.is_empty() {
+        return
+    }
+    let fds = Vec.with_capacity<i32>(ipc.clients.len())
+    for i in 0u64..ipc.clients.len() {
+        fds.push(ipc.clients[i].fd)
+    }
+    for i in 0u64..fds.len() {
+        let cfd = fds[i]
+        let (lines, closed) = ipc_read_client(mut ipc, cfd)
+        for li in 0u64..lines.len() {
+            run_command_line(mut app, lines[li])
+            if app.quit_requested {
+                break
+            }
+        }
+        if closed {
+            ctx.unwatch_fd(cfd)
+        }
+        if app.quit_requested {
+            break
+        }
+    }
+}
+
+priv fn poll_file_dialog(
+    mut app: AppState,
+    mut dlg: FileDialog,
+    mut ctx: kbit.app.AppCtx,
+) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Unix, kbit.wl.WlSys } {
+    if !dlg.active {
+        return
+    }
+    let pr = dialog_poll(mut dlg)
+    if pr.closed_listen_fd >= 0 {
+        ctx.unwatch_fd(pr.closed_listen_fd)
+    }
+    if pr.closed_client_fd >= 0 {
+        ctx.unwatch_fd(pr.closed_client_fd)
+    }
+    if pr.new_client_fd >= 0 {
+        let _ = ctx.watch_fd(pr.new_client_fd, kbit.loop_ev.POLLIN)
+    }
+    if pr.finished {
+        if dlg.exported {
+            dlg.exported = false
+            ctx.unexport_toplevel()
+        }
+        if !pr.output.is_empty() {
+            apply_dialog_selection(mut app, pr.output)
+            ctx.mark_dirty()
+        }
+    }
+}
+
+priv fn launch_pending_dialog(
+    mut app: AppState,
+    mut dlg: FileDialog,
+    mut ctx: kbit.app.AppCtx,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, kbit.wl.WlSys } {
+    if !app.open_dialog_requested {
+        return
+    }
+    app.open_dialog_requested = false
+    if !app.cfg.file_dialog || dlg.active {
+        return
+    }
+    let dir = dialog_default_dir(app)
+    let parent_win = if app.cfg.file_dialog_floating {
+        ctx.export_toplevel() ?? ""
+    } else {
+        ""
+    }
+    let lfd = dialog_start(mut dlg, app.pid, dir, parent_win, app.cfg.file_dialog_floating)
+    if lfd >= 0 {
+        let _ = ctx.watch_fd(lfd, kbit.loop_ev.POLLIN)
+    } else if !parent_win.is_empty() {
+        ctx.unexport_toplevel()
+    }
+}
+
+priv fn flush_runtime_actions(
+    mut app: AppState,
+    mut dlg: FileDialog,
+    mut watcher: FileWatcher,
+    mut sent_title: str,
+    mut ctx: kbit.app.AppCtx,
+    now_ms: i64,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, kbit.wl.WlSys } {
+    launch_pending_dialog(mut app, mut dlg, mut ctx)
+    if app.watch_dirty {
+        app.watch_dirty = false
+        watcher_sync(mut watcher, app.list.current(), false)
+    }
+    if app.fullscreen_toggle_requested {
+        app.fullscreen_toggle_requested = false
+        ctx.toggle_fullscreen()
+    }
+    if app.title_dirty {
+        refresh_cached_strings(mut app)
+    }
+    if app.last_title != sent_title {
+        sent_title.clear()
+        sent_title.push(app.last_title)
+        ctx.set_title(sent_title)
+    }
+    if app.memory_trim_needed {
+        app.memory_trim_needed = false
+        ctx.trim_memory()
+    }
+    sync_runtime_timers(mut app, mut ctx, now_ms)
+    if app.visual_dirty {
+        app.visual_dirty = false
+        ctx.mark_dirty()
+    }
+    if app.quit_requested {
+        ctx.quit()
+    }
+}
+
+priv fn startup_cmds_has_quit(cmds: Vec<str>) -> bool {
+    for i in 0u64..cmds.len() {
+        let parts = split_commands(cmds[i])
+        for j in 0u64..parts.len() {
+            let (name, _) = split_first_word(parts[j])
+            if name == "quit" || name == "q" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn compute_viewer_wait(
+    ev: kbit.loop_ev.EventLoop,
+    win: kbit.wl.WlWindow,
+    ui: kbit.ui.Ui,
+    now_ms: i64,
+) -> i32 {
+    let can_draw = win.can_draw()
+    let want_draw = win.configured && (win.needs_redraw || ui.wants_redraw() || ev.dirty)
+    if want_draw && can_draw {
+        return 0
+    }
+    let cap_ms = win.repeat_timeout_ms(now_ms).to_i64()
+    if can_draw {
+        let ut = ui.next_timer_ms()
+        if ut >= 0 && (cap_ms < 0 || ut < cap_ms) {
+            cap_ms = ut
+        }
+    }
+    ev.next_timeout_ms(now_ms, cap_ms)
+}
+
+priv fn run_viewer_loop(
+    mut app: AppState,
+    mut ipc: IpcServer,
+    mut dlg: FileDialog,
+    mut watcher: FileWatcher,
+    app_cfg: kbit.app.AppConfig,
+    mut sent_title: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Unix, kbit.wl.WlSys } {
+    let ev = kbit.loop_ev.EventLoop.new()
+    let _ = ev.open_signals()
+    let .Some(win) = kbit.wl.WlWindow.open_with_signals(
+        app_cfg.app_id,
+        app_cfg.title,
+        app_cfg.init_w,
+        app_cfg.init_h,
+        app_cfg.min_w,
+        app_cfg.min_h,
+        ev.sig_fd,
+    ) else {
+        ev.close_signals()
+        std.sys.Stdio.eprintln("kbit: failed to connect to Wayland compositor")
+        return
+    }
+
+    let ui = kbit.ui.Ui.new()
+    let ctx = kbit.app.AppCtx {
+        win,
+        ev,
+        title: app_cfg.title.clone(),
+    }
+    if app_cfg.fullscreen {
+        ctx.win.set_fullscreen()
+    }
+    if ipc.listen_fd >= 0 {
+        let _ = ctx.watch_fd(ipc.listen_fd, kbit.loop_ev.POLLIN)
+    }
+    if watcher.ifd >= 0 {
+        let _ = ctx.watch_fd(watcher.ifd, kbit.loop_ev.POLLIN)
+    }
+    ctx.mark_dirty()
+
+    let last_w: i32 = 0
+    let last_h: i32 = 0
+    while !ctx.win.should_close && ctx.ev.is_running() && !kbit.wl.WlWindow.should_stop() {
+        let now_ms = ctx.now_ms()
+        if ctx.ev.ready_len() > 0 {
+            for i in 0u64..ctx.ev.ready_len() {
+                let item = ctx.ev.ready_at(i)
+                if ctx.ev.is_watch_alive(item.watch_id) {
+                    match item.event {
+                        .Init => {},
+                        .Timer(_id) => {
+                            process_due_timers(mut app, mut ctx, now_ms)
+                        },
+                        .Fd(fd, _revents) => {
+                            if fd == watcher.ifd && watcher.ifd >= 0 {
+                                if kbit.wl.inotify_drain(watcher.ifd) && app.img is .Some(_) {
+                                    load_current_image(mut app, true)
+                                    watcher_sync(mut watcher, app.list.current(), true)
+                                    app.watch_dirty = false
+                                }
+                            } else if dlg.active && (fd == dlg.listen_fd || fd == dlg.client_fd) {
+                                poll_file_dialog(mut app, mut dlg, mut ctx)
+                            } else {
+                                drain_ipc(mut app, mut ipc, mut ctx)
+                            }
+                        },
+                        .Sigchld => {
+                            if dlg.active {
+                                poll_file_dialog(mut app, mut dlg, mut ctx)
+                            }
+                        },
+                    }
+                    if app.quit_requested || ctx.win.should_close || !ctx.ev.is_running() {
+                        break
+                    }
+                }
+            }
+            ctx.ev.clear_ready()
+            flush_runtime_actions(mut app, mut dlg, mut watcher, mut sent_title, mut ctx, now_ms)
+            if ctx.win.should_close || !ctx.ev.is_running() {
+                break
+            }
+        }
+
+        ctx.win.repeat_tick(mut ui, now_ms)
+
+        if ctx.win.configured && (ctx.win.phys_w != last_w || ctx.win.phys_h != last_h) && ctx.win.phys_w > 0 && ctx.win.phys_h > 0 {
+            last_w = ctx.win.phys_w
+            last_h = ctx.win.phys_h
+            ctx.win.needs_redraw = true
+        }
+
+        let want_draw = ctx.win.configured && (ctx.win.needs_redraw || ui.wants_redraw() || ctx.ev.dirty)
+        if want_draw && ctx.win.can_draw() {
+            if ctx.win.acquire_frame() is .Some(frame) {
+                let meta = kbit.types.CanvasMeta.new(frame.w, frame.h, frame.w, frame.scale)
+                let _ = kbit.wl.with_acquired_shm(frame) { mut px =>
+                    if app_cfg.clear_bg {
+                        ui.begin_frame(mut px, meta, now_ms)
+                    } else {
+                        ui.begin(meta, now_ms)
+                    }
+                    let px_n = px.len()
+                    draw_viewer_ui(mut ui, mut px[0..px_n], mut app)
+                    ui.end(mut px)
+                    true
+                }
+                ctx.ev.dirty = false
+                flush_runtime_actions(mut app, mut dlg, mut watcher, mut sent_title, mut ctx, now_ms)
+                if ctx.win.should_close || !ctx.ev.is_running() {
+                    ctx.quit()
+                    break
+                }
+                ctx.win.set_cursor(ui.cursor())
+                if !ctx.win.commit_frame(frame) {
+                    ctx.quit()
+                    break
+                }
+            } else if ctx.win.has_free_slot() {
+                ctx.win.needs_redraw = false
+                ctx.ev.dirty = false
+                ui.wants_redraw_flag = false
+            }
+        }
+
+        if ctx.win.should_close || !ctx.ev.is_running() || kbit.wl.WlWindow.should_stop() {
+            break
+        }
+        if !ctx.win.flush() {
+            break
+        }
+
+        let poll_now = ctx.now_ms()
+        let timeout = compute_viewer_wait(ctx.ev, ctx.win, ui, poll_now)
+        let wl_ev: i16 = kbit.loop_ev.POLLIN | (if ctx.win.has_pending_tx() { kbit.loop_ev.POLLOUT } else { 0 })
+        let po = ctx.ev.poll_step(ctx.win.fd, wl_ev, timeout)
+        if po.stop || po.wl_hangup {
+            ctx.quit()
+            break
+        }
+        if po.wl_writable {
+            if !ctx.win.flush() {
+                break
+            }
+        }
+        if po.wl_readable {
+            ctx.win.process_readable(mut ui)
+            if ctx.win.should_close {
+                break
+            }
+        }
+        let after_ms = ctx.now_ms()
+        if ui.tick_timers(after_ms) {
+            ctx.win.needs_redraw = true
+        }
+    }
+
+    ctx.win.close()
+    ctx.ev.close_signals()
+}
+
+priv fn write_stdout_text(text: str) needs { std.sys.Stdio } {
+    match try std.sys.Stdio.write_out(text) {
+        .Ok(()) => {},
+        .Err(e) => std.sys.Stdio.eprintln(e.path),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, kbit.wl.WlSys } {
+        let args = std.os.args()
+        let probe_cfg = default_config()
+        let probe_cli = parse_cli(args, mut probe_cfg)
+        match probe_cli.action {
+            .Help => {
+                write_stdout_text(usage_text())
+                write_stdout_text("\n")
+                return 0
+            },
+            .Version => {
+                let vline = std.text.with_capacity(32)
+                vline.push("kimv ")
+                vline.push(VERSION)
+                vline.push("\n")
+                write_stdout_text(vline)
+                return 0
+            },
+            .Error => {
+                std.sys.Stdio.eprintln(usage_text())
+                return 1
+            },
+            .Run => {},
+        }
+
+        let cfg = load_config()
+        let cli = parse_cli(args, mut cfg)
+        if !(cli.action is .Run) {
+            std.sys.Stdio.eprintln(usage_text())
+            return 1
+        }
+
+        let pid = std.sys.Process.pid()
+        let app = AppState.new(move cfg, cli.app_id, pid)
+
+        if cli.paths.len() == 1 && app.cfg.browse_directory && cli.start_select.is_empty() && cli.paths[0] != "-" {
+            app.list.add_with_siblings(cli.paths[0], app.cfg.recursively)
+        } else if !cli.paths.is_empty() {
+            let stdin_read = false
+            for i in 0u64..cli.paths.len() {
+                if cli.paths[i] == "-" {
+                    if !stdin_read {
+                        stdin_read = true
+                        read_stdin_paths(mut app.list)
+                    }
+                } else {
+                    app.list.add_path(cli.paths[i], app.cfg.recursively)
+                }
+            }
+        } else if !std.sys.Stdio.is_tty(0) {
+            read_stdin_paths(mut app.list)
+        }
+
+        if !cli.start_select.is_empty() {
+            let _ = app.list.select_by_str(cli.start_select)
+        }
+
+        app.startup_cmds = move cli.startup_cmds
+        if startup_cmds_has_quit(app.startup_cmds) {
+            init_app_state(mut app)
+        }
+
+        if !app.quit_requested {
+            refresh_cached_strings(mut app)
+            let ipc = ipc_start(pid)
+            let dlg = dialog_new()
+            let watcher = watcher_open()
+            let app_cfg = kbit.app.AppConfig {
+                app_id: app.app_id.clone(),
+                title: app.last_title.clone(),
+                init_w: app.cfg.width,
+                init_h: app.cfg.height,
+                min_w: 160,
+                min_h: 120,
+                fullscreen: app.cfg.fullscreen,
+                csd: false,
+                clear_bg: false,
+                esc_quits: false,
+                enable_clipboard: true,
+            }
+            let sent_title = app.last_title.clone()
+            run_viewer_loop(mut app, mut ipc, mut dlg, mut watcher, app_cfg, mut sent_title)
+            watcher_close(mut watcher)
+            dialog_shutdown(move dlg)
+            ipc_shutdown(mut ipc)
+        }
+
+        if app.cfg.list_files_at_exit {
+            for i in 0u64..app.list.items.len() {
+                let line = std.text.with_capacity(app.list.items[i].len() + 1)
+                line.push(app.list.items[i])
+                line.push("\n")
+                write_stdout_text(line)
+            }
+        }
+        0
+    }
+}

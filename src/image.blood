@@ -1,0 +1,1022 @@
+namespace kimv
+
+@derive(Eq, Show, Copy)
+pub enum ImageError {
+    Io,
+    Unsupported,
+    Malformed,
+    TooLarge,
+}
+
+priv fn image_caps() -> image.Caps {
+    image.Caps {
+        max_pixels: image.MAX_RASTER_PIXELS,
+        max_chunks: image.DEFAULT_MAX_CHUNKS,
+    }
+}
+
+priv fn map_image_err(err: image.Error) -> ImageError {
+    match err {
+        .Malformed => .Malformed,
+        .Unsupported => .Unsupported,
+        .PixelLimit { .. } => .TooLarge,
+    }
+}
+
+priv fn valid_image_dims(w: u64, h: u64) -> Result<u64, ImageError> {
+    if w == 0 || h == 0 {
+        return .Err(.Malformed)
+    }
+    if w > MAX_IMAGE_DIM.to_u64() || h > MAX_IMAGE_DIM.to_u64() {
+        return .Err(.TooLarge)
+    }
+    let pixels = w * h
+    if pixels > MAX_IMAGE_BYTES / 4 {
+        return .Err(.TooLarge)
+    }
+    .Ok(pixels)
+}
+
+priv fn bytes_match(data: [u8], off: u64, pat: [u8]) -> bool {
+    if off > data.len() || data.len() - off < pat.len() {
+        return false
+    }
+    for i in 0u64..pat.len() {
+        if data[off + i] != pat[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn rd16_be(data: [u8], off: u64) -> u16 {
+    ((data[off].to_u16() << 8) | data[off + 1].to_u16())
+}
+
+priv fn rd16_le(data: [u8], off: u64) -> u16 {
+    (data[off].to_u16() | (data[off + 1].to_u16() << 8))
+}
+
+priv fn rd32_be(data: [u8], off: u64) -> u32 {
+    (data[off].to_u32() << 24)
+        | (data[off + 1].to_u32() << 16)
+        | (data[off + 2].to_u32() << 8)
+        | data[off + 3].to_u32()
+}
+
+priv fn rd32_le(data: [u8], off: u64) -> u32 {
+    data[off].to_u32()
+        | (data[off + 1].to_u32() << 8)
+        | (data[off + 2].to_u32() << 16)
+        | (data[off + 3].to_u32() << 24)
+}
+
+priv fn rd16(data: [u8], off: u64, little_endian: bool) -> u16 {
+    if little_endian {
+        rd16_le(data, off)
+    } else {
+        rd16_be(data, off)
+    }
+}
+
+priv fn rd32(data: [u8], off: u64, little_endian: bool) -> u32 {
+    if little_endian {
+        rd32_le(data, off)
+    } else {
+        rd32_be(data, off)
+    }
+}
+
+pub fn parse_exif_orientation(data: [u8]) -> (i32, bool) {
+    let len = data.len()
+    if len < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return (0, false)
+    }
+    let pos: u64 = 2
+    while pos + 2 <= len {
+        if data[pos] != 0xFF {
+            return (0, false)
+        }
+        while pos < len && data[pos] == 0xFF {
+            pos += 1
+        }
+        if pos >= len {
+            return (0, false)
+        }
+        let marker = data[pos]
+        pos += 1
+        if marker == 0xDA || marker == 0xD9 {
+            return (0, false)
+        }
+        if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8) {
+            continue
+        }
+        if pos + 2 > len {
+            return (0, false)
+        }
+        let slen = rd16_be(data, pos).to_u64()
+        if slen < 2 || slen > len - pos {
+            return (0, false)
+        }
+        if marker == 0xE1 && slen >= 16 && bytes_match(data, pos + 2, b"Exif\0\0") {
+            let tiff_start = pos + 8
+            let tiff_len = slen - 8
+            if tiff_len < 8 {
+                return (0, false)
+            }
+            let b0 = data[tiff_start]
+            let b1 = data[tiff_start + 1]
+            let little_endian = if b0 == 'I' && b1 == 'I' {
+                true
+            } else if b0 == 'M' && b1 == 'M' {
+                false
+            } else {
+                return (0, false)
+            }
+            if rd16(data, tiff_start + 2, little_endian) != 42 {
+                return (0, false)
+            }
+            let ifd_off = rd32(data, tiff_start + 4, little_endian).to_u64()
+            if ifd_off > tiff_len || tiff_len - ifd_off < 2 {
+                return (0, false)
+            }
+            let count = rd16(data, tiff_start + ifd_off, little_endian).to_u64()
+            let entry_off = ifd_off + 2
+            for _ in 0u64..count {
+                if entry_off > tiff_len || tiff_len - entry_off < 12 {
+                    return (0, false)
+                }
+                let tag = rd16(data, tiff_start + entry_off, little_endian)
+                if tag == 0x0112 {
+                    let orient = rd16(data, tiff_start + entry_off + 8, little_endian)
+                    return match orient {
+                        1 => (0, false),
+                        2 => (0, true),
+                        3 => (180, false),
+                        4 => (180, true),
+                        5 => (270, true),
+                        6 => (90, false),
+                        7 => (90, true),
+                        8 => (270, false),
+                        _ => (0, false),
+                    }
+                }
+                entry_off += 12
+            }
+            return (0, false)
+        }
+        pos += slen
+    }
+    (0, false)
+}
+
+@overflow(wrap)
+priv fn pack_rgba_opaque_slice(rgba: [u8], mut out: [u32], pixel_count: u64) {
+    let byte_len = pixel_count * 4
+    if pixel_count == 0 || rgba.len() < byte_len || out.len() < pixel_count {
+        return
+    }
+    let src: [u8] = rgba[0..byte_len]
+    let m_g = std.simd.u32x8.splat(0x0000_FF00)
+    let m_a = std.simd.u32x8.splat(0xFF00_0000)
+    let m_ff = std.simd.u32x8.splat(0x0000_00FF)
+    let i: u64 = 0
+    let off: u64 = 0
+    while pixel_count - i >= 32 {
+        let v0 = std.simd.u32x8.load(src, off)
+        let v1 = std.simd.u32x8.load(src, off + 32)
+        let v2 = std.simd.u32x8.load(src, off + 64)
+        let v3 = std.simd.u32x8.load(src, off + 96)
+        let o0 = (v0 & m_g) | m_a | ((v0 & m_ff) << 16) | ((v0 >> 16) & m_ff)
+        let o1 = (v1 & m_g) | m_a | ((v1 & m_ff) << 16) | ((v1 >> 16) & m_ff)
+        let o2 = (v2 & m_g) | m_a | ((v2 & m_ff) << 16) | ((v2 >> 16) & m_ff)
+        let o3 = (v3 & m_g) | m_a | ((v3 & m_ff) << 16) | ((v3 >> 16) & m_ff)
+        std.simd.u32x8.store_slice(o0, mut out, i)
+        std.simd.u32x8.store_slice(o1, mut out, i + 8)
+        std.simd.u32x8.store_slice(o2, mut out, i + 16)
+        std.simd.u32x8.store_slice(o3, mut out, i + 24)
+        i += 32
+        off += 128
+    }
+    while pixel_count - i >= 8 {
+        let v = std.simd.u32x8.load(src, off)
+        let o = (v & m_g) | m_a | ((v & m_ff) << 16) | ((v >> 16) & m_ff)
+        std.simd.u32x8.store_slice(o, mut out, i)
+        i += 8
+        off += 32
+    }
+    while i < pixel_count {
+        let w = std.bytes.load_u32_le(src, off)
+        out[i] = 0xFF00_0000 | (w & 0x0000_FF00) | ((w & 0x0000_00FF) << 16) | ((w >> 16) & 0x0000_00FF)
+        i += 1
+        off += 4
+    }
+}
+
+@overflow(wrap)
+priv fn pack_rgba_auto_slice(rgba: [u8], mut out: [u32], pixel_count: u64) -> bool {
+    let byte_len = pixel_count * 4
+    if pixel_count == 0 || rgba.len() < byte_len || out.len() < pixel_count {
+        return false
+    }
+    let src: [u8] = rgba[0..byte_len]
+    let m_ag = std.simd.u32x8.splat(0xFF00_FF00)
+    let m_a = std.simd.u32x8.splat(0xFF00_0000)
+    let m_ff = std.simd.u32x8.splat(0x0000_00FF)
+    let alpha_acc = m_a
+    let i: u64 = 0
+    let off: u64 = 0
+    while pixel_count - i >= 32 {
+        let v0 = std.simd.u32x8.load(src, off)
+        let v1 = std.simd.u32x8.load(src, off + 32)
+        let v2 = std.simd.u32x8.load(src, off + 64)
+        let v3 = std.simd.u32x8.load(src, off + 96)
+        alpha_acc = alpha_acc & v0 & v1 & v2 & v3
+        let o0 = (v0 & m_ag) | ((v0 & m_ff) << 16) | ((v0 >> 16) & m_ff)
+        let o1 = (v1 & m_ag) | ((v1 & m_ff) << 16) | ((v1 >> 16) & m_ff)
+        let o2 = (v2 & m_ag) | ((v2 & m_ff) << 16) | ((v2 >> 16) & m_ff)
+        let o3 = (v3 & m_ag) | ((v3 & m_ff) << 16) | ((v3 >> 16) & m_ff)
+        std.simd.u32x8.store_slice(o0, mut out, i)
+        std.simd.u32x8.store_slice(o1, mut out, i + 8)
+        std.simd.u32x8.store_slice(o2, mut out, i + 16)
+        std.simd.u32x8.store_slice(o3, mut out, i + 24)
+        i += 32
+        off += 128
+    }
+    while pixel_count - i >= 8 {
+        let v = std.simd.u32x8.load(src, off)
+        alpha_acc = alpha_acc & v
+        let o = (v & m_ag) | ((v & m_ff) << 16) | ((v >> 16) & m_ff)
+        std.simd.u32x8.store_slice(o, mut out, i)
+        i += 8
+        off += 32
+    }
+    let has_translucent = ((alpha_acc & m_a) != m_a).bitmask() != 0
+    while i < pixel_count {
+        let w = std.bytes.load_u32_le(src, off)
+        if (w & 0xFF00_0000) != 0xFF00_0000 {
+            has_translucent = true
+        }
+        out[i] = (w & 0xFF00_FF00) | ((w & 0x0000_00FF) << 16) | ((w >> 16) & 0x0000_00FF)
+        i += 1
+        off += 4
+    }
+    has_translucent
+}
+
+priv fn pack_rgba_into(rgba: [u8], pixel_count: u64, mut out: Vec<u32>) -> (bool, kbit.types.ImgFmt) {
+    if out.len() != pixel_count {
+        out = Vec.filled<u32>(pixel_count, 0)
+    }
+    let dst_sl = out.slice_mut(0, pixel_count)
+    let has_translucent = pack_rgba_auto_slice(rgba, mut dst_sl, pixel_count)
+    let fmt: kbit.types.ImgFmt = if has_translucent {
+        .Argb8888
+    } else {
+        .Xrgb8888
+    }
+    (has_translucent, fmt)
+}
+
+priv fn pack_rgba(rgba: [u8], w: u32, h: u32) -> (Vec<u32>, bool, kbit.types.ImgFmt) fails { ImageError } {
+    let pixel_count = match valid_image_dims(w.to_u64(), h.to_u64()) {
+        .Ok(n) => n,
+        .Err(e) => fail e,
+    }
+    if rgba.len() < pixel_count * 4 {
+        fail .Malformed
+    }
+    let out = Vec.filled<u32>(pixel_count, 0)
+    let (has_alpha, fmt) = pack_rgba_into(rgba, pixel_count, mut out)
+    (out, has_alpha, fmt)
+}
+
+priv fn pack_rgba_opaque(move rgba: Vec<u8>, w: u32, h: u32) -> (Vec<u32>, bool, kbit.types.ImgFmt) fails { ImageError } {
+    let pixel_count = match valid_image_dims(w.to_u64(), h.to_u64()) {
+        .Ok(n) => n,
+        .Err(e) => fail e,
+    }
+    if rgba.len() < pixel_count * 4 {
+        fail .Malformed
+    }
+    let out = Vec.filled<u32>(pixel_count, 0)
+    let dst_sl = out.slice_mut(0, pixel_count)
+    pack_rgba_opaque_slice(rgba.view_of(), mut dst_sl, pixel_count)
+    (out, false, .Xrgb8888)
+}
+
+priv fn pack_rgba_consume(move rgba: Vec<u8>, w: u32, h: u32) -> (Vec<u32>, bool, kbit.types.ImgFmt) fails { ImageError } {
+    pack_rgba(rgba.view_of(), w, h)?
+}
+
+priv fn choose_jpeg_scale(orig_w: u32, orig_h: u32, target_w: u32, target_h: u32, swap_target: bool) -> u32 {
+    if target_w == 0 || target_h == 0 {
+        return 8
+    }
+    let tw = if swap_target { target_h.to_u64() } else { target_w.to_u64() }
+    let th = if swap_target { target_w.to_u64() } else { target_h.to_u64() }
+    let ow = orig_w.to_u64()
+    let oh = orig_h.to_u64()
+    let scales: [u32; 4] = [1, 2, 4, 8]
+    for s in scales {
+        let su = s.to_u64()
+        let sw = (ow * su + 7) / 8
+        let sh = (oh * su + 7) / 8
+        if sw >= tw || sh >= th {
+            return s
+        }
+    }
+    8
+}
+
+priv fn decode_jpeg_bytes(data: [u8], target_w: u32, target_h: u32, source_path: str) -> DecodedImage fails { ImageError } {
+    let caps = image_caps()
+    let hdr = image.inspect(data, caps) catch { e => fail map_image_err(e) }
+    let _ = match valid_image_dims(hdr.w.to_u64(), hdr.h.to_u64()) {
+        .Ok(n) => n,
+        .Err(e) => fail e,
+    }
+    let (exif_rot, exif_flip_h) = parse_exif_orientation(data)
+    let swap_target = exif_rot == 90 || exif_rot == 270
+    let scale = choose_jpeg_scale(hdr.w, hdr.h, target_w, target_h, swap_target)
+    let decoded = if scale == 8 {
+        image.decode(data, caps) catch { e => fail map_image_err(e) }
+    } else {
+        let options = image.JpegOptions { scale }
+        image.jpeg_decode_with(data, caps, options) catch { e => fail map_image_err(e) }
+    }
+    let dec_w = decoded.w
+    let dec_h = decoded.h
+    let (pixels, has_alpha, fmt) = pack_rgba_opaque(move decoded.pixels, dec_w, dec_h)?
+    DecodedImage {
+        orig_w: hdr.w,
+        orig_h: hdr.h,
+        w: dec_w,
+        h: dec_h,
+        has_alpha,
+        pixels,
+        fmt,
+        exif_rot,
+        exif_flip_h,
+        is_downscaled: scale < 8,
+        is_animated: false,
+        frame_delay_ms: 0,
+        source_path: source_path.clone(),
+    }
+}
+
+priv fn gif_skip_subblocks(data: [u8], mut pos: u64) -> bool {
+    let len = data.len()
+    while pos < len {
+        let sub = data[pos].to_u64()
+        pos += 1
+        if sub == 0 {
+            return true
+        }
+        if sub > len - pos {
+            return false
+        }
+        pos += sub
+    }
+    false
+}
+
+priv fn gif_has_multiple_frames(data: [u8]) -> bool {
+    let len = data.len()
+    if len < 14 {
+        return false
+    }
+    let flags = data[10]
+    let pos: u64 = 13
+    if (flags & 0x80) != 0 {
+        let gct_entries = 1u64 << ((flags & 0x07).to_u64() + 1)
+        let gct_bytes = gct_entries * 3
+        if gct_bytes > len - pos {
+            return false
+        }
+        pos += gct_bytes
+    }
+    let frames: u64 = 0
+    while pos < len {
+        let tag = data[pos]
+        pos += 1
+        if tag == 0x3B {
+            break
+        } else if tag == 0x21 {
+            if pos >= len {
+                break
+            }
+            pos += 1
+            if !gif_skip_subblocks(data, mut pos) {
+                break
+            }
+        } else if tag == 0x2C {
+            frames += 1
+            if frames >= 2 {
+                return true
+            }
+            if len - pos < 9 {
+                break
+            }
+            let lflags = data[pos + 8]
+            pos += 9
+            if (lflags & 0x80) != 0 {
+                let lct_entries = 1u64 << ((lflags & 0x07).to_u64() + 1)
+                let lct_bytes = lct_entries * 3
+                if lct_bytes > len - pos {
+                    break
+                }
+                pos += lct_bytes
+            }
+            if pos >= len {
+                break
+            }
+            pos += 1
+            if !gif_skip_subblocks(data, mut pos) {
+                break
+            }
+        } else {
+            break
+        }
+    }
+    false
+}
+
+priv fn copy_slice_to_vec(data: [u8]) -> Vec<u8> {
+    let out = Vec.filled<u8>(data.len(), 0)
+    for i in 0u64..data.len() {
+        out[i] = data[i]
+    }
+    out
+}
+
+priv fn decode_gif_bytes(data: [u8], source_path: str) -> DecodedImage fails { ImageError } {
+    let caps = image_caps()
+    let reader = image.gif_open(data, caps) catch { e => fail map_image_err(e) }
+    let first_opt = image.gif_next(data, mut reader) catch { e => fail map_image_err(e) }
+    let .Some(first) = first_opt else { fail .Malformed }
+    let frame_view = reader.frame()
+    let w = frame_view.w
+    let h = frame_view.h
+    let (pixels, has_alpha, fmt) = pack_rgba(frame_view.pixels.view_of(), w, h)?
+    let animated = gif_has_multiple_frames(data)
+    let delay = if first.delay_ms == 0 { 100u32 } else { first.delay_ms }
+    if animated {
+        DecodedImage {
+            orig_w: w,
+            orig_h: h,
+            w,
+            h,
+            has_alpha,
+            pixels,
+            fmt,
+            is_animated: true,
+            frame_delay_ms: delay,
+            source_path: source_path.clone(),
+            gif_raw: copy_slice_to_vec(data),
+            gif_reader: .Some(move reader),
+        }
+    } else {
+        DecodedImage {
+            orig_w: w,
+            orig_h: h,
+            w,
+            h,
+            has_alpha,
+            pixels,
+            fmt,
+            is_animated: false,
+            frame_delay_ms: 0,
+            source_path: source_path.clone(),
+        }
+    }
+}
+
+priv fn decode_farbfeld_bytes(data: [u8], source_path: str) -> DecodedImage fails { ImageError } {
+    if data.len() < 16 || !bytes_match(data, 0, b"farbfeld") {
+        fail .Malformed
+    }
+    let w = rd32_be(data, 8)
+    let h = rd32_be(data, 12)
+    let pixel_count = match valid_image_dims(w.to_u64(), h.to_u64()) {
+        .Ok(n) => n,
+        .Err(e) => fail e,
+    }
+    if pixel_count > (data.len() - 16) / 8 {
+        fail .Malformed
+    }
+    let pixels = Vec.filled<u32>(pixel_count, 0)
+    let has_translucent = false
+    for i in 0u64..pixel_count {
+        let off = 16 + i * 8
+        let r = data[off].to_u32()
+        let g = data[off + 2].to_u32()
+        let b = data[off + 4].to_u32()
+        let a = data[off + 6].to_u32()
+        if a < 255 {
+            has_translucent = true
+        }
+        pixels[i] = (a << 24) | (r << 16) | (g << 8) | b
+    }
+    let fmt: kbit.types.ImgFmt = if has_translucent {
+        .Argb8888
+    } else {
+        .Xrgb8888
+    }
+    DecodedImage {
+        orig_w: w,
+        orig_h: h,
+        w,
+        h,
+        has_alpha: has_translucent,
+        pixels,
+        fmt,
+        source_path: source_path.clone(),
+    }
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0B || b == 0x0C
+}
+
+priv fn pnm_next_int(data: [u8], mut pos: u64) -> Option<i64> {
+    let len = data.len()
+    while pos < len {
+        let b = data[pos]
+        if b == '#' {
+            while pos < len && data[pos] != '\n' {
+                pos += 1
+            }
+        } else if is_ascii_ws(b) {
+            pos += 1
+        } else {
+            break
+        }
+    }
+    if pos >= len || data[pos] < '0' || data[pos] > '9' {
+        return .None
+    }
+    let val: i64 = 0
+    while pos < len && data[pos] >= '0' && data[pos] <= '9' {
+        val = val * 10 + (data[pos] - '0').to_i64()
+        pos += 1
+        if val > 1_000_000 {
+            return .None
+        }
+    }
+    .Some(val)
+}
+
+priv fn pnm_scale(sample: i64, maxval: i64) -> u32 {
+    let clamped = if sample < 0 {
+        0i64
+    } else if sample > maxval {
+        maxval
+    } else {
+        sample
+    }
+    ((clamped * 255) / maxval).to_u32()
+}
+
+priv fn decode_pnm_bytes(data: [u8], source_path: str) -> DecodedImage fails { ImageError } {
+    if data.len() < 7 || data[0] != 'P' {
+        fail .Malformed
+    }
+    let kind = data[1]
+    if kind != '3' && kind != '5' && kind != '6' {
+        fail .Unsupported
+    }
+    let pos: u64 = 2
+    let .Some(w_i) = pnm_next_int(data, mut pos) else { fail .Malformed }
+    let .Some(h_i) = pnm_next_int(data, mut pos) else { fail .Malformed }
+    let .Some(mv) = pnm_next_int(data, mut pos) else { fail .Malformed }
+    if mv <= 0 || mv > 255 || pos >= data.len() || !is_ascii_ws(data[pos]) {
+        fail .Malformed
+    }
+    pos += 1
+    if w_i <= 0 || h_i <= 0 {
+        fail .Malformed
+    }
+    let pixel_count = match valid_image_dims(w_i.to_u64(), h_i.to_u64()) {
+        .Ok(n) => n,
+        .Err(e) => fail e,
+    }
+    let rem = data.len() - pos
+    if (kind == '6' && pixel_count > rem / 3) || (kind == '5' && pixel_count > rem) {
+        fail .Malformed
+    }
+    let pixels = Vec.filled<u32>(pixel_count, 0)
+    if kind == '6' {
+        for i in 0u64..pixel_count {
+            let off = pos + i * 3
+            let r = pnm_scale(data[off].to_i64(), mv)
+            let g = pnm_scale(data[off + 1].to_i64(), mv)
+            let b = pnm_scale(data[off + 2].to_i64(), mv)
+            pixels[i] = 0xFF00_0000 | (r << 16) | (g << 8) | b
+        }
+    } else if kind == '5' {
+        for i in 0u64..pixel_count {
+            let v = pnm_scale(data[pos + i].to_i64(), mv)
+            pixels[i] = 0xFF00_0000 | (v << 16) | (v << 8) | v
+        }
+    } else {
+        for i in 0u64..pixel_count {
+            let .Some(ri) = pnm_next_int(data, mut pos) else { fail .Malformed }
+            let .Some(gi) = pnm_next_int(data, mut pos) else { fail .Malformed }
+            let .Some(bi) = pnm_next_int(data, mut pos) else { fail .Malformed }
+            let r = pnm_scale(ri, mv)
+            let g = pnm_scale(gi, mv)
+            let b = pnm_scale(bi, mv)
+            pixels[i] = 0xFF00_0000 | (r << 16) | (g << 8) | b
+        }
+    }
+    let w = w_i.to_u32()
+    let h = h_i.to_u32()
+    DecodedImage {
+        orig_w: w,
+        orig_h: h,
+        w,
+        h,
+        has_alpha: false,
+        pixels,
+        fmt: .Xrgb8888,
+        source_path: source_path.clone(),
+    }
+}
+
+priv fn ends_with_tga(path: str) -> bool {
+    let b: [u8] = path
+    let n = b.len()
+    if n < 4 || b[n - 4] != '.' {
+        return false
+    }
+    let c0 = b[n - 3] | 0x20
+    let c1 = b[n - 2] | 0x20
+    let c2 = b[n - 1] | 0x20
+    c0 == 't' && c1 == 'g' && c2 == 'a'
+}
+
+priv fn validate_bmp_header(data: [u8]) fails { ImageError } {
+    if data.len() < 26 {
+        fail .Malformed
+    }
+    let dib_size = rd32_le(data, 14)
+    if dib_size >= 40 {
+        let raw_w = rd32_le(data, 18).to_i32()
+        let raw_h = rd32_le(data, 22).to_i32()
+        if raw_w <= 0 || raw_h == 0 || raw_h == std.i32.MIN {
+            fail .Malformed
+        }
+        let abs_h: u64 = if raw_h < 0 { (-raw_h.to_i64()).to_u64() } else { raw_h.to_u64() }
+        let _ = match valid_image_dims(raw_w.to_u64(), abs_h) {
+            .Ok(n) => n,
+            .Err(e) => fail e,
+        }
+    }
+}
+
+priv fn decode_generic_bytes(data: [u8], source_path: str) -> DecodedImage fails { ImageError } {
+    let caps = image_caps()
+    let hdr = image.inspect(data, caps) catch { e => {
+        if ends_with_tga(source_path) {
+            let thdr = image.tga_inspect(data, caps) catch { te => fail map_image_err(te) }
+            let _ = match valid_image_dims(thdr.w.to_u64(), thdr.h.to_u64()) {
+                .Ok(n) => n,
+                .Err(de) => fail de,
+            }
+            let timg = image.tga_decode(data, caps) catch { te => fail map_image_err(te) }
+            let (tpix, talpha, tfmt) = pack_rgba(timg.pixels.view_of(), timg.w, timg.h)?
+            return DecodedImage {
+                orig_w: timg.w,
+                orig_h: timg.h,
+                w: timg.w,
+                h: timg.h,
+                has_alpha: talpha,
+                pixels: tpix,
+                fmt: tfmt,
+                source_path: source_path.clone(),
+            }
+        }
+        fail map_image_err(e)
+    } }
+    let _ = match valid_image_dims(hdr.w.to_u64(), hdr.h.to_u64()) {
+        .Ok(n) => n,
+        .Err(e) => fail e,
+    }
+    let decoded = image.decode(data, caps) catch { e => fail map_image_err(e) }
+    let dec_w = decoded.w
+    let dec_h = decoded.h
+    let (pixels, has_alpha, fmt) = if hdr.format == .Png && !hdr.has_alpha {
+        pack_rgba_opaque(move decoded.pixels, dec_w, dec_h)?
+    } else {
+        pack_rgba_consume(move decoded.pixels, dec_w, dec_h)?
+    }
+    DecodedImage {
+        orig_w: dec_w,
+        orig_h: dec_h,
+        w: dec_w,
+        h: dec_h,
+        has_alpha,
+        pixels,
+        fmt,
+        source_path: source_path.clone(),
+    }
+}
+
+pub fn decode_bytes(data: [u8], target_w: u32, target_h: u32, source_path: str) -> DecodedImage fails { ImageError } {
+    let len = data.len()
+    if len == 0 {
+        fail .Malformed
+    }
+    if len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+        return decode_jpeg_bytes(data, target_w, target_h, source_path)?
+    }
+    if len >= 6 && (bytes_match(data, 0, b"GIF87a") || bytes_match(data, 0, b"GIF89a")) {
+        return decode_gif_bytes(data, source_path)?
+    }
+    if len >= 8 && bytes_match(data, 0, b"farbfeld") {
+        return decode_farbfeld_bytes(data, source_path)?
+    }
+    if len >= 3 && data[0] == 'P' && (data[1] == '3' || data[1] == '5' || data[1] == '6') {
+        return decode_pnm_bytes(data, source_path)?
+    }
+    if len >= 2 && data[0] == 'B' && data[1] == 'M' {
+        validate_bmp_header(data)?
+        return decode_generic_bytes(data, source_path)?
+    }
+    decode_generic_bytes(data, source_path)?
+}
+
+pub fn load_image(path: str, target_w: u32, target_h: u32) -> DecodedImage needs { std.sys.Fs } fails { ImageError } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => fail .Io }
+    if !(st.kind is .File) || st.len == 0 {
+        fail .Io
+    }
+    if st.len > MAX_IMAGE_BYTES {
+        fail .TooLarge
+    }
+    let data = std.sys.Fs.read(path) catch { _ => fail .Io }
+    decode_bytes(data.view_of(), target_w, target_h, path)?
+}
+
+pub fn upgrade_fullres(mut img: DecodedImage) -> bool needs { std.sys.Fs } {
+    if !img.is_downscaled || img.source_path.is_empty() {
+        return false
+    }
+    let full = match try load_image(img.source_path, 0, 0) {
+        .Ok(decoded) => move decoded,
+        .Err(_) => return false,
+    }
+    img.orig_w = full.orig_w
+    img.orig_h = full.orig_h
+    img.w = full.w
+    img.h = full.h
+    img.has_alpha = full.has_alpha
+    img.pixels = move full.pixels
+    img.fmt = full.fmt
+    img.exif_rot = full.exif_rot
+    img.exif_flip_h = full.exif_flip_h
+    img.is_downscaled = false
+    img.orient_key = -1
+    img.orient_w = 0
+    img.orient_h = 0
+    img.orient_pixels.clear()
+    true
+}
+
+pub fn next_frame(mut img: DecodedImage) -> bool {
+    if !img.is_animated || img.gif_raw.is_empty() {
+        return false
+    }
+    let caps = image_caps()
+    let raw = std.mem.take(mut img.gif_raw)
+    let reader_opt = std.mem.replace<Option<image.GifReader>>(mut img.gif_reader, .None)
+    let reader = match move reader_opt {
+        .Some(r) => move r,
+        .None => match try image.gif_open(raw.view_of(), caps) {
+            .Ok(opened) => move opened,
+            .Err(_) => {
+                img.gif_raw = move raw
+                return false
+            },
+        },
+    }
+    let step_opt = match try image.gif_next(raw.view_of(), mut reader) {
+        .Ok(opt) => opt,
+        .Err(_) => {
+            img.gif_reader = .Some(move reader)
+            img.gif_raw = move raw
+            return false
+        },
+    }
+    let frame_info = match step_opt {
+        .Some(fi) => fi,
+        .None => {
+            let restarted = match try image.gif_open(raw.view_of(), caps) {
+                .Ok(r) => move r,
+                .Err(_) => {
+                    img.gif_raw = move raw
+                    return false
+                },
+            }
+            reader = move restarted
+            let first_opt = match try image.gif_next(raw.view_of(), mut reader) {
+                .Ok(opt) => opt,
+                .Err(_) => {
+                    img.gif_reader = .Some(move reader)
+                    img.gif_raw = move raw
+                    return false
+                },
+            }
+            match first_opt {
+                .Some(fi) => fi,
+                .None => {
+                    img.gif_reader = .Some(move reader)
+                    img.gif_raw = move raw
+                    return false
+                },
+            }
+        },
+    }
+    let fv = reader.frame()
+    let pixel_count = fv.w.to_u64() * fv.h.to_u64()
+    if fv.w == 0 || fv.h == 0 || fv.pixels.len() < pixel_count * 4 {
+        img.gif_reader = .Some(move reader)
+        img.gif_raw = move raw
+        return false
+    }
+    let (has_alpha, fmt) = pack_rgba_into(fv.pixels.view_of(), pixel_count, mut img.pixels)
+    img.w = fv.w
+    img.h = fv.h
+    img.has_alpha = has_alpha
+    img.fmt = fmt
+    img.frame_delay_ms = if frame_info.delay_ms == 0 { 100u32 } else { frame_info.delay_ms }
+    img.orient_key = -1
+    img.orient_w = 0
+    img.orient_h = 0
+    img.orient_pixels.clear()
+    img.gif_reader = .Some(move reader)
+    img.gif_raw = move raw
+    true
+}
+
+const ORIENT_TILE: u64 = 32
+
+@inline(always)
+priv fn copy_u32_span(src: [u32], s_off: u64, mut dst: [u32], d_off: u64, count: u64) {
+    if count == 0 || s_off > src.len() || src.len() - s_off < count || d_off > dst.len() || dst.len() - d_off < count {
+        return
+    }
+    let i: u64 = 0
+    while count - i >= 32 {
+        let v0 = std.simd.u32x8.load_slice(src, s_off + i)
+        let v1 = std.simd.u32x8.load_slice(src, s_off + i + 8)
+        let v2 = std.simd.u32x8.load_slice(src, s_off + i + 16)
+        let v3 = std.simd.u32x8.load_slice(src, s_off + i + 24)
+        std.simd.u32x8.store_slice(v0, mut dst, d_off + i)
+        std.simd.u32x8.store_slice(v1, mut dst, d_off + i + 8)
+        std.simd.u32x8.store_slice(v2, mut dst, d_off + i + 16)
+        std.simd.u32x8.store_slice(v3, mut dst, d_off + i + 24)
+        i += 32
+    }
+    while count - i >= 8 {
+        let v = std.simd.u32x8.load_slice(src, s_off + i)
+        std.simd.u32x8.store_slice(v, mut dst, d_off + i)
+        i += 8
+    }
+    while i < count {
+        dst[d_off + i] = src[s_off + i]
+        i += 1
+    }
+}
+
+@inline(always)
+priv fn reverse_u32_span(src: [u32], s_off: u64, mut dst: [u32], d_off: u64, count: u64) {
+    if count == 0 || s_off > src.len() || src.len() - s_off < count || d_off > dst.len() || dst.len() - d_off < count {
+        return
+    }
+    let s_sl: [u32] = src[s_off..s_off + count]
+    let i: u64 = 0
+    while count - i >= 8 {
+        let a = std.simd.u32x8.to_array(std.simd.u32x8.load_slice(s_sl, i))
+        let rev: [u32; 8] = [a[7], a[6], a[5], a[4], a[3], a[2], a[1], a[0]]
+        std.simd.u32x8.store_slice(std.simd.u32x8.from_array(rev), mut dst, d_off + count - i - 8)
+        i += 8
+    }
+    while i < count {
+        dst[d_off + count - 1 - i] = s_sl[i]
+        i += 1
+    }
+}
+
+priv fn orient_flip_v(src: [u32], mut dst: [u32], sw: u64, sh: u64) {
+    for y in 0u64..sh {
+        copy_u32_span(src, y * sw, mut dst, (sh - 1 - y) * sw, sw)
+    }
+}
+
+priv fn orient_flip_h(src: [u32], mut dst: [u32], sw: u64, sh: u64) {
+    for y in 0u64..sh {
+        reverse_u32_span(src, y * sw, mut dst, y * sw, sw)
+    }
+}
+
+priv fn orient_rot180(src: [u32], mut dst: [u32], sw: u64, sh: u64) {
+    for y in 0u64..sh {
+        reverse_u32_span(src, y * sw, mut dst, (sh - 1 - y) * sw, sw)
+    }
+}
+
+priv fn orient_transpose_blocked(src: [u32], mut dst: [u32], sw: u64, sh: u64, t: i32) {
+    let total = sw * sh
+    if src.len() < total || dst.len() < total {
+        return
+    }
+    let s_sl: [u32] = src[0..total]
+    let tile: [u32; 1024] = [0; 1024]
+    let rev_y = t == 1 || t == 5
+    let rev_x = t == 3 || t == 5
+    let by: u64 = 0
+    while by < sh {
+        let bh: u64 = if sh - by < ORIENT_TILE { sh - by } else { ORIENT_TILE }
+        let dx_base: u64 = if rev_y { sh - by - bh } else { by }
+        let bx: u64 = 0
+        while bx < sw {
+            let bw: u64 = if sw - bx < ORIENT_TILE { sw - bx } else { ORIENT_TILE }
+            let dy_base: u64 = if rev_x { sw - bx - bw } else { bx }
+            if rev_y && rev_x {
+                for ty in 0u64..bh {
+                    let s_row = (by + ty) * sw + bx
+                    let tc = bh - 1 - ty
+                    for tx in 0u64..bw {
+                        tile[(bw - 1 - tx) * ORIENT_TILE + tc] = s_sl[s_row + tx]
+                    }
+                }
+            } else if rev_y {
+                for ty in 0u64..bh {
+                    let s_row = (by + ty) * sw + bx
+                    let tc = bh - 1 - ty
+                    for tx in 0u64..bw {
+                        tile[tx * ORIENT_TILE + tc] = s_sl[s_row + tx]
+                    }
+                }
+            } else if rev_x {
+                for ty in 0u64..bh {
+                    let s_row = (by + ty) * sw + bx
+                    for tx in 0u64..bw {
+                        tile[(bw - 1 - tx) * ORIENT_TILE + ty] = s_sl[s_row + tx]
+                    }
+                }
+            } else {
+                for ty in 0u64..bh {
+                    let s_row = (by + ty) * sw + bx
+                    for tx in 0u64..bw {
+                        tile[tx * ORIENT_TILE + ty] = s_sl[s_row + tx]
+                    }
+                }
+            }
+            for r in 0u64..bw {
+                copy_u32_span(tile, r * ORIENT_TILE, mut dst, (dy_base + r) * sh + dx_base, bh)
+            }
+            bx += ORIENT_TILE
+        }
+        by += ORIENT_TILE
+    }
+}
+
+/// Transforms `img.pixels` by D4 `transform` (`0..=7`) into `img.orient_pixels`:
+/// `0`: identity; `1`: 90 CW; `2`: 180; `3`: 270 CW;
+/// `4`: flipH; `5`: flipH then 90 CW; `6`: flipH then 180 (flipV); `7`: flipH then 270 CW.
+pub fn ensure_oriented(mut img: DecodedImage, transform: i32) {
+    let t = if transform >= 0 && transform <= 7 { transform } else { 0 }
+    if img.orient_key == t {
+        return
+    }
+    let sw = img.w.to_u64()
+    let sh = img.h.to_u64()
+    if t == 0 || sw == 0 || sh == 0 || img.pixels.len() < sw * sh {
+        img.orient_pixels.clear()
+        img.orient_w = img.w
+        img.orient_h = img.h
+        img.orient_key = 0
+        return
+    }
+    let swap = (t & 1) == 1
+    let dw = if swap { sh } else { sw }
+    let dh = if swap { sw } else { sh }
+    let total = dw * dh
+    if img.orient_pixels.len() != total {
+        img.orient_pixels = Vec.filled<u32>(total, 0)
+    }
+    let src = img.pixels.view_of()
+    let dst = img.orient_pixels.slice_mut(0, total)
+    match t {
+        2 => orient_rot180(src, mut dst, sw, sh),
+        4 => orient_flip_h(src, mut dst, sw, sh),
+        6 => orient_flip_v(src, mut dst, sw, sh),
+        _ => orient_transpose_blocked(src, mut dst, sw, sh, t),
+    }
+    img.orient_w = dw.to_u32()
+    img.orient_h = dh.to_u32()
+    img.orient_key = t
+}

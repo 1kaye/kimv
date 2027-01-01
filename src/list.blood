@@ -1,0 +1,620 @@
+namespace kimv
+
+priv const MAX_SCAN_DEPTH: u64 = 64
+
+pub struct FileList {
+    pub items: Vec<str> = [],
+    pub idx: u64 = 0,
+    pub loop_input: bool = true,
+}
+
+priv fn path_basename(path: str) -> view str {
+    let bytes: [u8] = path
+    let i = bytes.len()
+    while i > 0 {
+        if bytes[i - 1] == '/' {
+            return path[i..bytes.len()]
+        }
+        i -= 1
+    }
+    path[0..bytes.len()]
+}
+
+priv fn join_dir_name(dir: str, name: str) -> str {
+    if dir.ends_with("/") {
+        let b = std.bytes.Bytes.with_capacity(dir.len() + name.len())
+        b.push_str(dir)
+        b.push_str(name)
+        (try b.to_str()).ok() ?? ""
+    } else {
+        let b = std.bytes.Bytes.with_capacity(dir.len() + 1 + name.len())
+        b.push_str(dir)
+        b.push_byte('/')
+        b.push_str(name)
+        (try b.to_str()).ok() ?? ""
+    }
+}
+
+pub fn has_supported_ext(path: str) -> bool {
+    let base = path_basename(path)
+    let bytes: [u8] = base
+    let i = bytes.len()
+    while i > 0 {
+        if bytes[i - 1] == '.' {
+            if i == bytes.len() {
+                return false
+            }
+            let ext: view str = base[i..bytes.len()]
+            return std.text.eq_ignore_ascii_case(ext, "jpg")
+                || std.text.eq_ignore_ascii_case(ext, "jpeg")
+                || std.text.eq_ignore_ascii_case(ext, "jpe")
+                || std.text.eq_ignore_ascii_case(ext, "jfif")
+                || std.text.eq_ignore_ascii_case(ext, "png")
+                || std.text.eq_ignore_ascii_case(ext, "webp")
+                || std.text.eq_ignore_ascii_case(ext, "gif")
+                || std.text.eq_ignore_ascii_case(ext, "qoi")
+                || std.text.eq_ignore_ascii_case(ext, "bmp")
+                || std.text.eq_ignore_ascii_case(ext, "ff")
+                || std.text.eq_ignore_ascii_case(ext, "ppm")
+                || std.text.eq_ignore_ascii_case(ext, "pgm")
+                || std.text.eq_ignore_ascii_case(ext, "pnm")
+                || std.text.eq_ignore_ascii_case(ext, "tga")
+                || std.text.eq_ignore_ascii_case(ext, "tif")
+                || std.text.eq_ignore_ascii_case(ext, "tiff")
+        }
+        i -= 1
+    }
+    false
+}
+
+priv fn abs_i64_to_u64(d: i64) -> u64 {
+    if d >= 0 {
+        d.to_u64()
+    } else if d == std.i64.MIN {
+        9_223_372_036_854_775_808u64
+    } else {
+        (-d).to_u64()
+    }
+}
+
+pub fn FileList.new(loop_input: bool) -> FileList {
+    FileList { items: [], idx: 0, loop_input }
+}
+
+pub fn FileList.len(list: FileList) -> u64 {
+    list.items.len()
+}
+
+pub fn FileList.is_empty(list: FileList) -> bool {
+    list.items.is_empty()
+}
+
+pub fn FileList.current(list: FileList) -> Option<str> {
+    list.items.get_cloned(list.idx)
+}
+
+pub fn FileList.clear(mut list: FileList) {
+    list.items.clear()
+    list.idx = 0
+}
+
+pub fn FileList.add_file(mut list: FileList, path: str) {
+    if !path.is_empty() {
+        list.items.push(path.clone())
+    }
+}
+
+pub fn FileList.move_by(mut list: FileList, delta: i64) -> bool {
+    let n = list.items.len()
+    if n == 0 || delta == 0 {
+        return false
+    }
+    let cur = if list.idx < n { list.idx } else { 0 }
+    let mag = abs_i64_to_u64(delta)
+    let next = if list.loop_input {
+        let m = mag % n
+        if delta > 0 {
+            if m >= n - cur { m - (n - cur) } else { cur + m }
+        } else {
+            if cur >= m { cur - m } else { cur + (n - m) }
+        }
+    } else if delta > 0 {
+        if mag >= n - 1 - cur { n - 1 } else { cur + mag }
+    } else {
+        if mag >= cur { 0 } else { cur - mag }
+    }
+    if next != list.idx {
+        list.idx = next
+        true
+    } else {
+        false
+    }
+}
+
+pub fn FileList.goto_index(mut list: FileList, one_based_or_neg: i64) -> bool {
+    let n = list.items.len()
+    if n == 0 || one_based_or_neg == 0 {
+        return false
+    }
+    let target = if one_based_or_neg > 0 {
+        let k = one_based_or_neg.to_u64() - 1
+        if k < n { k } else { n - 1 }
+    } else {
+        let b = abs_i64_to_u64(one_based_or_neg)
+        if b < n { n - b } else { 0 }
+    }
+    if target != list.idx {
+        list.idx = target
+        true
+    } else {
+        false
+    }
+}
+
+pub fn FileList.select_by_str(mut list: FileList, sel: str) -> bool {
+    if sel.is_empty() || list.items.is_empty() {
+        return false
+    }
+    for i in 0..list.items.len() {
+        if list.items[i] == sel {
+            list.idx = i
+            return true
+        }
+    }
+    if (try std.num.parse_i64(sel)).ok() is .Some(n) {
+        if n != 0 {
+            let _ = list.goto_index(n)
+            return true
+        }
+    }
+    for i in 0..list.items.len() {
+        if path_basename(list.items[i]) == sel {
+            list.idx = i
+            return true
+        }
+    }
+    false
+}
+
+pub fn FileList.remove_at(mut list: FileList, i: u64) -> bool {
+    if i >= list.items.len() {
+        return false
+    }
+    let _ = list.items.try_remove(i)
+    if i < list.idx {
+        list.idx -= 1
+    }
+    if list.items.is_empty() {
+        list.idx = 0
+    } else if list.idx >= list.items.len() {
+        list.idx = list.items.len() - 1
+    }
+    true
+}
+
+pub fn FileList.remove_current(mut list: FileList) -> bool {
+    let cur = list.idx
+    list.remove_at(cur)
+}
+
+priv fn stat_follow(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok()
+}
+
+priv fn has_anc_id(anc: Vec<(u64, u64, u64)>, id: (u64, u64, u64)) -> bool {
+    let (d, i0, i1) = id
+    for k in 0..anc.len() {
+        let (ad, ai0, ai1) = anc[k]
+        if ad == d && ai0 == i0 && ai1 == i1 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn scan_dir(
+    mut list: FileList,
+    dir_path: str,
+    recursive: bool,
+    mut anc_paths: Set<str>,
+    mut anc_ids: Vec<(u64, u64, u64)>,
+    depth: u64,
+) needs { std.sys.Fs } {
+    if depth >= MAX_SCAN_DEPTH {
+        return
+    }
+    let .Some(entries) = (try std.sys.Fs.list(dir_path)).ok() else { return }
+    let names: Vec<str> = Vec.with_capacity(entries.len())
+    for i in 0..entries.len() {
+        let nm: view str = entries[i].name
+        if nm != "." && nm != ".." {
+            names.push(nm.to_owned())
+        }
+    }
+    names.sort()
+    for i in 0..names.len() {
+        let full = join_dir_name(dir_path, names[i])
+        let .Some(st) = stat_follow(full) else { continue }
+        if st.kind == .Dir && recursive && depth + 1 < MAX_SCAN_DEPTH {
+            let resolved = (try std.sys.Fs.resolve(full)).ok()
+            let has_id = st.inode != 0 || st.inode_hi != 0
+            let fid = (st.dev, st.inode, st.inode_hi)
+            let seen_path = match resolved {
+                .Some(ref_p) => anc_paths.contains(ref_p),
+                .None => false,
+            }
+            let seen_id = has_id && has_anc_id(anc_ids, fid)
+            if !seen_path && !seen_id {
+                let inserted_path: Option<str> = match resolved {
+                    .Some(rp) => {
+                        let _ = anc_paths.insert(rp.clone())
+                        .Some(rp)
+                    }
+                    .None => .None,
+                }
+                if has_id {
+                    anc_ids.push(fid)
+                }
+                scan_dir(mut list, full, true, mut anc_paths, mut anc_ids, depth + 1)
+                if has_id {
+                    let _ = anc_ids.try_pop()
+                }
+                if inserted_path is .Some(rp) {
+                    let _ = anc_paths.remove(rp)
+                }
+            }
+        } else if st.kind == .File && has_supported_ext(full) {
+            list.items.push(full)
+        }
+    }
+}
+
+pub fn FileList.add_path(mut list: FileList, path: str, recursive: bool) needs { std.sys.Fs } {
+    if path.is_empty() || path == "-" {
+        return
+    }
+    let .Some(st) = stat_follow(path) else { return }
+    if st.kind == .Dir {
+        let anc_paths: Set<str> = Set.new()
+        let anc_ids: Vec<(u64, u64, u64)> = Vec.with_capacity(MAX_SCAN_DEPTH)
+        if (try std.sys.Fs.resolve(path)).ok() is .Some(rp) {
+            let _ = anc_paths.insert(rp)
+        }
+        if st.inode != 0 || st.inode_hi != 0 {
+            anc_ids.push((st.dev, st.inode, st.inode_hi))
+        }
+        scan_dir(mut list, path, recursive, mut anc_paths, mut anc_ids, 0)
+    } else if st.kind == .File {
+        list.add_file(path)
+    }
+}
+
+priv fn split_dir_base(path: str) -> (str, str) {
+    let bytes: [u8] = path
+    let i = bytes.len()
+    while i > 0 {
+        if bytes[i - 1] == '/' {
+            let pos = i - 1
+            if pos == 0 {
+                let b: view str = path[1..bytes.len()]
+                return ("/", b.to_owned())
+            }
+            let d: view str = path[0..pos]
+            let b: view str = path[i..bytes.len()]
+            return (d.to_owned(), b.to_owned())
+        }
+        i -= 1
+    }
+    (".", path.clone())
+}
+
+pub fn FileList.add_with_siblings(mut list: FileList, path: str, recursive: bool) needs { std.sys.Fs } {
+    if path.is_empty() {
+        return
+    }
+    let .Some(tst) = stat_follow(path) else {
+        list.add_path(path, recursive)
+        return
+    }
+    if tst.kind != .File {
+        list.add_path(path, recursive)
+        return
+    }
+    let (dir, base) = split_dir_base(path)
+    let start = list.items.len()
+    let anc_paths: Set<str> = Set.new()
+    let anc_ids: Vec<(u64, u64, u64)> = []
+    scan_dir(mut list, dir, false, mut anc_paths, mut anc_ids, 0)
+
+    let target_resolved = (try std.sys.Fs.resolve(path)).ok()
+    let target_has_id = tst.inode != 0 || tst.inode_hi != 0
+    let base_hit: Option<u64> = .None
+    let id_hit: Option<u64> = .None
+    for i in start..list.items.len() {
+        let item = list.items[i].clone()
+        if item == path {
+            list.idx = i
+            return
+        }
+        if base_hit.is_none() && path_basename(item) == base {
+            base_hit = .Some(i)
+        }
+        if id_hit.is_none() {
+            let matched_res = match target_resolved {
+                .Some(tr) => {
+                    match (try std.sys.Fs.resolve(item)).ok() {
+                        .Some(ir) => ir == tr,
+                        .None => false,
+                    }
+                }
+                .None => false,
+            }
+            if matched_res {
+                id_hit = .Some(i)
+            } else if target_has_id {
+                if stat_follow(item) is .Some(st) {
+                    if st.dev == tst.dev && st.inode == tst.inode && st.inode_hi == tst.inode_hi {
+                        id_hit = .Some(i)
+                    }
+                }
+            }
+        }
+    }
+    if base_hit is .Some(hit) {
+        list.idx = hit
+        return
+    }
+    if id_hit is .Some(hit) {
+        list.idx = hit
+        return
+    }
+    list.items.push(path.clone())
+    list.idx = list.items.len() - 1
+}
+
+pub fn FileList.add_stdin_text(mut list: FileList, text: str) {
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let bytes: [u8] = line
+        let end = bytes.len()
+        while end > 0 && (bytes[end - 1] == '\r' || bytes[end - 1] == '\n') {
+            end -= 1
+        }
+        if end == 0 {
+            continue
+        }
+        let trimmed: view str = line[0..end]
+        if trimmed != "-" {
+            list.items.push(trimmed.to_owned())
+        }
+    }
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
+priv fn decode_uri_line(line: [u8]) -> Option<str> {
+    let s = line
+    let is_uri = false
+    if s.len() >= 7
+        && s[0] == 'f'
+        && s[1] == 'i'
+        && s[2] == 'l'
+        && s[3] == 'e'
+        && s[4] == ':'
+        && s[5] == '/'
+        && s[6] == '/'
+    {
+        is_uri = true
+        let rest = s[7..s.len()]
+        if rest.is_empty() {
+            return .None
+        }
+        if rest[0] == '/' {
+            s = rest
+        } else {
+            let slash: Option<u64> = .None
+            for i in 0..rest.len() {
+                if rest[i] == '/' {
+                    slash = .Some(i)
+                    break
+                }
+            }
+            let .Some(pos) = slash else { return .None }
+            s = rest[pos..rest.len()]
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if is_uri && s[i] == '%' && i + 2 < s.len() {
+            if hex_val(s[i + 1]) is .Some(hi) {
+                if hex_val(s[i + 2]) is .Some(lo) {
+                    let ch: u8 = (hi << 4) | lo
+                    if ch == 0 {
+                        return .None
+                    }
+                    out.push_byte(ch)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        if s[i] == 0 {
+            return .None
+        }
+        out.push_byte(s[i])
+        i += 1
+    }
+    if out.is_empty() {
+        return .None
+    }
+    let .Some(decoded) = (try out.to_str()).ok() else { return .None }
+    if decoded == "-" {
+        return .None
+    }
+    .Some(decoded)
+}
+
+pub fn parse_uri_list(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes: [u8] = raw
+    let len = bytes.len()
+    let pos: u64 = 0
+    while pos < len {
+        let start = pos
+        while pos < len && bytes[pos] != '\n' && bytes[pos] != '\r' {
+            pos += 1
+        }
+        let line = bytes[start..pos]
+        while pos < len && (bytes[pos] == '\n' || bytes[pos] == '\r') {
+            pos += 1
+        }
+        if line.is_empty() || line[0] == '#' {
+            continue
+        }
+        if decode_uri_line(line) is .Some(path) {
+            out.push(path)
+        }
+    }
+    out
+}
+
+priv fn match_bracket(pat: [u8], offset: u64, ch: u8) -> Option<(bool, u64)> {
+    let i = offset + 1
+    if i >= pat.len() {
+        return .None
+    }
+    let neg = pat[i] == '!' || pat[i] == '^'
+    if neg {
+        i += 1
+    }
+    let found = false
+    let start = i
+    while i < pat.len() {
+        if pat[i] == ']' && i > start {
+            let matched = if neg { !found } else { found }
+            return .Some((matched, i + 1))
+        }
+        if i + 2 < pat.len() && pat[i + 1] == '-' && pat[i + 2] != ']' {
+            if ch >= pat[i] && ch <= pat[i + 2] {
+                found = true
+            }
+            i += 3
+        } else {
+            if ch == pat[i] {
+                found = true
+            }
+            i += 1
+        }
+    }
+    .None
+}
+
+pub fn glob_match(pat: str, text: str) -> bool {
+    let pb: [u8] = pat
+    let tb: [u8] = text
+    let pi: u64 = 0
+    let ti: u64 = 0
+    let star_p: Option<u64> = .None
+    let star_t: u64 = 0
+    while ti < tb.len() {
+        if pi < pb.len() && pb[pi] == '*' {
+            star_p = .Some(pi)
+            pi += 1
+            star_t = ti
+        } else if pi < pb.len() && pb[pi] == '[' {
+            if match_bracket(pb, pi, tb[ti]) is .Some((matched, next_p)) {
+                if matched {
+                    pi = next_p
+                    ti += 1
+                    continue
+                }
+            }
+            if star_p is .Some(sp) {
+                pi = sp + 1
+                star_t += 1
+                ti = star_t
+            } else {
+                return false
+            }
+        } else if pi < pb.len() && (pb[pi] == '?' || pb[pi] == tb[ti]) {
+            pi += 1
+            ti += 1
+        } else if star_p is .Some(sp) {
+            pi = sp + 1
+            star_t += 1
+            ti = star_t
+        } else {
+            return false
+        }
+    }
+    while pi < pb.len() && pb[pi] == '*' {
+        pi += 1
+    }
+    pi == pb.len()
+}
+
+priv fn expand_tilde(pattern: str) -> str needs { std.sys.Env } {
+    if pattern == "~" {
+        if std.sys.Env.var("HOME") is .Some(home) {
+            if !home.is_empty() {
+                return home
+            }
+        }
+    } else if pattern.starts_with("~/") {
+        if std.sys.Env.var("HOME") is .Some(home) {
+            if !home.is_empty() {
+                let rest: view str = pattern[2..pattern.len()]
+                return std.path.join(home, rest.to_owned())
+            }
+        }
+    }
+    pattern.clone()
+}
+
+pub fn expand_glob(pattern: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let expanded = expand_tilde(pattern)
+    if !expanded.contains("*") && !expanded.contains("?") && !expanded.contains("[") {
+        return [expanded]
+    }
+    let (dir, pat) = split_dir_base(expanded)
+    let .Some(entries) = (try std.sys.Fs.list(dir)).ok() else {
+        return [expanded]
+    }
+    let hits: Vec<str> = []
+    let keep_dot = pat.starts_with(".")
+    let bare_cwd = dir == "." && !expanded.starts_with("./")
+    for i in 0..entries.len() {
+        let nm: view str = entries[i].name
+        if nm == "." || nm == ".." {
+            continue
+        }
+        if nm.starts_with(".") && !keep_dot {
+            continue
+        }
+        if glob_match(pat, nm) {
+            if bare_cwd {
+                hits.push(nm.to_owned())
+            } else {
+                hits.push(join_dir_name(dir, nm))
+            }
+        }
+    }
+    hits.sort()
+    if hits.is_empty() {
+        [expanded]
+    } else {
+        hits
+    }
+}

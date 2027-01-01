@@ -1,0 +1,201 @@
+namespace kimv
+
+pub const VERSION: str = "0.2.0"
+pub const MAX_IMAGE_DIM: u32 = 65535
+pub const MAX_IMAGE_BYTES: u64 = 536_870_912
+pub const MIN_WIN_DIM: i32 = 1
+pub const MAX_WIN_DIM: i32 = 16384
+
+@derive(Eq, Copy)
+pub enum Scaling {
+    None,
+    Shrink,
+    Full,
+    Crop,
+}
+
+pub fn Scaling.next(scaling: Scaling) -> Scaling {
+    match scaling {
+        .None => .Shrink,
+        .Shrink => .Full,
+        .Full => .Crop,
+        .Crop => .None,
+    }
+}
+
+pub fn Scaling.as_str(scaling: Scaling) -> str {
+    match scaling {
+        .None => "none",
+        .Shrink => "shrink",
+        .Full => "full",
+        .Crop => "crop",
+    }
+}
+
+pub fn Scaling.parse(raw: str) -> Option<Scaling> {
+    if raw == "none" {
+        .Some(.None)
+    } else if raw == "shrink" {
+        .Some(.Shrink)
+    } else if raw == "full" {
+        .Some(.Full)
+    } else if raw == "crop" {
+        .Some(.Crop)
+    } else {
+        .None
+    }
+}
+
+@derive(Eq, Copy)
+pub enum Upscaling {
+    Linear,
+    Nearest,
+}
+
+pub fn Upscaling.next(upscaling: Upscaling) -> Upscaling {
+    match upscaling {
+        .Linear => .Nearest,
+        .Nearest => .Linear,
+    }
+}
+
+pub fn Upscaling.as_str(upscaling: Upscaling) -> str {
+    match upscaling {
+        .Linear => "linear",
+        .Nearest => "nearest_neighbour",
+    }
+}
+
+pub fn Upscaling.parse(raw: str) -> Option<Upscaling> {
+    if raw == "linear" {
+        .Some(.Linear)
+    } else if raw == "nearest_neighbour" || raw == "nearest" {
+        .Some(.Nearest)
+    } else {
+        .None
+    }
+}
+
+@derive(Eq, Copy)
+pub enum BgMode {
+    Solid,
+    Checks,
+}
+
+@derive(Copy)
+pub struct OverlayStyle {
+    pub bg_color: u32 = 0x000000,
+    pub bg_alpha: u8 = 0xC3,
+    pub text_color: u32 = 0xFFFFFF,
+    pub text_alpha: u8 = 0xFF,
+    pub bottom: bool = false,
+    pub font_scale: i32 = 1,
+}
+
+@derive(Copy)
+pub struct ViewState {
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    pub scale: f64 = 1.0,
+    pub rotation: f64 = 0.0,
+    pub flip_h: bool = false,
+    pub flip_v: bool = false,
+    pub exif_rot: i32 = 0,
+    pub exif_flip_h: bool = false,
+    pub scaling: Scaling = .Full,
+    pub upscaling: Upscaling = .Linear,
+    pub initial_pan_x: f64 = 50.0,
+    pub initial_pan_y: f64 = 50.0,
+}
+
+@derive(Copy)
+pub struct Viewport {
+    pub src_x: f64 = 0.0,
+    pub src_y: f64 = 0.0,
+    pub src_w: f64 = 0.0,
+    pub src_h: f64 = 0.0,
+    pub dst_x: i32 = 0,
+    pub dst_y: i32 = 0,
+    pub dst_w: i32 = 0,
+    pub dst_h: i32 = 0,
+    pub visible: bool = false,
+}
+
+pub struct VarContext {
+    pub pid: u32 = 0,
+    pub current_file: str = "",
+    pub scaling_mode: str = "full",
+    pub loading: bool = false,
+    pub current_index: u64 = 0,
+    pub file_count: u64 = 0,
+    pub width: u32 = 0,
+    pub height: u32 = 0,
+    pub scale_pct: i64 = 100,
+    pub slideshow_duration: f64 = 0.0,
+    pub slideshow_elapsed: f64 = 0.0,
+}
+
+pub struct KeyBind {
+    pub keys: str = "",
+    pub cmd: str = "",
+}
+
+pub struct Alias {
+    pub name: str = "",
+    pub cmd: str = "",
+}
+
+pub struct Config {
+    pub drag_and_drop: bool = true,
+    pub file_dialog: bool = true,
+    pub file_dialog_floating: bool = true,
+    pub browse_directory: bool = true,
+    pub bg_mode: BgMode = .Solid,
+    pub bg_color: u32 = 0x000000,
+    pub scaling: Scaling = .Full,
+    pub upscaling: Upscaling = .Linear,
+    pub width: i32 = 1280,
+    pub height: i32 = 720,
+    pub fullscreen: bool = false,
+    pub initial_pan_x: f64 = 50.0,
+    pub initial_pan_y: f64 = 50.0,
+    pub loop_input: bool = true,
+    pub recursively: bool = false,
+    pub list_files_at_exit: bool = false,
+    pub slideshow_duration: f64 = 0.0,
+    pub overlay: bool = false,
+    pub overlay_position_bottom: bool = false,
+    pub overlay_font: str = "Monospace:16",
+    pub overlay_font_scale: i32 = 1,
+    pub overlay_text_color: u32 = 0xFFFFFF,
+    pub overlay_text_alpha: u8 = 0xFF,
+    pub overlay_bg_color: u32 = 0x000000,
+    pub overlay_bg_alpha: u8 = 0xC3,
+    pub overlay_text: str = r"[${imv_current_index}/${imv_file_count}] ${imv_width}x${imv_height} [${imv_scale}%] ${imv_current_file}",
+    pub title_text: str = r"kimv - [${imv_current_index}/${imv_file_count}] [${imv_width}x${imv_height}] ${imv_current_file} [${imv_scale}%]",
+    pub suppress_default_binds: bool = false,
+    pub aliases: Vec<Alias> = [],
+    pub binds: Vec<KeyBind> = [],
+}
+
+pub struct DecodedImage {
+    pub orig_w: u32 = 0,
+    pub orig_h: u32 = 0,
+    pub w: u32 = 0,
+    pub h: u32 = 0,
+    pub has_alpha: bool = false,
+    pub pixels: Vec<u32> = [],
+    pub fmt: kbit.types.ImgFmt = .Xrgb8888,
+    pub exif_rot: i32 = 0,
+    pub exif_flip_h: bool = false,
+    pub is_downscaled: bool = false,
+    pub is_animated: bool = false,
+    pub frame_delay_ms: u32 = 0,
+    pub source_path: str = "",
+    pub gif_raw: Vec<u8> = [],
+    pub gif_reader: Option<image.GifReader> = .None,
+    pub orient_key: i32 = -1,
+    pub orient_w: u32 = 0,
+    pub orient_h: u32 = 0,
+    pub orient_pixels: Vec<u32> = [],
+}

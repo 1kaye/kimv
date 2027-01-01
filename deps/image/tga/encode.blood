@@ -1,0 +1,140 @@
+namespace image
+
+priv fn tga_encode_pixel(px: [u8], off: u64, color: TgaColor) -> [u8; 4] {
+    match color {
+        .Gray => [px[off], 0, 0, 0],
+        .Rgb => [px[off + 2], px[off + 1], px[off], 0],
+        .Rgba => [px[off + 2], px[off + 1], px[off], px[off + 3]],
+    }
+}
+
+priv fn tga_unit_eq(a: [u8; 4], b: [u8; 4], unit: u64) -> bool {
+    for i in 0..unit {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn tga_run_len(
+    px: [u8],
+    row_off: u64,
+    w: u64,
+    x: u64,
+    color: TgaColor,
+    unit: u64,
+    max_run: u64,
+) -> u64 {
+    let first = tga_encode_pixel(px, row_off + x * 4, color)
+    let run: u64 = 1
+    while run < max_run && x + run < w {
+        let next = tga_encode_pixel(px, row_off + (x + run) * 4, color)
+        if !tga_unit_eq(first, next, unit) { break }
+        run += 1
+    }
+    run
+}
+
+priv fn tga_rle_pack_row(
+    px: [u8],
+    row_off: u64,
+    w: u64,
+    color: TgaColor,
+    unit: u64,
+    mut out: Vec<u8>,
+) {
+    // For 1-byte grayscale, breaking a literal for a 2-pixel run adds a header byte; requiring
+    // at least 3 keeps every row within `w * unit + (w + 127) / 128` encoded bytes.
+    let min_run: u64 = if unit == 1 { 3 } else { 2 }
+    let x: u64 = 0
+    while x < w {
+        let run = tga_run_len(px, row_off, w, x, color, unit, 128)
+        if run >= min_run {
+            let first = tga_encode_pixel(px, row_off + x * 4, color)
+            out.push((0x80 | (run - 1).to_u32()).to_u8())
+            out.push_bytes(first[0..unit])
+            x += run
+            continue
+        }
+        let start = x
+        let lit: u64 = 1
+        x += 1
+        while lit < 128 && x < w {
+            if tga_run_len(px, row_off, w, x, color, unit, min_run) >= min_run { break }
+            lit += 1
+            x += 1
+        }
+        out.push((lit - 1).to_u8())
+        for k in start..x {
+            let pixel = tga_encode_pixel(px, row_off + k * 4, color)
+            out.push_bytes(pixel[0..unit])
+        }
+    }
+}
+
+priv fn tga_encode_raster(source: view Image, options: TgaEncodeOptions) -> Vec<u8> fails { Error } {
+    if source.w > 65_535 || source.h > 65_535 {
+        fail .PixelLimit { w: source.w, h: source.h }
+    }
+    let _ = source_bytes(source, MAX_RASTER_PIXELS)?
+    let (unit, depth, alpha_bits): (u64, u8, u8) = match options.color {
+        .Gray => (1, 8, 0),
+        .Rgb => (3, 24, 0),
+        .Rgba => (4, 32, 8),
+    }
+    let origin_bits: u8 = match options.origin {
+        .BottomLeft => 0,
+        .TopLeft => 0x20,
+    }
+    let image_type: u8 = match options.color {
+        .Gray => match options.compression {
+            .Uncompressed => 3,
+            .Rle => 11,
+        },
+        .Rgb | .Rgba => match options.compression {
+            .Uncompressed => 2,
+            .Rle => 10,
+        },
+    }
+    let w = source.w.to_u64()
+    let h = source.h.to_u64()
+    let count = w * h
+    let rle_overhead: u64 = match options.compression {
+        .Uncompressed => 0,
+        .Rle => h * ((w + 127) / 128),
+    }
+    let capacity = TGA_HEADER_BYTES + count * unit + rle_overhead + TGA_FOOTER_BYTES
+    let out: Vec<u8> = Vec.with_capacity_u8(capacity)
+    out.push(0)
+    out.push(0)
+    out.push(image_type)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push(0)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u16_le(source.w.to_u16())
+    out.push_u16_le(source.h.to_u16())
+    out.push(depth)
+    out.push(alpha_bits | origin_bits)
+    let px = source.pixels.view_of()
+    for stored_row in 0..h {
+        let y = match options.origin {
+            .BottomLeft => h - 1 - stored_row,
+            .TopLeft => stored_row,
+        }
+        let row_off = y * w * 4
+        match options.compression {
+            .Uncompressed => {
+                for x in 0..w {
+                    let pixel = tga_encode_pixel(px, row_off + x * 4, options.color)
+                    out.push_bytes(pixel[0..unit])
+                }
+            },
+            .Rle => tga_rle_pack_row(px, row_off, w, options.color, unit, mut out),
+        }
+    }
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+    out.push_bytes(TGA_SIGNATURE)
+    out
+}

@@ -1,0 +1,2786 @@
+namespace kbit.ui
+
+const UI_HT_SIZE: u64 = 1024
+const UI_HT_MASK: u64 = 1023
+const MENU_MAX_ITEMS: u64 = 32
+const DD_VISIBLE_MAX: u64 = 16
+const DD_MAX_ROWS: u64 = 10
+const DD_MAX_DEFERRED: u64 = 4
+const POP_SCRATCH_MAX_PX: u64 = 172800
+const POP_MAX_DEFERRED: u64 = 4
+const POP_STACK_MAX: u64 = 4
+const TOOLTIP_DELAY_MS: i64 = 400
+const TEXT_SLOT_COUNT: u64 = 16
+const UNDO_MAX_NODES: u64 = 32
+const UNDO_ARENA_SIZE: u64 = 32768
+const UNDO_MAX_SNAP: u64 = 4096
+const UNDO_COALESCE_MS: i64 = 1500
+const WRAP_CACHE_SLOTS: u64 = 8
+const WRAP_CHECKPOINTS: u64 = 64
+const CLIP_MAX_BYTES: u64 = 4096
+const UI_KEY_QUEUE_MAX: u64 = 32
+const UI_GEN_START: u32 = 1
+
+@derive(Copy)
+pub struct InteractResult {
+    pub node_idx: i32 = -1,
+    pub hovered: bool = false,
+    pub focused: bool = false,
+    pub clicked: bool = false,
+    pub activated: bool = false,
+}
+
+@derive(Copy)
+pub struct SbLayout {
+    pub sb_thick: i32 = 0,
+    pub view: kbit.types.Rect = kbit.types.RECT_ZERO,
+    pub vtrack: kbit.types.Rect = kbit.types.RECT_ZERO,
+    pub htrack: kbit.types.Rect = kbit.types.RECT_ZERO,
+    pub show_v: bool = false,
+    pub show_h: bool = false,
+}
+
+@derive(Copy)
+pub struct HtSlot {
+    pub seq: u16 = 0,
+    pub idx: u16 = 0,
+    pub hash: u32 = 0,
+}
+
+@derive(Copy)
+pub struct MenuItemBuf {
+    pub label: kbit.types.StrSpan = kbit.types.StrSpan {},
+    pub shortcut: kbit.types.StrSpan = kbit.types.StrSpan {},
+    pub y_off: i32 = 0,
+    pub h: i32 = 0,
+    pub disabled: bool = false,
+    pub is_sep: bool = false,
+}
+
+pub struct DefMenu {
+    pub active: bool = false,
+    pub id: kbit.types.StrSpan = kbit.types.StrSpan {},
+    pub rect: kbit.types.Rect = kbit.types.RECT_ZERO,
+    pub base_layer: i32 = 0,
+    pub layer: i32 = 0,
+    pub pad_x: i32 = 0,
+    pub pad_y: i32 = 0,
+    pub kb_idx: i32 = -1,
+    pub items: Vec<MenuItemBuf>,
+}
+
+pub struct DefDd {
+    pub active: bool = false,
+    pub menu_id: kbit.types.StrSpan = kbit.types.StrSpan {},
+    pub pop: kbit.types.Rect = kbit.types.RECT_ZERO,
+    pub base_layer: i32 = 0,
+    pub layer: i32 = 0,
+    pub pad_x: i32 = 0,
+    pub item_pad_y: i32 = 0,
+    pub item_h: i32 = 0,
+    pub cur_idx: i32 = 0,
+    pub kb_idx: i32 = 0,
+    pub scroll_idx: u64 = 0,
+    pub total_count: u64 = 0,
+    pub vis_count: u64 = 0,
+    pub opts: Vec<kbit.types.StrSpan>,
+}
+
+@derive(Copy)
+pub struct DefTt {
+    pub active: bool = false,
+    pub tid: kbit.types.StrSpan = kbit.types.StrSpan {},
+    pub text: kbit.types.StrSpan = kbit.types.StrSpan {},
+    pub rect: kbit.types.Rect = kbit.types.RECT_ZERO,
+    pub pad_x: i32 = 0,
+    pub pad_y: i32 = 0,
+    pub base_layer: i32 = 0,
+    pub layer: i32 = 0,
+}
+
+@derive(Copy)
+pub struct DefPop {
+    pub active: bool = false,
+    pub base_layer: i32 = 0,
+    pub stride: i32 = 0,
+    pub shadow_sc: i32 = 0,
+    pub dst: kbit.types.Rect = kbit.types.RECT_ZERO,
+    pub arena_off: u64 = 0,
+}
+
+pub struct PopRec {
+    pub redirected: bool = false,
+    pub saved_ime_want: bool = false,
+    pub off_x: i32 = 0,
+    pub off_y: i32 = 0,
+    pub start_node: u64 = 0,
+    pub arena_off: u64 = 0,
+    pub canvas_meta: kbit.types.CanvasMeta = kbit.types.CanvasMeta {},
+    pub saved_ime_rect: kbit.types.Rect = kbit.types.RECT_ZERO,
+}
+
+pub struct TextSlot {
+    pub id: str = "",
+    pub scroll_x: i32 = 0,
+    pub caret_pos: i32 = 0,
+    pub sel_anchor: i32 = 0,
+    pub sel_head: i32 = 0,
+    pub last_edit_caret: i32 = 0,
+    pub last_edit_len: i32 = 0,
+    pub last_used: u64 = 0,
+    pub last_edit_ms: i64 = 0,
+    pub last_edit_kind: u8 = 0,
+    pub used: bool = false,
+    pub last_edit_space: bool = false,
+}
+
+pub struct UndoNode {
+    pub seq: u32 = 0,
+    pub id: str = "",
+    pub snap: str = "",
+    pub caret: i32 = 0,
+    pub is_redo: bool = false,
+    pub valid: bool = false,
+}
+
+pub struct WrapCacheEntry {
+    pub id_hash: u32 = 0,
+    pub len: u64 = 0,
+    pub chash: u64 = 0,
+    pub last_used: u64 = 0,
+    pub inner_w: i32 = 0,
+    pub scale: i32 = 1,
+    pub total_lines: i32 = 0,
+    pub max_line_w: i32 = 0,
+    pub cp_stride: u64 = 1,
+    pub cp_count: u64 = 0,
+    pub cp_off: [u64; 64] = [0; 64],
+    pub word_wrap: bool = false,
+    pub has_tail: bool = false,
+    pub used: bool = false,
+}
+
+pub struct Ui {
+    pub theme: kbit.types.Theme,
+    pub cmeta: kbit.types.CanvasMeta,
+    pub now_ms: i64 = 0,
+
+    pub mouse_x: i32 = 0,
+    pub mouse_y: i32 = 0,
+    pub mouse_prev_x: i32 = 0,
+    pub mouse_prev_y: i32 = 0,
+    pub mouse_in: bool = false,
+    pub mouse_down_l: bool = false,
+    pub mouse_pressed_l: bool = false,
+    pub mouse_released_l: bool = false,
+    pub mouse_down_mask: u32 = 0,
+    pub mouse_pressed_mask: u32 = 0,
+    pub mouse_released_mask: u32 = 0,
+    pub drag_start_x: i32 = 0,
+    pub drag_start_y: i32 = 0,
+    pub drag_button: u32 = 0,
+    pub click_count: i32 = 0,
+    pub last_click_ms: i64 = 0,
+    pub last_click_x: i32 = 0,
+    pub last_click_y: i32 = 0,
+    pub last_click_btn: u32 = 0,
+    pub scroll_delta: f64 = 0.0,
+    pub scroll_delta_x: f64 = 0.0,
+    pub key_sym: u32 = 0,
+    pub key_mods: u32 = 0,
+    pub key_utf8: str = "",
+    pub has_key: bool = false,
+    pub key_consumed: bool = false,
+    pub key_q_syms: Vec<u32>,
+    pub key_q_mods: Vec<u32>,
+    pub key_q_utf8: Vec<str>,
+    pub key_q_len: u64 = 0,
+
+    pub focus_id: str = "",
+    pub active_id: str = "",
+    pub caret_pos: i32 = 0,
+    pub text_select_all: bool = false,
+    pub sel_id: str = "",
+    pub sel_anchor: i32 = 0,
+    pub sel_head: i32 = 0,
+    pub text_scroll_x: i32 = 0,
+    pub text_dragging: bool = false,
+    pub text_focus_select_all: bool = false,
+    pub cursor_val: kbit.types.Cursor = .Default,
+    pub wants_redraw_flag: bool = false,
+    pub dirty_hint: bool = false,
+
+    pub scroll_drag_id: str = "",
+    pub scroll_drag_offset: i32 = 0,
+    pub scroll_drag_start_off: i32 = 0,
+    pub resize_id: str = "",
+    pub resize_start_val: f32 = 0.0,
+    pub resize_start_px: i32 = 0,
+
+    pub modal_depth: i32 = 0,
+    pub modal_active: bool = false,
+    pub prev_modal_active: bool = false,
+    pub modal_input_stashed: bool = false,
+    pub stash_mouse_pressed: bool = false,
+    pub stash_has_key: bool = false,
+    pub stash_scroll_delta: f64 = 0.0,
+    pub stash_scroll_delta_x: f64 = 0.0,
+    pub stash_mouse_pressed_mask: u32 = 0,
+    pub stash_mouse_released_mask: u32 = 0,
+    pub stash_ime_commit: str = "",
+
+    pub overlay_depth: i32 = 0,
+    pub overlay_id: str = "",
+    pub overlay_x: i32 = 0,
+    pub overlay_y: i32 = 0,
+    pub overlay_w: i32 = 0,
+    pub overlay_h: i32 = 0,
+    pub overlay_hit_block: bool = false,
+    pub prev_overlay_active: bool = false,
+    pub overlay_stack: [kbit.types.Rect; 4],
+    pub overlay_stack_id: Vec<str>,
+    pub prev_overlay_rects: [kbit.types.Rect; 4],
+    pub prev_overlay_count: u64 = 0,
+
+    pub tooltip_id: str = "",
+    pub tooltip_hover_ms: i64 = 0,
+    pub tooltip_x: i32 = 0,
+    pub tooltip_y: i32 = 0,
+
+    pub toast_msg: str = "",
+    pub toast_until_ms: i64 = 0,
+    pub toast_drawn: bool = false,
+
+    pub stack: Vec<kbit.types.Layout>,
+    pub stack_overflow_depth: i32 = 0,
+    pub nodes: Vec<kbit.types.Node>,
+    pub node_overflow_count: i32 = 0,
+    pub auto_id_seq: i32 = 0,
+
+    pub next_timer_ms_val: i32 = -1,
+    pub timer_deadline_ms: i64 = 0,
+
+    pub ime_preedit_str: str = "",
+    pub ime_preedit_c0: i32 = 0,
+    pub ime_preedit_c1: i32 = 0,
+    pub ime_commit_str: str = "",
+    pub ime_want_active: bool = false,
+    pub ime_rect: kbit.types.Rect = kbit.types.RECT_ZERO,
+
+    pub dnd_type: str = "",
+    pub dnd_data: Vec<u8>,
+    pub dnd_label: str = "",
+    pub dnd_src_id: str = "",
+    pub dnd_active: bool = false,
+    pub dnd_dropped: bool = false,
+    pub drop_files_str: str = "",
+    pub drop_x: i32 = 0,
+    pub drop_y: i32 = 0,
+    pub has_drop_files: bool = false,
+
+    pub table_focus_id: str = "",
+    pub ui_gen: u32 = UI_GEN_START,
+
+    pub str_arena: str = "",
+    pub scratch_str: str = "",
+    pub clean_str: str = "",
+    pub scratch: std.bytes.Bytes,
+    pub scratch_id: std.bytes.Bytes,
+    pub clip_buf: std.bytes.Bytes,
+    pub primary_buf: std.bytes.Bytes,
+    pub clean_buf: std.bytes.Bytes,
+    pub clipboard_in: std.bytes.Bytes,
+    pub clipboard_out: std.bytes.Bytes,
+    pub clipboard_out_dirty: bool = false,
+
+    pub frame_seq: u32 = 0,
+    pub ht_seq: u16 = 0,
+    pub last_scale: i32 = 1,
+    pub ht_node_count: u64 = 0,
+    pub dup_id_seen: bool = false,
+    pub ht: [HtSlot; 1024],
+    pub hit_frame_seq: u32 = 0,
+    pub hit_node_count: u64 = 0,
+    pub hit_min_x: i32 = std.i32.MAX,
+    pub hit_min_y: i32 = std.i32.MAX,
+    pub hit_max_x: i32 = std.i32.MIN,
+    pub hit_max_y: i32 = std.i32.MIN,
+    pub hov_seq: u32 = 0,
+    pub hov_valid: bool = false,
+    pub hov_last_idx: i32 = -1,
+    pub hov_last_x: i32 = 0,
+    pub hov_last_y: i32 = 0,
+    pub hit_x0: Vec<i32>,
+    pub hit_y0: Vec<i32>,
+    pub hit_x1: Vec<i32>,
+    pub hit_y1: Vec<i32>,
+    pub hit_idx: Vec<u16>,
+    pub hit_layer: Vec<i16>,
+
+    pub stepper_rep_id: str = "",
+    pub stepper_rep_next_ms: i64 = 0,
+    pub stepper_edit_id: str = "",
+    pub stepper_edit_buf: str = "",
+    pub stepper_edit_cur: u64 = 0,
+    pub stepper_edit_sel: u64 = 0,
+    pub stepper_edit_drag: bool = false,
+    pub stepper_edit_drag_moved: bool = false,
+    pub stepper_edit_drag_x0: i32 = 0,
+    pub prev_focus_kind: Option<kbit.types.WidgetKind> = .None,
+
+    pub pop_arena: Vec<u32>,
+    pub pop_arena_used: u64 = 0,
+    pub def_pop: [DefPop; 4],
+    pub def_pop_count: u64 = 0,
+    pub pop_rec: Vec<PopRec>,
+    pub pop_rec_depth: u64 = 0,
+    pub pop_off_x: i32 = 0,
+    pub pop_off_y: i32 = 0,
+
+    pub def_menu: DefMenu,
+    pub def_dd: Vec<DefDd>,
+    pub def_dd_count: u64 = 0,
+    pub def_tt: DefTt,
+
+    pub cur_ov_rects: [kbit.types.Rect; 4],
+    pub cur_ov_base_layer: [i32; 4] = [0; 4],
+    pub cur_ov_layers: [i32; 4] = [0; 4],
+    pub cur_ov_anchors: [kbit.types.Rect; 4],
+    pub cur_ov_count: u64 = 0,
+    pub prev_ov_layers: [i32; 4] = [0; 4],
+    pub prev_ov_anchors: [kbit.types.Rect; 4],
+    pub block_below_layer: i32 = 0,
+
+    pub ctx_active: bool = false,
+    pub ctx_fresh: bool = false,
+    pub ctx_dismissed_by_item: bool = false,
+    pub ctx_has_state: bool = false,
+    pub ctx_kb_activate: bool = false,
+    pub ctx_state_id: str = "",
+    pub ctx_cur_id: str = "",
+    pub ctx_orig_ax: i32 = 0,
+    pub ctx_orig_ay: i32 = 0,
+    pub ctx_w: i32 = 0,
+    pub ctx_cur_y: i32 = 0,
+    pub ctx_last_item_count: u64 = 0,
+    pub ctx_kb_idx: i32 = -1,
+    pub ctx_kb_move: i32 = 0,
+    pub ctx_last_rect: kbit.types.Rect = kbit.types.RECT_ZERO,
+    pub ctx_items: Vec<MenuItemBuf>,
+
+    pub dd_open_id: str = "",
+    pub dd_scroll_idx: u64 = 0,
+    pub dd_kb_idx: i32 = 0,
+    pub dd_seen_this_frame: bool = false,
+
+    pub tt_last_valid: bool = false,
+    pub tt_shown: bool = false,
+    pub tt_last_target: kbit.types.Rect = kbit.types.RECT_ZERO,
+
+    pub text_slots: Vec<TextSlot>,
+    pub slot_tick: u64 = 0,
+    pub focus_track_id: str = "",
+    pub undo_nodes: Vec<UndoNode>,
+    pub undo_arena: Vec<u8>,
+    pub undo_tmp: Vec<u8>,
+    pub undo_head: u64 = 0,
+    pub undo_seq: u32 = 0,
+    pub wcache: Vec<WrapCacheEntry>,
+    pub wcache_tick: u64 = 0,
+}
+
+@inline(always)
+priv fn min_i32(a: i32, b: i32) -> i32 {
+    if a < b { a } else { b }
+}
+
+@inline(always)
+priv fn max_i32(a: i32, b: i32) -> i32 {
+    if a > b { a } else { b }
+}
+
+@inline(always)
+priv fn min_i64(a: i64, b: i64) -> i64 {
+    if a < b { a } else { b }
+}
+
+@inline(always)
+priv fn max_i64(a: i64, b: i64) -> i64 {
+    if a > b { a } else { b }
+}
+
+@inline(always)
+priv fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+@inline(always)
+priv fn max_u64(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}
+
+@inline(always)
+priv fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+@inline(always)
+priv fn clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+@inline(always)
+priv fn clamp_i64_to_i32(v: i64) -> i32 {
+    clamp_i64(v, std.i32.MIN.to_i64(), std.i32.MAX.to_i64()).to_i32()
+}
+
+@inline(always)
+priv fn i64_to_int_pos(v: i64) -> i32 {
+    clamp_i64(v, 0, std.i32.MAX.to_i64()).to_i32()
+}
+
+@inline(always)
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+@inline(always)
+priv fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+@inline(always)
+priv fn abs_i64(v: i64) -> i64 {
+    if v < 0 { 0 - v } else { v }
+}
+
+@inline(always)
+priv fn is_finite_f32(v: f32) -> bool {
+    (v.to_bits() & 0x7F80_0000) != 0x7F80_0000
+}
+
+@inline(always)
+priv fn is_finite_f64(v: f64) -> bool {
+    (v.to_bits() & 0x7FF0_0000_0000_0000) != 0x7FF0_0000_0000_0000
+}
+
+@inline(always)
+priv fn ascii_lower(sym: u32) -> u32 {
+    let ch_a: u32 = 'A'
+    let ch_z: u32 = 'Z'
+    if sym >= ch_a && sym <= ch_z {
+        sym + 32
+    } else {
+        sym
+    }
+}
+
+@inline(always)
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+@inline(always)
+priv fn is_text_edit_ctrl_key(sym: u32) -> bool {
+    let s = ascii_lower(sym)
+    let k_a: u32 = 'a'
+    let k_c: u32 = 'c'
+    let k_x: u32 = 'x'
+    let k_v: u32 = 'v'
+    let k_u: u32 = 'u'
+    let k_w: u32 = 'w'
+    let k_z: u32 = 'z'
+    let k_y: u32 = 'y'
+    s == k_a
+        || s == k_c
+        || s == k_x
+        || s == k_v
+        || s == k_u
+        || s == k_w
+        || s == k_z
+        || s == k_y
+        || sym == kbit.types.KEY_LEFT
+        || sym == kbit.types.KEY_RIGHT
+        || sym == kbit.types.KEY_HOME
+        || sym == kbit.types.KEY_END
+        || sym == kbit.types.KEY_BACKSPACE
+        || sym == kbit.types.KEY_DELETE
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn fast_hash_id(bytes: [u8]) -> u32 {
+    let k1: u64 = 0x517c_c1b7_2722_0a95
+    let k2: u64 = 0xff51_afd7_ed55_8ccd
+    let k3: u64 = 0x9e37_79b9_7f4a_7c15
+    let len = bytes.len()
+    if len <= 8 {
+        let v: u64 = if len >= 4 {
+            let lo = std.bytes.load_u32_le(bytes, 0).to_u64()
+            let hi = std.bytes.load_u32_le(bytes, len - 4).to_u64()
+            (lo | (hi << 32)) ^ (len << 56)
+        } else if len == 0 {
+            0
+        } else {
+            bytes[0].to_u64()
+                | (bytes[len >> 1].to_u64() << 8)
+                | (bytes[len - 1].to_u64() << 16)
+                | (len << 24)
+        }
+        let r = (v << 17) | (v >> 47)
+        return (((v ^ r) * k3) >> 32).to_u32()
+    }
+    let acc: u64 = len * k1
+    let i: u64 = 0
+    while i + 8 <= len {
+        let w = std.bytes.load_u64_le(bytes, i)
+        acc = (acc ^ w) * k1
+        i += 8
+    }
+    if i < len {
+        let tail = std.bytes.load_u64_le(bytes, len - 8)
+        acc = (acc ^ tail) * k2
+    }
+    acc ^= acc >> 32
+    ((acc * k2) >> 32).to_u32()
+}
+
+@inline(always)
+priv fn set_str_trunc(mut dst: str, src: str, max_bytes: u64) {
+    dst.clear()
+    if src.len() == 0 {
+        return
+    }
+    let n = if src.len() <= max_bytes {
+        src.len()
+    } else {
+        src.floor_char_boundary(max_bytes)
+    }
+    let sl: view str = src[0..n]
+    dst.push(sl)
+}
+
+@inline(always)
+priv fn set_str_span(mut dst: str, arena: str, sp: kbit.types.StrSpan) {
+    dst.clear()
+    let off = sp.off.to_u64()
+    let end = off + sp.len.to_u64()
+    if sp.len > 0 && end <= arena.len() {
+        let sl: view str = arena[off..end]
+        dst.push(sl)
+    }
+}
+
+@inline(always)
+priv fn span_view_of(arena: str, sp: kbit.types.StrSpan) -> view str {
+    let off = sp.off.to_u64()
+    let end = off + sp.len.to_u64()
+    if sp.len == 0 || end > arena.len() {
+        ""
+    } else {
+        arena[off..end]
+    }
+}
+
+@inline(always)
+priv fn span_eq_str(arena: str, sp: kbit.types.StrSpan, s: str) -> bool {
+    span_view_of(arena, sp) == s
+}
+
+@inline(always)
+priv fn span_eq_span(arena: str, a: kbit.types.StrSpan, b: kbit.types.StrSpan) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    if a.off == b.off {
+        return true
+    }
+    span_view_of(arena, a) == span_view_of(arena, b)
+}
+
+@inline(always)
+priv fn intern_str(mut ui: Ui, s: str, max_bytes: u64) -> kbit.types.StrSpan {
+    if s.len() == 0 {
+        return kbit.types.StrSpan {}
+    }
+    let n = if s.len() <= max_bytes {
+        s.len()
+    } else {
+        s.floor_char_boundary(max_bytes)
+    }
+    let off = ui.str_arena.len()
+    let sl: view str = s[0..n]
+    ui.str_arena.push(sl)
+    kbit.types.StrSpan { off: off.to_u32(), len: n.to_u32() }
+}
+
+@inline(always)
+priv fn intern_auto_id(mut ui: Ui) -> kbit.types.StrSpan {
+    ui.auto_id_seq = ui.auto_id_seq.wrapping_add(1)
+    let off = ui.str_arena.len()
+    ui.str_arena.push("_w")
+    std.text.push_i64(mut ui.str_arena, ui.auto_id_seq.to_i64())
+    let end = ui.str_arena.len()
+    kbit.types.StrSpan { off: off.to_u32(), len: (end - off).to_u32() }
+}
+
+@inline(always)
+priv fn intern_i32(mut ui: Ui, v: i32) -> kbit.types.StrSpan {
+    let off = ui.str_arena.len()
+    std.text.push_i64(mut ui.str_arena, v.to_i64())
+    let end = ui.str_arena.len()
+    kbit.types.StrSpan { off: off.to_u32(), len: (end - off).to_u32() }
+}
+
+@inline(always)
+priv fn intern_u64(mut ui: Ui, v: u64) -> kbit.types.StrSpan {
+    let off = ui.str_arena.len()
+    std.text.push_u64(mut ui.str_arena, v)
+    let end = ui.str_arena.len()
+    kbit.types.StrSpan { off: off.to_u32(), len: (end - off).to_u32() }
+}
+
+priv fn intern_f32_2(mut ui: Ui, v: f32) -> kbit.types.StrSpan {
+    let fv = if is_finite_f32(v) { v.to_f64() } else { 0.0 }
+    let neg = fv < 0.0
+    let af = if neg { 0.0 - fv } else { fv }
+    let scaled = (af * 100.0 + 0.5).to_i64()
+    let whole = scaled / 100
+    let frac = scaled % 100
+    let off = ui.str_arena.len()
+    if neg {
+        ui.str_arena.push("-")
+    }
+    std.text.push_i64(mut ui.str_arena, whole)
+    ui.str_arena.push(".")
+    if frac < 10 {
+        ui.str_arena.push("0")
+    }
+    std.text.push_i64(mut ui.str_arena, frac)
+    let end = ui.str_arena.len()
+    kbit.types.StrSpan { off: off.to_u32(), len: (end - off).to_u32() }
+}
+
+priv fn intern_span_suffix(mut ui: Ui, base: kbit.types.StrSpan, max_prefix: u64, suffix: str) -> kbit.types.StrSpan {
+    let boff = base.off.to_u64()
+    let blen = base.len.to_u64()
+    let off = ui.str_arena.len()
+    if blen > 0 && boff + blen <= ui.str_arena.len() {
+        let take = if blen <= max_prefix {
+            blen
+        } else {
+            let bv: view str = ui.str_arena[boff..boff + blen]
+            bv.floor_char_boundary(max_prefix)
+        }
+        ui.scratch_str.clear()
+        let pv: view str = ui.str_arena[boff..boff + take]
+        ui.scratch_str.push(pv)
+        ui.str_arena.push(ui.scratch_str)
+    }
+    ui.str_arena.push(suffix)
+    let end = ui.str_arena.len()
+    kbit.types.StrSpan { off: off.to_u32(), len: (end - off).to_u32() }
+}
+
+priv fn intern_id_u64(mut ui: Ui, base: str, max_prefix: u64, sep: str, idx: u64) -> kbit.types.StrSpan {
+    let off = ui.str_arena.len()
+    if base.len() > 0 {
+        let take = if base.len() <= max_prefix { base.len() } else { base.floor_char_boundary(max_prefix) }
+        let pv: view str = base[0..take]
+        ui.str_arena.push(pv)
+    }
+    ui.str_arena.push(sep)
+    std.text.push_u64(mut ui.str_arena, idx)
+    let end = ui.str_arena.len()
+    kbit.types.StrSpan { off: off.to_u32(), len: (end - off).to_u32() }
+}
+
+@inline(always)
+priv fn trunc_utf8(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes {
+        return s.clone()
+    }
+    let n = s.floor_char_boundary(max_bytes)
+    let out: view str = s[0..n]
+    out.to_owned()
+}
+
+priv fn ensure_u32_len(mut v: Vec<u32>, needed: u64) {
+    if v.len() < needed {
+        v.reserve(needed - v.len())
+        while v.len() < needed {
+            v.push(0)
+        }
+    }
+}
+
+priv fn ensure_u8_len(mut v: Vec<u8>, needed: u64) {
+    if needed > v.len() {
+        v.resize_u8(needed, 0)
+    }
+}
+
+priv fn make_def_dd() -> DefDd {
+    DefDd {
+        opts: Vec.with_capacity(DD_VISIBLE_MAX),
+    }
+}
+
+pub fn Ui.new() -> Ui {
+    let empty_rect = kbit.types.RECT_ZERO
+    let empty_meta = kbit.types.CanvasMeta {}
+    let ov_ids: Vec<str> = Vec.with_capacity(kbit.types.UI_OVERLAY_STACK_MAX)
+    for _ in 0..kbit.types.UI_OVERLAY_STACK_MAX {
+        ov_ids.push(std.text.with_capacity(kbit.types.UI_ID_MAX))
+    }
+    let slots: Vec<TextSlot> = Vec.with_capacity(TEXT_SLOT_COUNT)
+    for _ in 0..TEXT_SLOT_COUNT {
+        slots.push(TextSlot { id: std.text.with_capacity(kbit.types.UI_ID_MAX) })
+    }
+    let undos: Vec<UndoNode> = Vec.with_capacity(UNDO_MAX_NODES)
+    for _ in 0..UNDO_MAX_NODES {
+        undos.push(UndoNode { id: std.text.with_capacity(kbit.types.UI_ID_MAX), snap: std.text.with_capacity(256) })
+    }
+    let wcache: Vec<WrapCacheEntry> = Vec.with_capacity(WRAP_CACHE_SLOTS)
+    for _ in 0..WRAP_CACHE_SLOTS {
+        wcache.push(WrapCacheEntry {})
+    }
+    let def_dds: Vec<DefDd> = Vec.with_capacity(DD_MAX_DEFERRED)
+    for _ in 0..DD_MAX_DEFERRED {
+        def_dds.push(make_def_dd())
+    }
+    let pop_recs: Vec<PopRec> = Vec.with_capacity(POP_STACK_MAX)
+    for _ in 0..POP_STACK_MAX {
+        pop_recs.push(PopRec {})
+    }
+    let kq_utf8: Vec<str> = Vec.with_capacity(UI_KEY_QUEUE_MAX)
+    for _ in 0..UI_KEY_QUEUE_MAX {
+        kq_utf8.push(std.text.with_capacity(32))
+    }
+    Ui {
+        theme: kbit.types.Theme.default_dark(),
+        cmeta: empty_meta,
+        key_utf8: std.text.with_capacity(32),
+        key_q_syms: Vec.filled<u32>(UI_KEY_QUEUE_MAX, 0),
+        key_q_mods: Vec.filled<u32>(UI_KEY_QUEUE_MAX, 0),
+        key_q_utf8: move kq_utf8,
+        focus_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        active_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        sel_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        scroll_drag_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        resize_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        stash_ime_commit: std.text.with_capacity(128),
+        overlay_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        overlay_stack: [empty_rect; 4],
+        overlay_stack_id: ov_ids,
+        prev_overlay_rects: [empty_rect; 4],
+        tooltip_id: std.text.with_capacity(32),
+        toast_msg: std.text.with_capacity(256),
+        stack: Vec.with_capacity(kbit.types.UI_MAX_STACK),
+        nodes: Vec.with_capacity(kbit.types.UI_MAX_NODES),
+        ime_preedit_str: std.text.with_capacity(128),
+        ime_commit_str: std.text.with_capacity(128),
+        dnd_type: std.text.with_capacity(64),
+        dnd_data: Vec.with_capacity(64),
+        dnd_label: std.text.with_capacity(kbit.types.UI_LABEL_MAX),
+        dnd_src_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        drop_files_str: std.text.with_capacity(1024),
+        table_focus_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        str_arena: std.text.with_capacity(8192),
+        scratch_str: std.text.with_capacity(256),
+        clean_str: std.text.with_capacity(256),
+        scratch: std.bytes.Bytes.with_capacity(256),
+        scratch_id: std.bytes.Bytes.with_capacity(64),
+        clip_buf: std.bytes.Bytes.with_capacity(256),
+        primary_buf: std.bytes.Bytes.with_capacity(256),
+        clean_buf: std.bytes.Bytes.with_capacity(256),
+        clipboard_in: std.bytes.Bytes.with_capacity(CLIP_MAX_BYTES),
+        clipboard_out: std.bytes.Bytes.with_capacity(CLIP_MAX_BYTES),
+        ht: [HtSlot {}; 1024],
+        hit_x0: Vec.with_capacity(kbit.types.UI_MAX_NODES),
+        hit_y0: Vec.with_capacity(kbit.types.UI_MAX_NODES),
+        hit_x1: Vec.with_capacity(kbit.types.UI_MAX_NODES),
+        hit_y1: Vec.with_capacity(kbit.types.UI_MAX_NODES),
+        hit_idx: Vec.with_capacity(kbit.types.UI_MAX_NODES),
+        hit_layer: Vec.with_capacity(kbit.types.UI_MAX_NODES),
+        stepper_rep_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        stepper_edit_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        stepper_edit_buf: std.text.with_capacity(32),
+        pop_arena: [],
+        def_pop: [DefPop {}; 4],
+        pop_rec: pop_recs,
+        def_menu: DefMenu { items: Vec.with_capacity(MENU_MAX_ITEMS) },
+        def_dd: def_dds,
+        def_tt: DefTt {},
+        cur_ov_rects: [empty_rect; 4],
+        cur_ov_anchors: [empty_rect; 4],
+        prev_ov_anchors: [empty_rect; 4],
+        ctx_state_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        ctx_cur_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        ctx_items: Vec.with_capacity(MENU_MAX_ITEMS),
+        dd_open_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        text_slots: slots,
+        focus_track_id: std.text.with_capacity(kbit.types.UI_ID_MAX),
+        undo_nodes: undos,
+        undo_arena: [],
+        undo_tmp: [],
+        wcache,
+    }
+}
+
+pub fn Ui.reset(mut ui: Ui) {
+    ui = Ui.new()
+}
+
+pub fn Ui.set_theme(mut ui: Ui, theme: kbit.types.Theme) {
+    ui.theme = theme.clone()
+}
+
+pub fn Ui.set_time(mut ui: Ui, now_ms: i64) {
+    ui.now_ms = now_ms
+}
+
+pub fn Ui.nodes_len(ui: Ui) -> u64 {
+    ui.nodes.len()
+}
+
+@inline(always)
+pub fn Ui.span_str(ui: Ui, sp: kbit.types.StrSpan) -> view str {
+    span_view_of(ui.str_arena, sp)
+}
+
+@inline(always)
+pub fn Ui.node_id(ui: Ui, idx: u64) -> view str {
+    if idx < ui.nodes.len() {
+        span_view_of(ui.str_arena, ui.nodes[idx].id)
+    } else {
+        ""
+    }
+}
+
+@inline(always)
+pub fn Ui.node_label(ui: Ui, idx: u64) -> view str {
+    if idx < ui.nodes.len() {
+        span_view_of(ui.str_arena, ui.nodes[idx].label)
+    } else {
+        ""
+    }
+}
+
+@inline(always)
+pub fn Ui.node_value(ui: Ui, idx: u64) -> view str {
+    if idx < ui.nodes.len() {
+        span_view_of(ui.str_arena, ui.nodes[idx].value)
+    } else {
+        ""
+    }
+}
+
+pub fn Ui.set_clipboard_in(mut ui: Ui, text: str) {
+    ui.clipboard_in.clear()
+    let n = if text.len() <= CLIP_MAX_BYTES {
+        text.len()
+    } else {
+        text.floor_char_boundary(CLIP_MAX_BYTES)
+    }
+    if n > 0 {
+        let sl: view str = text[0..n]
+        ui.clipboard_in.push_str(sl)
+    }
+}
+
+pub fn Ui.take_clipboard_dirty(mut ui: Ui) -> bool {
+    let was = ui.clipboard_out_dirty
+    ui.clipboard_out_dirty = false
+    was
+}
+
+pub fn Ui.tick_timers(mut ui: Ui, now_ms: i64) -> bool {
+    ui.now_ms = now_ms
+    let need = false
+    if ui.toast_msg.len() > 0 && ui.toast_until_ms > 0 && now_ms >= ui.toast_until_ms {
+        ui.toast_msg.clear()
+        ui.toast_until_ms = 0
+        need = true
+    }
+    if ui.tooltip_id.len() > 0 && ui.tt_last_valid && !ui.tt_shown {
+        if std.i64.saturating_sub(now_ms, ui.tooltip_hover_ms) >= TOOLTIP_DELAY_MS {
+            need = true
+        }
+    }
+    if ui.stepper_rep_id.len() > 0 && ui.mouse_down_l && now_ms >= ui.stepper_rep_next_ms {
+        need = true
+    }
+    if ui.timer_deadline_ms > 0 && now_ms >= ui.timer_deadline_ms {
+        ui.timer_deadline_ms = 0
+        need = true
+    }
+    if need {
+        ui.wants_redraw_flag = true
+    }
+    need
+}
+
+pub fn Ui.canvas_meta(ui: Ui) -> kbit.types.CanvasMeta {
+    match active_redirect_idx(ui) {
+        .Some(idx) => ui.pop_rec[idx].canvas_meta,
+        .None => ui.cmeta,
+    }
+}
+
+@inline(always)
+priv fn active_redirect_idx(ui: Ui) -> Option<u64> {
+    if ui.pop_rec_depth == 0 {
+        return .None
+    }
+    let i = ui.pop_rec_depth
+    while i > 0 {
+        i -= 1
+        if ui.pop_rec[i].redirected {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+@inline(always)
+pub fn Ui.scale(ui: Ui) -> i32 {
+    let s = ui.canvas_meta().scale
+    if s > 0 { s } else { 1 }
+}
+
+@inline(always)
+pub fn Ui.sc_px(ui: Ui, logical: i32) -> i32 {
+    let v = logical.to_i64() * ui.scale().to_i64()
+    clamp_i64(v, (std.i32.MIN / 2).to_i64(), (std.i32.MAX / 2).to_i64()).to_i32()
+}
+
+@inline(always)
+pub fn Ui.layer(ui: Ui) -> i32 {
+    ui.modal_depth + ui.overlay_depth
+}
+
+@inline(always)
+pub fn Ui.clip(mut ui: Ui, r: kbit.types.Rect) -> kbit.types.Rect {
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let prev = ui.pop_rec[idx].canvas_meta.clip
+            ui.pop_rec[idx].canvas_meta.clip = prev.intersect(r)
+            prev
+        },
+        .None => ui.cmeta.push_clip(r),
+    }
+}
+
+@inline(always)
+pub fn Ui.unclip(mut ui: Ui, prev: kbit.types.Rect) {
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let m = ui.pop_rec[idx].canvas_meta
+            ui.pop_rec[idx].canvas_meta.clip = kbit.types.Rect.new(0, 0, m.w, m.h).intersect(prev)
+        },
+        .None => ui.cmeta.pop_clip(prev),
+    }
+}
+
+@inline(always)
+priv fn draw_ok(ui: Ui, px_len: u64) -> bool {
+    if ui.pop_rec_depth == 0 {
+        if px_len == 0 {
+            return false
+        }
+        return ui.cmeta.is_valid_for(px_len)
+    }
+    match active_redirect_idx(ui) {
+        .Some(idx) => ui.pop_rec[idx].canvas_meta.is_valid_for(ui.pop_arena.len()),
+        .None => px_len > 0 && ui.cmeta.is_valid_for(px_len),
+    }
+}
+
+priv fn u_clear(ui: Ui, mut px: [u32], rgb: u32) {
+    if px.len() > 0 && ui.cmeta.is_valid_for(px.len()) {
+        kbit.draw.clear(mut px, ui.cmeta, rgb)
+    }
+}
+
+@inline(always)
+priv fn u_rect(mut ui: Ui, mut px: [u32], r: kbit.types.Rect, rgb: u32) {
+    if ui.pop_rec_depth == 0 {
+        if px.len() > 0 {
+            kbit.draw.rect(mut px, ui.cmeta, r, rgb)
+        }
+        return
+    }
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let cm = ui.pop_rec[idx].canvas_meta
+            let aoff = ui.pop_rec[idx].arena_off
+            let n = max_i32(cm.w, 0).to_u64() * max_i32(cm.h, 0).to_u64()
+            let end = min_u64(aoff + n, ui.pop_arena.len())
+            if end > aoff {
+                let s = ui.pop_arena.slice_mut(aoff, end)
+                kbit.draw.rect(mut s, cm, r, rgb)
+            }
+        },
+        .None => {
+            if px.len() > 0 {
+                kbit.draw.rect(mut px, ui.cmeta, r, rgb)
+            }
+        },
+    }
+}
+
+@inline(always)
+priv fn u_hline(mut ui: Ui, mut px: [u32], x: i32, y: i32, w: i32, rgb: u32, thick: i32) {
+    if ui.pop_rec_depth == 0 {
+        if px.len() > 0 {
+            kbit.draw.hline(mut px, ui.cmeta, x, y, w, rgb, thick)
+        }
+        return
+    }
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let cm = ui.pop_rec[idx].canvas_meta
+            let aoff = ui.pop_rec[idx].arena_off
+            let n = max_i32(cm.w, 0).to_u64() * max_i32(cm.h, 0).to_u64()
+            let end = min_u64(aoff + n, ui.pop_arena.len())
+            if end > aoff {
+                let s = ui.pop_arena.slice_mut(aoff, end)
+                kbit.draw.hline(mut s, cm, x, y, w, rgb, thick)
+            }
+        },
+        .None => {
+            if px.len() > 0 {
+                kbit.draw.hline(mut px, ui.cmeta, x, y, w, rgb, thick)
+            }
+        },
+    }
+}
+
+@inline(always)
+priv fn u_vline(mut ui: Ui, mut px: [u32], x: i32, y: i32, h: i32, rgb: u32, thick: i32) {
+    if ui.pop_rec_depth == 0 {
+        if px.len() > 0 {
+            kbit.draw.vline(mut px, ui.cmeta, x, y, h, rgb, thick)
+        }
+        return
+    }
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let cm = ui.pop_rec[idx].canvas_meta
+            let aoff = ui.pop_rec[idx].arena_off
+            let n = max_i32(cm.w, 0).to_u64() * max_i32(cm.h, 0).to_u64()
+            let end = min_u64(aoff + n, ui.pop_arena.len())
+            if end > aoff {
+                let s = ui.pop_arena.slice_mut(aoff, end)
+                kbit.draw.vline(mut s, cm, x, y, h, rgb, thick)
+            }
+        },
+        .None => {
+            if px.len() > 0 {
+                kbit.draw.vline(mut px, ui.cmeta, x, y, h, rgb, thick)
+            }
+        },
+    }
+}
+
+@inline(always)
+priv fn u_rect_outline(mut ui: Ui, mut px: [u32], r: kbit.types.Rect, rgb: u32, thick: i32) {
+    if ui.pop_rec_depth == 0 {
+        if px.len() > 0 {
+            kbit.draw.rect_outline(mut px, ui.cmeta, r, rgb, thick)
+        }
+        return
+    }
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let cm = ui.pop_rec[idx].canvas_meta
+            let aoff = ui.pop_rec[idx].arena_off
+            let n = max_i32(cm.w, 0).to_u64() * max_i32(cm.h, 0).to_u64()
+            let end = min_u64(aoff + n, ui.pop_arena.len())
+            if end > aoff {
+                let s = ui.pop_arena.slice_mut(aoff, end)
+                kbit.draw.rect_outline(mut s, cm, r, rgb, thick)
+            }
+        },
+        .None => {
+            if px.len() > 0 {
+                kbit.draw.rect_outline(mut px, ui.cmeta, r, rgb, thick)
+            }
+        },
+    }
+}
+
+priv fn u_circle(mut ui: Ui, mut px: [u32], cx: i32, cy: i32, radius: i32, rgb: u32) {
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let cm = ui.pop_rec[idx].canvas_meta
+            let aoff = ui.pop_rec[idx].arena_off
+            let n = max_i32(cm.w, 0).to_u64() * max_i32(cm.h, 0).to_u64()
+            let end = min_u64(aoff + n, ui.pop_arena.len())
+            if end > aoff {
+                let s = ui.pop_arena.slice_mut(aoff, end)
+                kbit.draw.circle(mut s, cm, cx, cy, radius, rgb)
+            }
+        },
+        .None => {
+            if ui.cmeta.is_valid_for(px.len()) {
+                kbit.draw.circle(mut px, ui.cmeta, cx, cy, radius, rgb)
+            }
+        },
+    }
+}
+
+priv fn u_focus_ring(mut ui: Ui, mut px: [u32], r: kbit.types.Rect, color: u32) {
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let cm = ui.pop_rec[idx].canvas_meta
+            let aoff = ui.pop_rec[idx].arena_off
+            let n = max_i32(cm.w, 0).to_u64() * max_i32(cm.h, 0).to_u64()
+            let end = min_u64(aoff + n, ui.pop_arena.len())
+            if end > aoff {
+                let s = ui.pop_arena.slice_mut(aoff, end)
+                kbit.draw.focus_ring(mut s, cm, r, color)
+            }
+        },
+        .None => {
+            if ui.cmeta.is_valid_for(px.len()) {
+                kbit.draw.focus_ring(mut px, ui.cmeta, r, color)
+            }
+        },
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn has_nl_or_cr(bytes: [u8]) -> bool {
+    let n = bytes.len()
+    let i: u64 = 0
+    while i + 32 <= n {
+        let v: simd<u8, 32> = std.simd.u8x32.load_slice(bytes, i)
+        if ((v == '\n') | (v == '\r')).bitmask() != 0 {
+            return true
+        }
+        i += 32
+    }
+    while i < n {
+        let b = bytes[i]
+        if b == '\n' || b == '\r' {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn is_printable_ascii_bytes(bytes: [u8]) -> bool {
+    let n = bytes.len()
+    let i: u64 = 0
+    while i + 32 <= n {
+        let v: simd<u8, 32> = std.simd.u8x32.load_slice(bytes, i)
+        if (((v - 0x20) >= 0x5F)).bitmask() != 0 {
+            return false
+        }
+        i += 32
+    }
+    while i < n {
+        let b = bytes[i]
+        if b < 0x20 || b >= 0x7F {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn blit_ascii_yclip_1x(mut sl: [u32], stride: u64, x: u64, y: i64, cy0: i64, cy1: i64, bytes: [u8], col: u32) {
+    let r0: u64 = if cy0 > y { (cy0 - y).to_u64() } else { 0 }
+    let r1: u64 = if cy1 < y + 16 { (cy1 - y).to_u64() } else { 16 }
+    if r0 >= r1 {
+        return
+    }
+    let y0: u64 = (y + r0.to_i64()).to_u64()
+    let n = bytes.len()
+    let last = (y + r1.to_i64() - 1).to_u64() * stride + x + n * 8
+    if last > sl.len() {
+        return
+    }
+    let cx = x
+    for i in 0u64..n {
+        let g: [u8; 16] = kbit.font.glyph_bitmap(bytes[i].to_u32())
+        let p = y0 * stride + cx
+        for row in r0..r1 {
+            let bits = g[row]
+            if bits != 0 {
+                if (bits & 0x80) != 0 { sl[p] = col }
+                if (bits & 0x40) != 0 { sl[p + 1] = col }
+                if (bits & 0x20) != 0 { sl[p + 2] = col }
+                if (bits & 0x10) != 0 { sl[p + 3] = col }
+                if (bits & 0x08) != 0 { sl[p + 4] = col }
+                if (bits & 0x04) != 0 { sl[p + 5] = col }
+                if (bits & 0x02) != 0 { sl[p + 6] = col }
+                if (bits & 0x01) != 0 { sl[p + 7] = col }
+            }
+            p += stride
+        }
+        cx += 8
+    }
+}
+
+@inline(always)
+priv fn text_fast_to(mut sl: [u32], cm: kbit.types.CanvasMeta, x: i32, y: i32, max_w: i32, s_txt: str, rgb: u32) -> i32 {
+    if s_txt.is_empty() || max_w <= 0 {
+        return x
+    }
+    let eff = cm.effective_clip()
+    if eff.is_empty() {
+        return x
+    }
+    let sc = kbit.types.clamp_font_scale(cm.scale)
+    let adv = kbit.types.FONT_W * sc
+    let lh = kbit.types.FONT_H * sc
+    let bytes: [u8] = s_txt
+    let max_bw = bytes.len().to_i64() * adv.to_i64()
+    let ex0 = eff.x.to_i64()
+    let ex1 = ex0 + eff.w.to_i64()
+    let ey0 = eff.y.to_i64()
+    let ey1 = ey0 + eff.h.to_i64()
+    let x64 = x.to_i64()
+    let y64 = y.to_i64()
+    if max_bw <= max_w.to_i64() && x64 >= ex0 && x64 + max_bw <= ex1 {
+        if y64 >= ey0 && y64 + lh.to_i64() <= ey1 && !has_nl_or_cr(bytes) {
+            return kbit.font.draw_text(mut sl, cm.w, cm.h, cm.stride, x, y, s_txt, rgb, sc)
+        }
+        if sc == 1 && is_printable_ascii_bytes(bytes) {
+            if y64 < ey1 && y64 + 16 > ey0 {
+                blit_ascii_yclip_1x(mut sl, cm.stride.to_u64(), x64.to_u64(), y64, ey0, ey1, bytes, kbit.color.rgb_to_xrgb(rgb))
+            }
+            return x + (bytes.len().to_i32() * 8)
+        }
+    }
+    kbit.font.draw_text_clipped(mut sl, cm.w, cm.h, cm.stride, eff, x, y, max_w, s_txt, rgb, sc)
+}
+
+@inline(always)
+priv fn u_text(mut ui: Ui, mut px: [u32], x: i32, y: i32, s_txt: str, rgb: u32) -> i32 {
+    if ui.pop_rec_depth == 0 {
+        if px.len() > 0 && ui.cmeta.is_valid_for(px.len()) {
+            return text_fast_to(mut px, ui.cmeta, x, y, std.i32.MAX, s_txt, rgb)
+        }
+        return 0
+    }
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let cm = ui.pop_rec[idx].canvas_meta
+            let aoff = ui.pop_rec[idx].arena_off
+            let n = max_i32(cm.w, 0).to_u64() * max_i32(cm.h, 0).to_u64()
+            let end = min_u64(aoff + n, ui.pop_arena.len())
+            if end > aoff && cm.is_valid_for(end - aoff) {
+                let sl = ui.pop_arena.slice_mut(aoff, end)
+                text_fast_to(mut sl, cm, x, y, std.i32.MAX, s_txt, rgb)
+            } else {
+                0
+            }
+        },
+        .None => {
+            if px.len() > 0 && ui.cmeta.is_valid_for(px.len()) {
+                text_fast_to(mut px, ui.cmeta, x, y, std.i32.MAX, s_txt, rgb)
+            } else {
+                0
+            }
+        },
+    }
+}
+
+@inline(always)
+priv fn u_text_clipped(mut ui: Ui, mut px: [u32], x: i32, y: i32, max_w: i32, s_txt: str, rgb: u32) -> i32 {
+    if ui.pop_rec_depth == 0 {
+        if px.len() > 0 && ui.cmeta.is_valid_for(px.len()) {
+            return text_fast_to(mut px, ui.cmeta, x, y, max_w, s_txt, rgb)
+        }
+        return 0
+    }
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let cm = ui.pop_rec[idx].canvas_meta
+            let aoff = ui.pop_rec[idx].arena_off
+            let n = max_i32(cm.w, 0).to_u64() * max_i32(cm.h, 0).to_u64()
+            let end = min_u64(aoff + n, ui.pop_arena.len())
+            if end > aoff && cm.is_valid_for(end - aoff) {
+                let sl = ui.pop_arena.slice_mut(aoff, end)
+                text_fast_to(mut sl, cm, x, y, max_w, s_txt, rgb)
+            } else {
+                0
+            }
+        },
+        .None => {
+            if px.len() > 0 && ui.cmeta.is_valid_for(px.len()) {
+                text_fast_to(mut px, ui.cmeta, x, y, max_w, s_txt, rgb)
+            } else {
+                0
+            }
+        },
+    }
+}
+
+priv fn u_progress(mut ui: Ui, mut px: [u32], r: kbit.types.Rect, frac: f32, track_rgb: u32, fill_rgb: u32) {
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let cm = ui.pop_rec[idx].canvas_meta
+            let aoff = ui.pop_rec[idx].arena_off
+            let n = max_i32(cm.w, 0).to_u64() * max_i32(cm.h, 0).to_u64()
+            let end = min_u64(aoff + n, ui.pop_arena.len())
+            if end > aoff {
+                let sl = ui.pop_arena.slice_mut(aoff, end)
+                kbit.draw.progress(mut sl, cm, r, frac, track_rgb, fill_rgb)
+            }
+        },
+        .None => {
+            if ui.cmeta.is_valid_for(px.len()) {
+                kbit.draw.progress(mut px, ui.cmeta, r, frac, track_rgb, fill_rgb)
+            }
+        },
+    }
+}
+
+priv fn u_scrollbar(mut ui: Ui, mut px: [u32], track: kbit.types.Rect, scroll_px: i32, content_h: i32, track_rgb: u32, thumb_rgb: u32) {
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let cm = ui.pop_rec[idx].canvas_meta
+            let aoff = ui.pop_rec[idx].arena_off
+            let n = max_i32(cm.w, 0).to_u64() * max_i32(cm.h, 0).to_u64()
+            let end = min_u64(aoff + n, ui.pop_arena.len())
+            if end > aoff {
+                let sl = ui.pop_arena.slice_mut(aoff, end)
+                kbit.draw.scrollbar(mut sl, cm, track, scroll_px, content_h, track_rgb, thumb_rgb)
+            }
+        },
+        .None => {
+            if ui.cmeta.is_valid_for(px.len()) {
+                kbit.draw.scrollbar(mut px, ui.cmeta, track, scroll_px, content_h, track_rgb, thumb_rgb)
+            }
+        },
+    }
+}
+
+priv fn u_scrollbar_h(mut ui: Ui, mut px: [u32], track: kbit.types.Rect, scroll_px: i32, content_w: i32, track_rgb: u32, thumb_rgb: u32) {
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let cm = ui.pop_rec[idx].canvas_meta
+            let aoff = ui.pop_rec[idx].arena_off
+            let n = max_i32(cm.w, 0).to_u64() * max_i32(cm.h, 0).to_u64()
+            let end = min_u64(aoff + n, ui.pop_arena.len())
+            if end > aoff {
+                let sl = ui.pop_arena.slice_mut(aoff, end)
+                kbit.draw.scrollbar_h(mut sl, cm, track, scroll_px, content_w, track_rgb, thumb_rgb)
+            }
+        },
+        .None => {
+            if ui.cmeta.is_valid_for(px.len()) {
+                kbit.draw.scrollbar_h(mut px, ui.cmeta, track, scroll_px, content_w, track_rgb, thumb_rgb)
+            }
+        },
+    }
+}
+
+priv fn u_image(mut ui: Ui, mut px: [u32], x: i32, y: i32, src: [u32], img: kbit.types.ImageMeta, alpha: u8) {
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let cm = ui.pop_rec[idx].canvas_meta
+            let aoff = ui.pop_rec[idx].arena_off
+            let n = max_i32(cm.w, 0).to_u64() * max_i32(cm.h, 0).to_u64()
+            let end = min_u64(aoff + n, ui.pop_arena.len())
+            if end > aoff {
+                let sl = ui.pop_arena.slice_mut(aoff, end)
+                kbit.draw.image(mut sl, cm, x, y, src, img, alpha)
+            }
+        },
+        .None => {
+            if ui.cmeta.is_valid_for(px.len()) {
+                kbit.draw.image(mut px, ui.cmeta, x, y, src, img, alpha)
+            }
+        },
+    }
+}
+
+priv fn u_image_scaled(mut ui: Ui, mut px: [u32], dst: kbit.types.Rect, src: [u32], img: kbit.types.ImageMeta, bilinear: bool, alpha: u8) {
+    match active_redirect_idx(ui) {
+        .Some(idx) => {
+            let cm = ui.pop_rec[idx].canvas_meta
+            let aoff = ui.pop_rec[idx].arena_off
+            let n = max_i32(cm.w, 0).to_u64() * max_i32(cm.h, 0).to_u64()
+            let end = min_u64(aoff + n, ui.pop_arena.len())
+            if end > aoff {
+                let sl = ui.pop_arena.slice_mut(aoff, end)
+                kbit.draw.image_scaled(mut sl, cm, dst, src, img, bilinear, alpha)
+            }
+        },
+        .None => {
+            if ui.cmeta.is_valid_for(px.len()) {
+                kbit.draw.image_scaled(mut px, ui.cmeta, dst, src, img, bilinear, alpha)
+            }
+        },
+    }
+}
+
+priv fn draw_shadow_box(mut ui: Ui, mut px: [u32], r: kbit.types.Rect, bg: u32, bdr: u32) {
+    let sc = ui.scale()
+    let sh = 2 * sc
+    if r.h - sc > 0 {
+        u_rect(mut ui, mut px, kbit.types.Rect.new(r.x + r.w, r.y + sh, sh, r.h - sc), 0x050505)
+    }
+    if r.w > 0 {
+        u_rect(mut ui, mut px, kbit.types.Rect.new(r.x + sh, r.y + r.h, r.w, sh), 0x050505)
+    }
+    u_rect(mut ui, mut px, r, bg)
+    u_rect_outline(mut ui, mut px, r, bdr, sc)
+}
+
+pub fn Ui.begin(mut ui: Ui, meta: kbit.types.CanvasMeta, now_ms: i64) {
+    ui.cmeta = meta
+    ui.now_ms = now_ms
+    ui.cursor_val = .Default
+    ui.wants_redraw_flag = false
+    ui.ime_want_active = false
+    ui.dnd_dropped = false
+    ui.modal_active = false
+    ui.modal_input_stashed = false
+    ui.overlay_hit_block = false
+    if ui.focus_id.len() == 0 {
+        ui.prev_focus_kind = .None
+    } else {
+        match ui.find_node(ui.focus_id) {
+            .Some(idx) => {
+                ui.prev_focus_kind = .Some(ui.nodes[idx].kind)
+            },
+            .None => {},
+        }
+    }
+    ui.stack.clear()
+    ui.stack_overflow_depth = 0
+    ui.nodes.clear()
+    ui.str_arena.clear()
+    ui.node_overflow_count = 0
+    ui.auto_id_seq = 0
+    ui.modal_depth = 0
+    ui.overlay_depth = 0
+    ui.next_timer_ms_val = -1
+    ui.timer_deadline_ms = 0
+    ui.ime_rect = kbit.types.RECT_ZERO
+    ui.overlay_id.clear()
+    ui.overlay_x = 0
+    ui.overlay_y = 0
+    ui.overlay_w = 0
+    ui.overlay_h = 0
+
+    let sc = if meta.scale > 0 { meta.scale } else { 1 }
+    ui.last_scale = sc
+    ui.toast_drawn = false
+    ui.frame_seq = ui.frame_seq.wrapping_add(1)
+    if ui.frame_seq == 0 {
+        ui.frame_seq = 1
+    }
+    ui.ht_seq = ui.ht_seq.wrapping_add(1)
+    if ui.ht_seq == 0 {
+        for i in 0u64..UI_HT_SIZE {
+            ui.ht[i].seq = 0
+        }
+        ui.ht_seq = 1
+    }
+    ui.ht_node_count = 0
+    ui.dup_id_seen = false
+    ui.hov_valid = false
+
+    overlay_begin_frame(mut ui)
+
+    if ui.prev_modal_active {
+        ui.stash_mouse_pressed = ui.mouse_pressed_l
+        ui.stash_mouse_pressed_mask = ui.mouse_pressed_mask
+        ui.stash_mouse_released_mask = ui.mouse_released_mask
+        ui.stash_has_key = ui.has_key
+        ui.stash_scroll_delta = ui.scroll_delta
+        ui.stash_scroll_delta_x = ui.scroll_delta_x
+        set_str_trunc(mut ui.stash_ime_commit, ui.ime_commit_str, 128)
+        ui.mouse_pressed_l = false
+        ui.has_key = false
+        ui.mouse_pressed_mask = 0
+        ui.mouse_released_mask = 0
+        ui.scroll_delta = 0.0
+        ui.scroll_delta_x = 0.0
+        ui.ime_commit_str.clear()
+        ui.modal_input_stashed = true
+    }
+
+    ui.stack.push(kbit.types.Layout {
+        bounds: kbit.types.Rect.new(0, 0, meta.w, meta.h),
+        clip: meta.clip,
+        prev_clip: meta.clip,
+        cur_x: 0,
+        cur_y: 0,
+        row_h: 0,
+        gap: 0,
+        pad: 0,
+        dir: .VBox,
+        node_idx: -1,
+        is_split: false,
+        split_second: kbit.types.RECT_ZERO,
+    })
+}
+
+pub fn Ui.clear_canvas(ui: Ui, mut px: [u32]) {
+    u_clear(ui, mut px, ui.theme.bg)
+}
+
+pub fn Ui.begin_frame(mut ui: Ui, mut px: [u32], meta: kbit.types.CanvasMeta, now_ms: i64) {
+    ui.begin(meta, now_ms)
+    u_clear(ui, mut px, ui.theme.bg)
+}
+
+pub fn Ui.frame(mut ui: Ui, mut px: [u32], meta: kbit.types.CanvasMeta, now_ms: i64, body: (mut Ui, mut [u32]) -> () from {}) {
+    ui.begin_frame(mut px, meta, now_ms)
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n])
+    ui.end(mut px)
+}
+
+priv fn build_hit_cache(mut ui: Ui, fseq: u32) {
+    ui.hit_frame_seq = fseq
+    ui.hit_node_count = ui.nodes.len()
+    ui.hit_x0.clear()
+    ui.hit_y0.clear()
+    ui.hit_x1.clear()
+    ui.hit_y1.clear()
+    ui.hit_idx.clear()
+    ui.hit_layer.clear()
+    let min_x: i32 = std.i32.MAX
+    let min_y: i32 = std.i32.MAX
+    let max_x: i32 = std.i32.MIN
+    let max_y: i32 = std.i32.MIN
+    for i in 0..ui.nodes.len() {
+        let n = ui.nodes.get_view(i)
+        if n is .Some(nd) {
+            if !nd.interactive || nd.disabled || nd.rect.w <= 0 || nd.rect.h <= 0 || nd.clip.w <= 0 || nd.clip.h <= 0 {
+                continue
+            }
+            let x0 = max_i64(nd.rect.x.to_i64(), nd.clip.x.to_i64())
+            let y0 = max_i64(nd.rect.y.to_i64(), nd.clip.y.to_i64())
+            let x1 = min_i64(nd.rect.right_i64(), nd.clip.right_i64())
+            let y1 = min_i64(nd.rect.bottom_i64(), nd.clip.bottom_i64())
+            if x1 <= x0 || y1 <= y0 {
+                continue
+            }
+            let ix0 = clamp_i64_to_i32(x0)
+            let iy0 = clamp_i64_to_i32(y0)
+            let ix1 = clamp_i64_to_i32(x1)
+            let iy1 = clamp_i64_to_i32(y1)
+            let ly = clamp_i64(nd.layer.to_i64(), std.i16.MIN.to_i64(), std.i16.MAX.to_i64()).to_i16()
+            ui.hit_x0.push(ix0)
+            ui.hit_y0.push(iy0)
+            ui.hit_x1.push(ix1)
+            ui.hit_y1.push(iy1)
+            ui.hit_idx.push(i.to_u16())
+            ui.hit_layer.push(ly)
+            if ix0 < min_x { min_x = ix0 }
+            if iy0 < min_y { min_y = iy0 }
+            if ix1 > max_x { max_x = ix1 }
+            if iy1 > max_y { max_y = iy1 }
+        }
+    }
+    ui.hit_min_x = min_x
+    ui.hit_min_y = min_y
+    ui.hit_max_x = max_x
+    ui.hit_max_y = max_y
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn hit_cached_at(ui: Ui, x: i32, y: i32, min_layer: i32) -> i32 {
+    let n = ui.hit_x0.len()
+    if n == 0 || x < ui.hit_min_x || x >= ui.hit_max_x || y < ui.hit_min_y || y >= ui.hit_max_y {
+        return -1
+    }
+    let sx0 = ui.hit_x0.view_of()
+    let sy0 = ui.hit_y0.view_of()
+    let sx1 = ui.hit_x1.view_of()
+    let sy1 = ui.hit_y1.view_of()
+    let sidx = ui.hit_idx.view_of()
+    let sly = ui.hit_layer.view_of()
+    let vx = std.simd.i32x8.splat(x)
+    let vy = std.simd.i32x8.splat(y)
+    let i = n
+    while i >= 8 {
+        i -= 8
+        let m = ((vx >= std.simd.i32x8.load_slice(sx0, i))
+            & (vx < std.simd.i32x8.load_slice(sx1, i))
+            & (vy >= std.simd.i32x8.load_slice(sy0, i))
+            & (vy < std.simd.i32x8.load_slice(sy1, i))).bitmask()
+        if m != 0 {
+            let bits: u32 = m
+            while bits != 0 {
+                let k = (31 - bits.leading_zeros()).to_u64()
+                let pos = i + k
+                if sly[pos].to_i32() >= min_layer {
+                    return sidx[pos].to_i32()
+                }
+                bits &= ~(1u32 << k.to_u32())
+            }
+        }
+    }
+    while i > 0 {
+        i -= 1
+        if x >= sx0[i] && x < sx1[i] && y >= sy0[i] && y < sy1[i] && sly[i].to_i32() >= min_layer {
+            return sidx[i].to_i32()
+        }
+    }
+    -1
+}
+
+priv fn clear_dnd(mut ui: Ui) {
+    ui.dnd_active = false
+    ui.dnd_src_id.clear()
+    ui.dnd_type.clear()
+    ui.dnd_label.clear()
+    ui.dnd_data.clear()
+}
+
+priv fn clear_drags(mut ui: Ui) {
+    ui.active_id.clear()
+    ui.scroll_drag_id.clear()
+    ui.resize_id.clear()
+    ui.text_dragging = false
+}
+
+@inline(always)
+pub fn Ui.mouse_move(mut ui: Ui, x: i32, y: i32) -> bool {
+    let was_in = ui.mouse_in
+    let px = ui.mouse_x
+    let py = ui.mouse_y
+    if !was_in {
+        ui.mouse_prev_x = x
+        ui.mouse_prev_y = y
+    }
+    ui.mouse_x = x
+    ui.mouse_y = y
+    ui.mouse_in = true
+
+    let meaningful = !was_in
+        || ui.dirty_hint
+        || ui.mouse_down_mask != 0
+        || ui.mouse_down_l
+        || ui.active_id.len() > 0
+        || ui.text_dragging
+        || ui.dnd_active
+        || ui.scroll_drag_id.len() > 0
+        || ui.resize_id.len() > 0
+        || ui.tooltip_id.len() > 0
+
+    if !meaningful && (px != x || py != y) {
+        let fseq = ui.frame_seq
+        if ui.hit_frame_seq != fseq || ui.hit_node_count != ui.nodes.len() {
+            build_hit_cache(mut ui, fseq)
+        }
+        let min_l = if ui.prev_modal_active { 1 } else { 0 }
+        let old_hit = if ui.hov_valid && ui.hov_seq == fseq && ui.hov_last_x == px && ui.hov_last_y == py {
+            ui.hov_last_idx
+        } else {
+            hit_cached_at(ui, px, py, min_l)
+        }
+        let new_hit = hit_cached_at(ui, x, y, min_l)
+        ui.hov_valid = true
+        ui.hov_seq = fseq
+        ui.hov_last_idx = new_hit
+        ui.hov_last_x = x
+        ui.hov_last_y = y
+        if old_hit != new_hit {
+            meaningful = true
+        }
+    }
+    if meaningful {
+        ui.wants_redraw_flag = true
+    }
+    meaningful
+}
+
+priv fn mouse_button_i64(mut ui: Ui, x: i32, y: i32, btn: u32, pressed: bool, t_ms: i64) {
+    let was_in = ui.mouse_in
+    if !was_in || pressed {
+        ui.mouse_prev_x = x
+        ui.mouse_prev_y = y
+    }
+    ui.mouse_x = x
+    ui.mouse_y = y
+    ui.mouse_in = true
+
+    let bit = kbit.types.btn_bit(btn)
+    let sc = if ui.last_scale > 0 { ui.last_scale } else { 1 }
+    let tol = 4 * sc.to_i64()
+
+    if pressed {
+        if bit != 0 {
+            if ui.mouse_down_mask == 0 || ui.drag_button == 0 || (ui.mouse_down_mask & kbit.types.btn_bit(ui.drag_button)) == 0 {
+                ui.drag_start_x = x
+                ui.drag_start_y = y
+                ui.drag_button = btn
+            }
+            ui.mouse_down_mask |= bit
+            ui.mouse_pressed_mask |= bit
+        }
+        if btn == kbit.types.BTN_LEFT {
+            ui.mouse_down_l = true
+            ui.mouse_pressed_l = true
+        }
+        let dt = t_ms.to_u32().wrapping_sub(ui.last_click_ms.to_u32())
+        let dx = abs_i64(x.to_i64() - ui.last_click_x.to_i64())
+        let dy = abs_i64(y.to_i64() - ui.last_click_y.to_i64())
+        if ui.last_click_btn == btn && dt <= 400 && dx <= tol && dy <= tol {
+            ui.click_count = if ui.click_count >= 3 { 1 } else { ui.click_count + 1 }
+        } else {
+            ui.click_count = 1
+        }
+        ui.last_click_ms = t_ms
+        ui.last_click_x = x
+        ui.last_click_y = y
+        ui.last_click_btn = btn
+    } else {
+        if bit != 0 {
+            ui.mouse_down_mask &= bit ^ std.u32.MAX
+            ui.mouse_released_mask |= bit
+        }
+        if btn == kbit.types.BTN_LEFT {
+            ui.mouse_down_l = false
+            ui.mouse_released_l = true
+        }
+    }
+    ui.dirty_hint = true
+    ui.wants_redraw_flag = true
+}
+
+pub fn Ui.mouse_button(mut ui: Ui, x: i32, y: i32, btn: u32, pressed: bool) {
+    let t = ui.now_ms
+    mouse_button_i64(mut ui, x, y, btn, pressed, t)
+}
+
+pub fn Ui.mouse_button_time(mut ui: Ui, x: i32, y: i32, btn: u32, pressed: bool, time_ms: u32) {
+    mouse_button_i64(mut ui, x, y, btn, pressed, time_ms.to_i64())
+}
+
+pub fn Ui.mouse_leave(mut ui: Ui) {
+    let was_in = ui.mouse_in
+    ui.mouse_in = false
+    ui.tooltip_id.clear()
+    ui.tt_last_valid = false
+    ui.tt_shown = false
+    clear_dnd(mut ui)
+    if ui.mouse_down_mask == 0 && !ui.mouse_down_l {
+        clear_drags(mut ui)
+        ui.drag_button = 0
+    }
+    if was_in {
+        ui.dirty_hint = true
+        ui.wants_redraw_flag = true
+    }
+}
+
+pub fn Ui.scroll(mut ui: Ui, delta_y: f64) {
+    ui.scroll_xy(0.0, delta_y)
+}
+
+pub fn Ui.scroll_xy(mut ui: Ui, delta_x: f64, delta_y: f64) {
+    ui.scroll_delta_x += delta_x
+    ui.scroll_delta += delta_y
+    ui.dirty_hint = true
+    ui.wants_redraw_flag = true
+}
+
+pub fn Ui.key(mut ui: Ui, keysym: u32, mods: u32, utf8: str) {
+    ui.has_key = true
+    ui.key_consumed = false
+    ui.key_sym = keysym
+    ui.key_mods = mods
+    set_str_trunc(mut ui.key_utf8, utf8, 32)
+    if ui.key_q_len < UI_KEY_QUEUE_MAX && ui.key_q_len < ui.key_q_syms.len() {
+        let idx = ui.key_q_len
+        ui.key_q_syms[idx] = keysym
+        ui.key_q_mods[idx] = mods
+        let slot = std.mem.take(mut ui.key_q_utf8[idx])
+        set_str_trunc(mut slot, utf8, 32)
+        ui.key_q_utf8[idx] = move slot
+        ui.key_q_len = idx + 1
+    }
+    ui.dirty_hint = true
+    ui.wants_redraw_flag = true
+}
+
+pub fn Ui.key_event_count(ui: Ui) -> u64 {
+    ui.key_q_len
+}
+
+pub fn Ui.key_event_at(ui: Ui, idx: u64) -> (u32, u32, str) {
+    if idx >= ui.key_q_len || idx >= ui.key_q_syms.len() {
+        return (0, 0, "")
+    }
+    (ui.key_q_syms[idx], ui.key_q_mods[idx], ui.key_q_utf8[idx].clone())
+}
+
+pub fn Ui.consume_key_events(mut ui: Ui) {
+    ui.key_q_len = 0
+    ui.key_consumed = true
+}
+
+pub fn Ui.shortcut(mut ui: Ui, keysym: u32, mods: u32) -> bool {
+    if !ui.has_key || ui.key_consumed {
+        return false
+    }
+    if ui.prev_modal_active && ui.modal_depth == 0 {
+        return false
+    }
+    let mm = kbit.types.MOD_SHIFT | kbit.types.MOD_CTRL | kbit.types.MOD_ALT | kbit.types.MOD_LOGO
+    let cm = ui.key_mods & mm
+    if cm != (mods & mm) {
+        return false
+    }
+    if ui.key_sym != keysym && ascii_lower(ui.key_sym) != ascii_lower(keysym) {
+        return false
+    }
+    let has_cmd = (cm & (kbit.types.MOD_CTRL | kbit.types.MOD_ALT | kbit.types.MOD_LOGO)) != 0
+    if !has_cmd && (ui.prev_overlay_count > 0 || ui.prev_overlay_active || ui.overlay_depth > 0) {
+        return false
+    }
+    let focus_kind: Option<kbit.types.WidgetKind> = if ui.focus_id.len() == 0 {
+        .None
+    } else {
+        match ui.find_node(ui.focus_id) {
+            .Some(idx) => .Some(ui.nodes[idx].kind),
+            .None => ui.prev_focus_kind,
+        }
+    }
+    let is_fkey = keysym >= 0xFFBE && keysym <= 0xFFC9
+    match focus_kind {
+        .Some(.TextInput) | .Some(.TextArea) => {
+            if !has_cmd && keysym != kbit.types.KEY_ESCAPE && !is_fkey {
+                return false
+            }
+            if (cm & kbit.types.MOD_CTRL) != 0 && (cm & (kbit.types.MOD_ALT | kbit.types.MOD_LOGO)) == 0 && is_text_edit_ctrl_key(keysym) {
+                return false
+            }
+        },
+        .Some(.Stepper) => {
+            let in_edit = ui.stepper_edit_id == ui.focus_id
+            if in_edit {
+                if !has_cmd && keysym != kbit.types.KEY_ESCAPE && !is_fkey {
+                    return false
+                }
+            } else if !has_cmd {
+                let k_0: u32 = '0'
+                let k_9: u32 = '9'
+                let k_plus: u32 = '+'
+                let k_minus: u32 = '-'
+                let is_step = (keysym >= k_0 && keysym <= k_9)
+                    || (keysym >= 0xFFB0 && keysym <= 0xFFB9)
+                    || keysym == k_plus
+                    || keysym == k_minus
+                    || keysym == kbit.types.KEY_BACKSPACE
+                    || keysym == kbit.types.KEY_DELETE
+                    || keysym == kbit.types.KEY_LEFT
+                    || keysym == kbit.types.KEY_RIGHT
+                    || keysym == kbit.types.KEY_HOME
+                    || keysym == kbit.types.KEY_END
+                    || keysym == kbit.types.KEY_UP
+                    || keysym == kbit.types.KEY_DOWN
+                if is_step {
+                    return false
+                }
+            }
+            if (cm & kbit.types.MOD_CTRL) != 0 && (cm & (kbit.types.MOD_ALT | kbit.types.MOD_LOGO)) == 0 && is_text_edit_ctrl_key(keysym) {
+                return false
+            }
+        },
+        _ => {},
+    }
+    ui.key_consumed = true
+    ui.dirty_hint = true
+    ui.wants_redraw_flag = true
+    true
+}
+
+@inline(always)
+pub fn Ui.mouse_down(ui: Ui, btn: u32) -> bool {
+    (ui.mouse_down_mask & kbit.types.btn_bit(btn)) != 0
+}
+
+@inline(always)
+pub fn Ui.mouse_pressed(ui: Ui, btn: u32) -> bool {
+    (ui.mouse_pressed_mask & kbit.types.btn_bit(btn)) != 0
+}
+
+@inline(always)
+pub fn Ui.mouse_released(ui: Ui, btn: u32) -> bool {
+    (ui.mouse_released_mask & kbit.types.btn_bit(btn)) != 0
+}
+
+@inline(always)
+pub fn Ui.click_count(ui: Ui) -> i32 {
+    ui.click_count
+}
+
+@inline(always)
+pub fn Ui.drag_dx(ui: Ui) -> i32 {
+    std.i32.saturating_sub(ui.mouse_x, ui.drag_start_x)
+}
+
+@inline(always)
+pub fn Ui.drag_dy(ui: Ui) -> i32 {
+    std.i32.saturating_sub(ui.mouse_y, ui.drag_start_y)
+}
+
+pub fn Ui.set_focus(mut ui: Ui, id: str) {
+    set_focus_id(mut ui, id)
+    ui.caret_pos = std.i32.MAX
+    ui.wants_redraw_flag = true
+}
+
+pub fn Ui.focused_id(ui: Ui) -> view str {
+    ui.focus_id
+}
+
+pub fn Ui.clear_focus(mut ui: Ui) {
+    ui.focus_id.clear()
+    ui.prev_focus_kind = .None
+    ui.text_select_all = false
+    ui.wants_redraw_flag = true
+}
+
+@inline(always)
+pub fn Ui.cursor(ui: Ui) -> kbit.types.Cursor {
+    ui.cursor_val
+}
+
+@inline(always)
+pub fn Ui.wants_redraw(ui: Ui) -> bool {
+    ui.wants_redraw_flag
+}
+
+pub fn Ui.next_timer_ms(ui: Ui) -> i64 {
+    let best: i64 = if ui.next_timer_ms_val > 0 {
+        ui.next_timer_ms_val.to_i64()
+    } else {
+        -1
+    }
+    if ui.toast_msg.len() > 0 && ui.toast_until_ms > 0 {
+        let rem = std.i64.saturating_sub(ui.toast_until_ms, ui.now_ms)
+        let t: i64 = if rem > 0 { rem } else { 1 }
+        if best < 0 || t < best {
+            best = t
+        }
+    }
+    best
+}
+
+@inline(always)
+pub fn Ui.overflowed(ui: Ui) -> bool {
+    ui.node_overflow_count > 0
+}
+
+@inline(always)
+pub fn Ui.overflow_count(ui: Ui) -> i32 {
+    ui.node_overflow_count
+}
+
+pub fn Ui.ime_preedit(mut ui: Ui, utf8: str, c0: i32, c1: i32) {
+    set_str_trunc(mut ui.ime_preedit_str, utf8, 128)
+    ui.ime_preedit_c0 = c0
+    ui.ime_preedit_c1 = c1
+    ui.dirty_hint = true
+    ui.wants_redraw_flag = true
+}
+
+pub fn Ui.ime_commit(mut ui: Ui, utf8: str) {
+    ui.ime_preedit_str.clear()
+    ui.ime_preedit_c0 = 0
+    ui.ime_preedit_c1 = 0
+    if utf8.len() == 0 {
+        ui.wants_redraw_flag = true
+        return
+    }
+    let cur_len = ui.ime_commit_str.len()
+    if cur_len < 128 {
+        let room = 128 - cur_len
+        let take = if utf8.len() <= room { utf8.len() } else { utf8.floor_char_boundary(room) }
+        if take > 0 {
+            let sl: view str = utf8[0..take]
+            ui.ime_commit_str.push(sl)
+        }
+    }
+    ui.dirty_hint = true
+    ui.wants_redraw_flag = true
+}
+
+pub fn Ui.drop_files(mut ui: Ui, x: i32, y: i32, uri_or_paths: str) {
+    if uri_or_paths.len() == 0 {
+        return
+    }
+    set_str_trunc(mut ui.drop_files_str, uri_or_paths, 16384)
+    ui.drop_x = x
+    ui.drop_y = y
+    ui.has_drop_files = true
+    ui.dirty_hint = true
+    ui.wants_redraw_flag = true
+}
+
+pub fn Ui.anim_step(mut ui: Ui, mut a: kbit.types.Anim, target: f32, duration_ms: i32, ease: kbit.types.Ease) -> f32 {
+    if duration_ms <= 0 {
+        a.set(target)
+        return target
+    }
+    if !a.active && std.f32.abs(a.val - target) <= 0.0005 {
+        a.set(target)
+        return target
+    }
+    if !a.active || std.f32.abs(a.to - target) > 0.0005 {
+        a.from = a.val
+        a.to = target
+        a.start_ms = ui.now_ms
+        a.duration_ms = duration_ms
+        a.active = true
+    }
+    let elapsed = max_i64(std.i64.saturating_sub(ui.now_ms, a.start_ms), 0)
+    if a.duration_ms <= 0 || elapsed >= a.duration_ms.to_i64() {
+        a.val = a.to
+        a.from = a.to
+        a.active = false
+        return a.val
+    }
+    let t = elapsed.to_f32() / a.duration_ms.to_f32()
+    let u = 1.0 - t
+    let e: f32 = match ease {
+        .OutQuad => 1.0 - u * u,
+        .InOutQuad => {
+            if t < 0.5 { 2.0 * t * t } else { 1.0 - 2.0 * u * u }
+        },
+        .OutCubic => 1.0 - u * u * u,
+        .Linear => t,
+    }
+    a.val = a.from + (a.to - a.from) * e
+    let rem = a.duration_ms.to_i64() - elapsed
+    let hint: i32 = if rem < 16 {
+        (if rem > 0 { rem } else { 1 }).to_i32()
+    } else {
+        16
+    }
+    schedule_timer(mut ui, hint)
+    ui.wants_redraw_flag = true
+    a.val
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn Ui.find_node(ui: Ui, id: str) -> Option<u64> {
+    let id_b: [u8] = id
+    let id_len = id_b.len()
+    if id_len == 0 {
+        return .None
+    }
+    let nodes_len = ui.nodes.len()
+    let arena_b: [u8] = ui.str_arena
+    let arena_len = arena_b.len()
+    if ui.ht_seq != 0 && ui.ht_node_count == nodes_len {
+        let seq = ui.ht_seq
+        if id_len >= 4 && id_len <= 8 {
+            let k3: u64 = 0x9e37_79b9_7f4a_7c15
+            let lo = std.bytes.load_u32_le(id_b, 0)
+            let hi = std.bytes.load_u32_le(id_b, id_len - 4)
+            let v: u64 = (lo.to_u64() | (hi.to_u64() << 32)) ^ (id_len << 56)
+            let r = (v << 17) | (v >> 47)
+            let h = (((v ^ r) * k3) >> 32).to_u32()
+            let s = h.to_u64() & UI_HT_MASK
+            let nodes_sl = ui.nodes.view_of()
+            for _ in 0..UI_HT_SIZE {
+                let slot = ui.ht[s]
+                if slot.seq != seq {
+                    return .None
+                }
+                if slot.hash == h {
+                    let idx = slot.idx.to_u64()
+                    if idx < nodes_len {
+                        let sp = nodes_sl[idx].id
+                        let sp_off = sp.off.to_u64()
+                        let sp_len = sp.len.to_u64()
+                        if sp_len == id_len
+                            && sp_off + sp_len <= arena_len
+                            && std.bytes.load_u32_le(arena_b, sp_off) == lo
+                            && std.bytes.load_u32_le(arena_b, sp_off + sp_len - 4) == hi
+                        {
+                            return .Some(idx)
+                        }
+                    }
+                }
+                s = (s + 1) & UI_HT_MASK
+            }
+            return .None
+        }
+        let h = fast_hash_id(id_b)
+        let s = h.to_u64() & UI_HT_MASK
+        for _ in 0..UI_HT_SIZE {
+            let slot = ui.ht[s]
+            if slot.seq != seq {
+                return .None
+            }
+            if slot.hash == h {
+                let idx = slot.idx.to_u64()
+                if idx < nodes_len && span_eq_str(ui.str_arena, ui.nodes[idx].id, id) {
+                    return .Some(idx)
+                }
+            }
+            s = (s + 1) & UI_HT_MASK
+        }
+        return .None
+    }
+    let i = nodes_len
+    while i > 0 {
+        i -= 1
+        if span_eq_str(ui.str_arena, ui.nodes[i].id, id) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn Ui.toast(mut ui: Ui, msg: str, duration_ms: i64) {
+    if msg.len() == 0 {
+        ui.toast_msg.clear()
+        ui.toast_until_ms = 0
+        return
+    }
+    set_str_trunc(mut ui.toast_msg, msg, 256)
+    let dur: i64 = if duration_ms > 0 { duration_ms } else { 3000 }
+    ui.toast_until_ms = std.i64.saturating_add(ui.now_ms, dur)
+    ui.wants_redraw_flag = true
+}
+
+pub fn Ui.dnd_payload(ui: Ui) -> [u8] {
+    ui.dnd_data.view_of()
+}
+
+@inline(always)
+priv fn make_id_span(mut ui: Ui, id: str) -> kbit.types.StrSpan {
+    if id.len() > 0 {
+        intern_str(mut ui, id, kbit.types.UI_ID_MAX)
+    } else {
+        intern_auto_id(mut ui)
+    }
+}
+
+priv fn set_focus_id(mut ui: Ui, id: str) {
+    if ui.focus_id != id {
+        set_str_trunc(mut ui.focus_id, id, kbit.types.UI_ID_MAX)
+        ui.text_select_all = false
+        if id.len() == 0 {
+            ui.prev_focus_kind = .None
+        } else {
+            match ui.find_node(id) {
+                .Some(idx) => { ui.prev_focus_kind = .Some(ui.nodes[idx].kind) },
+                .None => { ui.prev_focus_kind = .None },
+            }
+        }
+    }
+}
+
+priv fn set_focus_span(mut ui: Ui, sp: kbit.types.StrSpan) {
+    if !span_eq_str(ui.str_arena, sp, ui.focus_id) {
+        set_str_span(mut ui.focus_id, ui.str_arena, sp)
+        ui.text_select_all = false
+        if sp.len == 0 {
+            ui.prev_focus_kind = .None
+        } else {
+            let found = ui.find_node(ui.focus_id)
+            match found {
+                .Some(idx) => { ui.prev_focus_kind = .Some(ui.nodes[idx].kind) },
+                .None => { ui.prev_focus_kind = .None },
+            }
+        }
+    }
+}
+
+@inline(always)
+priv fn is_focused(ui: Ui, id: str) -> bool {
+    id.len() > 0 && ui.focus_id.len() > 0 && ui.focus_id == id
+}
+
+@inline(always)
+priv fn is_focused_span(ui: Ui, sp: kbit.types.StrSpan) -> bool {
+    sp.len > 0 && ui.focus_id.len() > 0 && span_eq_str(ui.str_arena, sp, ui.focus_id)
+}
+
+@inline(always)
+priv fn schedule_timer(mut ui: Ui, delay_ms: i32) {
+    if delay_ms <= 0 {
+        return
+    }
+    if ui.next_timer_ms_val <= 0 || delay_ms < ui.next_timer_ms_val {
+        ui.next_timer_ms_val = delay_ms
+    }
+    let dl = std.i64.saturating_add(ui.now_ms, delay_ms.to_i64())
+    if ui.timer_deadline_ms <= 0 || dl < ui.timer_deadline_ms {
+        ui.timer_deadline_ms = dl
+    }
+}
+
+@inline(always)
+priv fn left_drag_held(ui: Ui) -> bool {
+    ui.mouse_down(kbit.types.BTN_LEFT) && !ui.mouse_released(kbit.types.BTN_LEFT)
+}
+
+priv fn add_node_spans(mut ui: Ui, nid: kbit.types.StrSpan, lbl: kbit.types.StrSpan, kind: kbit.types.WidgetKind, r: kbit.types.Rect, interactive: bool) -> i32 {
+    if ui.nodes.len() >= kbit.types.UI_MAX_NODES {
+        ui.node_overflow_count += 1
+        return -1
+    }
+    let idx = ui.nodes.len()
+    let parent_idx: i32 = if ui.stack.len() > 0 {
+        ui.stack[ui.stack.len() - 1].node_idx
+    } else {
+        -1
+    }
+    let clip = ui.canvas_meta().clip
+    let layer = ui.layer()
+    let id_v: view str = span_view_of(ui.str_arena, nid)
+    let h = fast_hash_id(id_v)
+    let id_is_focus = ui.focus_id.len() > 0 && id_v == ui.focus_id
+
+    ui.nodes.push(kbit.types.Node {
+        id: nid,
+        label: lbl,
+        value: kbit.types.StrSpan {},
+        kind,
+        rect: r,
+        clip,
+        parent_idx,
+        interactive,
+        layer,
+    })
+
+    let seq = ui.ht_seq
+    if seq != 0 {
+        let s = h.to_u64() & UI_HT_MASK
+        for _ in 0..UI_HT_SIZE {
+            let slot = ui.ht[s]
+            if slot.seq != seq {
+                ui.ht[s] = HtSlot { seq, idx: idx.to_u16(), hash: h }
+                break
+            }
+            if slot.hash == h && span_eq_span(ui.str_arena, ui.nodes[slot.idx.to_u64()].id, nid) {
+                ui.dup_id_seen = true
+                break
+            }
+            s = (s + 1) & UI_HT_MASK
+        }
+        ui.ht_node_count = ui.nodes.len()
+    }
+    if id_is_focus {
+        ui.prev_focus_kind = .Some(kind)
+    }
+    idx.to_i32()
+}
+
+priv fn add_node(mut ui: Ui, id: str, label: str, kind: kbit.types.WidgetKind, r: kbit.types.Rect, interactive: bool) -> i32 {
+    if ui.nodes.len() >= kbit.types.UI_MAX_NODES {
+        ui.node_overflow_count += 1
+        return -1
+    }
+    let nid = make_id_span(mut ui, id)
+    let lbl = intern_str(mut ui, label, kbit.types.UI_LABEL_MAX)
+    add_node_spans(mut ui, nid, lbl, kind, r, interactive)
+}
+
+priv fn point_hit_visible_layer(ui: Ui, r: kbit.types.Rect, layer: i32, px: i32, py: i32) -> bool {
+    if ui.prev_modal_active && (ui.modal_depth == 0 || layer < ui.modal_depth) {
+        return false
+    }
+    if ui.overlay_depth > 0 {
+        if layer < ui.modal_depth + ui.overlay_depth {
+            return false
+        }
+        let top = min_i32(ui.overlay_depth - 1, 3).to_u64()
+        let top_r = ui.overlay_stack[top]
+        if top_r.w > 0 && top_r.h > 0 && !top_r.contains(px, py) {
+            return false
+        }
+    }
+    if !(ui.modal_active && !ui.prev_modal_active) {
+        if layer < ui.block_below_layer {
+            return false
+        }
+        let wpx = std.i32.saturating_add(px, ui.pop_off_x)
+        let wpy = std.i32.saturating_add(py, ui.pop_off_y)
+        let press_any = ui.mouse_pressed(kbit.types.BTN_LEFT) || ui.mouse_pressed(kbit.types.BTN_RIGHT)
+        let n_ov = min_u64(ui.prev_overlay_count, 4)
+        for i in 0..n_ov {
+            let ov_layer = max_i32(ui.prev_ov_layers[i], 1)
+            if ov_layer <= layer {
+                continue
+            }
+            if ui.prev_overlay_rects[i].contains(wpx, wpy) {
+                return false
+            }
+            if press_any {
+                let anc_r = ui.prev_ov_anchors[i]
+                if anc_r.is_empty() || !anc_r.contains(wpx, wpy) {
+                    return false
+                }
+            }
+        }
+    }
+    r.contains(px, py) && ui.canvas_meta().clip.contains(px, py)
+}
+
+@inline(always)
+priv fn hit_visible_layer(ui: Ui, r: kbit.types.Rect, layer: i32) -> bool {
+    ui.mouse_in && point_hit_visible_layer(ui, r, layer, ui.mouse_x, ui.mouse_y)
+}
+
+@inline(always)
+priv fn hit_visible(ui: Ui, r: kbit.types.Rect) -> bool {
+    hit_visible_layer(ui, r, ui.layer())
+}
+
+priv fn interact_spans(
+    mut ui: Ui,
+    nid: kbit.types.StrSpan,
+    lbl: kbit.types.StrSpan,
+    kind: kbit.types.WidgetKind,
+    r: kbit.types.Rect,
+    enabled: bool,
+    key_activate: bool,
+    set_cursor: bool,
+) -> InteractResult {
+    let nidx = add_node_spans(mut ui, nid, lbl, kind, r, enabled)
+    if !enabled {
+        return InteractResult { node_idx: nidx }
+    }
+    let hov = hit_visible(ui, r)
+    let focused = ui.focus_id.len() > 0 && nidx >= 0 && span_eq_str(ui.str_arena, ui.nodes[nidx.to_u64()].id, ui.focus_id)
+    let clicked = false
+    let activated = false
+
+    if hov {
+        if set_cursor {
+            ui.cursor_val = .Pointer
+        }
+        if ui.mouse_pressed_l {
+            clicked = true
+            activated = true
+            if nidx >= 0 {
+                let id_sp = ui.nodes[nidx.to_u64()].id
+                if id_sp.len > 0 {
+                    if !span_eq_str(ui.str_arena, id_sp, ui.focus_id) {
+                        set_str_span(mut ui.focus_id, ui.str_arena, id_sp)
+                        ui.text_select_all = false
+                    }
+                    focused = true
+                }
+            }
+        }
+    }
+    if key_activate && focused && ui.has_key && (kbit.types.is_enter_key(ui.key_sym) || ui.key_sym == kbit.types.KEY_SPACE) {
+        activated = true
+        ui.has_key = false
+        ui.key_consumed = true
+    }
+    if nidx >= 0 && (hov || focused || activated) {
+        let ni = nidx.to_u64()
+        ui.nodes[ni].hovered = hov
+        ui.nodes[ni].focused = focused
+        ui.nodes[ni].active = activated
+    }
+    InteractResult { node_idx: nidx, hovered: hov, focused, clicked, activated }
+}
+
+priv fn interact(
+    mut ui: Ui,
+    id: str,
+    label: str,
+    kind: kbit.types.WidgetKind,
+    r: kbit.types.Rect,
+    enabled: bool,
+    key_activate: bool,
+    set_cursor: bool,
+) -> InteractResult {
+    let nid = make_id_span(mut ui, id)
+    let lbl = intern_str(mut ui, label, kbit.types.UI_LABEL_MAX)
+    interact_spans(mut ui, nid, lbl, kind, r, enabled, key_activate, set_cursor)
+}
+
+priv fn cycle_focus(mut ui: Ui, reverse: bool) {
+    let top_layer: i32 = 0
+    for i in 0..ui.nodes.len() {
+        let nd = ui.nodes.get_view(i)
+        if nd is .Some(n) {
+            if n.interactive && !n.disabled && !(n.kind is .ListItem) && n.layer > top_layer {
+                top_layer = n.layer
+            }
+        }
+    }
+    let indices: [u16; 384] = [0; 384]
+    let count: u64 = 0
+    let cur: i32 = -1
+    for i in 0..ui.nodes.len() {
+        if count >= 384 {
+            break
+        }
+        let nd = ui.nodes.get_view(i)
+        if nd is .Some(n) {
+            if !n.interactive || n.disabled || n.kind is .ListItem || n.layer != top_layer || n.id.len == 0 {
+                continue
+            }
+            if ui.focus_id.len() > 0 && span_eq_str(ui.str_arena, n.id, ui.focus_id) {
+                cur = count.to_i32()
+            }
+            indices[count] = i.to_u16()
+            count += 1
+        }
+    }
+    if count == 0 {
+        return
+    }
+    let next: u64 = if cur < 0 {
+        if reverse { count - 1 } else { 0 }
+    } else if reverse {
+        (cur.to_u64() + count - 1) % count
+    } else {
+        (cur.to_u64() + 1) % count
+    }
+    let target_sp = ui.nodes[indices[next].to_u64()].id
+    set_focus_span(mut ui, target_sp)
+    ui.caret_pos = std.i32.MAX
+    ui.wants_redraw_flag = true
+}
+
+priv fn dnd_draw_ghost(mut ui: Ui, mut px: [u32]) {
+    let use_lbl = ui.dnd_label.len() > 0
+    if !use_lbl && ui.dnd_type.len() == 0 {
+        return
+    }
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(8)
+    let pad_y = ui.sc_px(4)
+    let tw = if use_lbl { kbit.font.text_width(ui.dnd_label, sc) } else { kbit.font.text_width(ui.dnd_type, sc) }
+    let w = tw + pad_x * 2
+    let h = kbit.types.FONT_H * sc + pad_y * 2
+    let r = kbit.types.Rect.new(ui.mouse_x + ui.sc_px(12), ui.mouse_y + ui.sc_px(12), w, h)
+    let prev = ui.cmeta.clip
+    ui.cmeta.clip = kbit.types.Rect.new(0, 0, ui.cmeta.w, ui.cmeta.h)
+    let bg = ui.theme.bar_bg
+    let bdr = ui.theme.accent
+    let fg = ui.theme.text_pri
+    draw_shadow_box(mut ui, mut px, r, bg, bdr)
+    if px.len() > 0 && ui.cmeta.is_valid_for(px.len()) {
+        let cm = ui.cmeta
+        if use_lbl {
+            let _ = text_fast_to(mut px, cm, r.x + pad_x, r.y + pad_y, r.w - pad_x * 2, ui.dnd_label, fg)
+        } else {
+            let _ = text_fast_to(mut px, cm, r.x + pad_x, r.y + pad_y, r.w - pad_x * 2, ui.dnd_type, fg)
+        }
+    }
+    ui.cmeta.clip = prev
+}
+
+pub fn Ui.toast_draw(mut ui: Ui, mut px: [u32]) {
+    if ui.toast_drawn || ui.toast_msg.len() == 0 {
+        return
+    }
+    if ui.toast_until_ms > 0 && ui.now_ms >= ui.toast_until_ms {
+        ui.toast_msg.clear()
+        ui.toast_until_ms = 0
+        return
+    }
+    ui.toast_drawn = true
+    let meta = ui.canvas_meta()
+    let sc = max_i32(meta.scale, 1)
+    let pad_x = ui.sc_px(12)
+    let pad_y = ui.sc_px(6)
+    let w = kbit.font.text_width(ui.toast_msg, sc) + pad_x * 2
+    let max_w = meta.w - ui.sc_px(24)
+    if w > max_w {
+        w = max_w
+    }
+    if w <= 0 {
+        return
+    }
+    let h = kbit.types.FONT_H * sc + pad_y * 2
+    let y = max_i32(meta.h - h - ui.sc_px(30), 0)
+    let r = kbit.types.Rect.new((meta.w - w) / 2, y, w, h)
+    let prev = ui.cmeta.clip
+    ui.cmeta.clip = kbit.types.Rect.new(0, 0, meta.w, meta.h)
+    let bg = ui.theme.bar_bg
+    let bdr = ui.theme.pill_bdr
+    let fg = ui.theme.text_pri
+    u_rect(mut ui, mut px, r, bg)
+    u_rect_outline(mut ui, mut px, r, bdr, sc)
+    if px.len() > 0 && ui.cmeta.is_valid_for(px.len()) {
+        let cm = ui.cmeta
+        let _ = text_fast_to(mut px, cm, r.x + pad_x, r.y + pad_y, r.w - pad_x * 2, ui.toast_msg, fg)
+    }
+    let tid_sp = intern_str(mut ui, "_toast", kbit.types.UI_ID_MAX)
+    let tmsg_len = min_u64(ui.toast_msg.len(), kbit.types.UI_LABEL_MAX)
+    let tmsg_n = if tmsg_len < ui.toast_msg.len() { ui.toast_msg.floor_char_boundary(tmsg_len) } else { tmsg_len }
+    let tmsg_off = ui.str_arena.len()
+    let tmsg_v: view str = ui.toast_msg[0..tmsg_n]
+    ui.str_arena.push(tmsg_v)
+    let tlbl_sp = kbit.types.StrSpan { off: tmsg_off.to_u32(), len: tmsg_n.to_u32() }
+    let tidx = add_node_spans(mut ui, tid_sp, tlbl_sp, .Toast, r, false)
+    if tidx >= 0 {
+        let ti = tidx.to_u64()
+        ui.nodes[ti].parent_idx = -1
+        ui.nodes[ti].layer = if ui.modal_active { 2 } else { 1 }
+    }
+    ui.cmeta.clip = prev
+}
+
+pub fn Ui.end(mut ui: Ui, mut px: [u32]) {
+    if ui.has_key && !ui.key_consumed && (ui.key_sym == kbit.types.KEY_TAB || ui.key_sym == kbit.types.KEY_ISO_LEFT_TAB) {
+        let rev = ui.key_sym == kbit.types.KEY_ISO_LEFT_TAB || (ui.key_mods & kbit.types.MOD_SHIFT) != 0
+        cycle_focus(mut ui, rev)
+        ui.key_consumed = true
+    }
+
+    overlay_draw_deferred(mut ui, mut px)
+    if ui.dnd_active && !ui.dnd_dropped {
+        dnd_draw_ghost(mut ui, mut px)
+    }
+    ui.toast_draw(mut px)
+
+    if ui.modal_input_stashed {
+        ui.mouse_released_mask |= ui.stash_mouse_released_mask
+    }
+    ui.prev_modal_active = ui.modal_active
+    ui.prev_overlay_active = ui.overlay_hit_block
+    ui.modal_input_stashed = false
+    ui.overlay_hit_block = false
+    ui.modal_depth = 0
+    ui.overlay_depth = 0
+
+    let left_rel = ui.mouse_released(kbit.types.BTN_LEFT) || ui.mouse_released_l
+    let left_down = ui.mouse_down(kbit.types.BTN_LEFT)
+    if ui.dnd_active && (left_rel || !left_down) {
+        clear_dnd(mut ui)
+    }
+    let owner_rel = if ui.drag_button != 0 {
+        (ui.mouse_released_mask & kbit.types.btn_bit(ui.drag_button)) != 0
+    } else {
+        ui.mouse_released_l
+    }
+    if left_rel || !left_down {
+        ui.text_dragging = false
+        ui.scroll_drag_id.clear()
+        ui.resize_id.clear()
+        if left_rel {
+            ui.active_id.clear()
+        }
+    }
+    if owner_rel || ui.mouse_down_mask == 0 {
+        clear_drags(mut ui)
+        if ui.mouse_down_mask == 0 {
+            ui.drag_button = 0
+        }
+    }
+
+    if ui.focus_id.len() == 0 {
+        ui.prev_focus_kind = .None
+    } else {
+        match ui.find_node(ui.focus_id) {
+            .Some(idx) => { ui.prev_focus_kind = .Some(ui.nodes[idx].kind) },
+            .None => { ui.prev_focus_kind = .None },
+        }
+    }
+    ui.mouse_prev_x = ui.mouse_x
+    ui.mouse_prev_y = ui.mouse_y
+    ui.has_drop_files = false
+    ui.mouse_pressed_l = false
+    ui.mouse_released_l = false
+    ui.has_key = false
+    ui.key_consumed = false
+    ui.key_q_len = 0
+    ui.dirty_hint = false
+    ui.drop_files_str.clear()
+    ui.key_utf8.clear()
+    ui.ime_commit_str.clear()
+    ui.stash_ime_commit.clear()
+    ui.mouse_pressed_mask = 0
+    ui.mouse_released_mask = 0
+    ui.key_sym = 0
+    ui.key_mods = 0
+    ui.scroll_delta = 0.0
+    ui.scroll_delta_x = 0.0
+    ui.stack.clear()
+    ui.stack_overflow_depth = 0
+}
+
+pub fn Ui.take_drop_str(mut ui: Ui, r: kbit.types.Rect) -> Option<str> {
+    if !ui.has_drop_files || !point_hit_visible_layer(ui, r, ui.layer(), ui.drop_x, ui.drop_y) {
+        return .None
+    }
+    let out = ui.drop_files_str.clone()
+    ui.has_drop_files = false
+    ui.drop_files_str.clear()
+    ui.wants_redraw_flag = true
+    .Some(out)
+}
+
+pub fn Ui.dnd_source(mut ui: Ui, id: str, r: kbit.types.Rect, dnd_type: str, data: [u8], label: str) -> bool {
+    let nid = make_id_span(mut ui, id)
+    if hit_visible(ui, r) && ui.mouse_pressed(kbit.types.BTN_LEFT) && ui.active_id.len() == 0 {
+        set_str_span(mut ui.active_id, ui.str_arena, nid)
+    }
+    if ui.active_id.len() > 0 && ui.mouse_down(kbit.types.BTN_LEFT) && !ui.dnd_active && span_eq_str(ui.str_arena, nid, ui.active_id) {
+        let th = 4 * ui.scale().to_i64()
+        let dx = abs_i64(ui.mouse_x.to_i64() - ui.drag_start_x.to_i64())
+        let dy = abs_i64(ui.mouse_y.to_i64() - ui.drag_start_y.to_i64())
+        if dx > th || dy > th {
+            ui.dnd_active = true
+            ui.dnd_dropped = false
+            set_str_span(mut ui.dnd_src_id, ui.str_arena, nid)
+            set_str_trunc(mut ui.dnd_type, dnd_type, 64)
+            set_str_trunc(mut ui.dnd_label, label, kbit.types.UI_LABEL_MAX)
+            ui.dnd_data.clear()
+            for b in data {
+                ui.dnd_data.push(b)
+            }
+            ui.wants_redraw_flag = true
+        }
+    }
+    if ui.dnd_active && ui.dnd_src_id.len() > 0 && span_eq_str(ui.str_arena, nid, ui.dnd_src_id) {
+        if !ui.dnd_data.view_of().eq(data) {
+            ui.dnd_data.clear()
+            for b in data {
+                ui.dnd_data.push(b)
+            }
+        }
+        ui.cursor_val = .Grab
+        return true
+    }
+    false
+}
+
+pub fn Ui.dnd_target(mut ui: Ui, mut px: [u32], id: str, r: kbit.types.Rect, accept_type: str) -> kbit.types.DndTargetOutcome {
+    let nidx = add_node(mut ui, id, accept_type, .DndTarget, r, true)
+    let ok = accept_type.len() == 0 || ui.dnd_type == accept_type
+    let hov = ui.dnd_active && ok && hit_visible(ui, r)
+    if nidx >= 0 {
+        let ni = nidx.to_u64()
+        ui.nodes[ni].hovered = hov
+        ui.nodes[ni].active = hov && !ui.dnd_dropped
+    }
+    if !hov {
+        return kbit.types.DndTargetOutcome {}
+    }
+    let sc = ui.scale()
+    let t = (2 * sc).to_i64()
+    let dash = (6 * sc).to_i64()
+    let step = (10 * sc).to_i64()
+    let accent = ui.theme.accent
+    let rx0 = r.x.to_i64()
+    let ry0 = r.y.to_i64()
+    let rx1 = r.right_i64()
+    let ry1 = r.bottom_i64()
+    let x = rx0
+    while x < rx1 {
+        let seg = min_i64(dash, rx1 - x).to_i32()
+        u_hline(mut ui, mut px, x.to_i32(), r.y, seg, accent, t.to_i32())
+        if r.h.to_i64() > t {
+            u_hline(mut ui, mut px, x.to_i32(), (ry1 - t).to_i32(), seg, accent, t.to_i32())
+        }
+        x += step
+    }
+    let y = ry0
+    while y < ry1 {
+        let seg = min_i64(dash, ry1 - y).to_i32()
+        u_vline(mut ui, mut px, r.x, y.to_i32(), seg, accent, t.to_i32())
+        if r.w.to_i64() > t {
+            u_vline(mut ui, mut px, (rx1 - t).to_i32(), y.to_i32(), seg, accent, t.to_i32())
+        }
+        y += step
+    }
+    if !ui.dnd_dropped && ui.mouse_released(kbit.types.BTN_LEFT) {
+        ui.dnd_dropped = true
+        ui.wants_redraw_flag = true
+        return kbit.types.DndTargetOutcome { dropped: true, hovered: true }
+    }
+    kbit.types.DndTargetOutcome { dropped: false, hovered: true }
+}
+
+test "multi-key event queue preserves bursts and clears at end of frame" {
+    let ui = Ui.new()
+    let px = Vec.filled<u32>(64 * 64, 0)
+    let sl = px.slice_mut(0, px.len())
+    let meta = kbit.types.CanvasMeta.new(64, 64, 64, 1)
+
+    ui.key('g', 0, "g")
+    ui.key('g', 0, "g")
+    ui.key(kbit.types.KEY_RIGHT, kbit.types.MOD_SHIFT, "")
+    assert ui.key_event_count() == 3
+    assert ui.key_event_at(0) == ('g', 0, "g")
+    assert ui.key_event_at(1) == ('g', 0, "g")
+    assert ui.key_event_at(2) == (kbit.types.KEY_RIGHT, kbit.types.MOD_SHIFT, "")
+    assert ui.has_key && ui.key_sym == kbit.types.KEY_RIGHT
+
+    ui.begin(meta, 100)
+    assert ui.key_event_count() == 3
+    ui.consume_key_events()
+    assert ui.key_event_count() == 0
+    assert ui.key_consumed
+    ui.end(mut sl)
+    assert ui.key_event_count() == 0
+    assert !ui.has_key
+}
+
+test "canvas hover motion does not redraw and right-click drag does not pan" {
+    let ui = Ui.new()
+    let px = Vec.filled<u32>(120 * 80, 0)
+    let sl = px.slice_mut(0, px.len())
+    let meta = kbit.types.CanvasMeta.new(120, 80, 120, 1)
+
+    ui.begin(meta, 100)
+    ui.canvas(mut sl, "cv", 0, 0) { _u, _p, _cs => }
+    ui.end(mut sl)
+
+    assert ui.mouse_move(10, 10)
+    ui.begin(meta, 110)
+    ui.canvas(mut sl, "cv", 0, 0) { _u, _p, _cs => }
+    ui.end(mut sl)
+
+    assert !ui.mouse_move(25, 25)
+    assert !ui.wants_redraw()
+
+    ui.mouse_button(25, 25, kbit.types.BTN_RIGHT, true)
+    let saw_rclick = false
+    let saw_drag = false
+    ui.begin(meta, 120)
+    ui.canvas(mut sl, "cv", 0, 0) { _u, _p, cs =>
+        saw_rclick = cs.right_clicked
+        saw_drag = cs.dragging
+    }
+    ui.end(mut sl)
+    assert saw_rclick && !saw_drag
+
+    assert ui.mouse_move(40, 40)
+    let saw_drag_after_move = false
+    ui.begin(meta, 130)
+    ui.canvas(mut sl, "cv", 0, 0) { _u, _p, cs =>
+        saw_drag_after_move = cs.dragging
+    }
+    ui.end(mut sl)
+    assert !saw_drag_after_move
+
+    ui.mouse_button(40, 40, kbit.types.BTN_RIGHT, false)
+    ui.mouse_button(40, 40, kbit.types.BTN_LEFT, true)
+    let saw_ldrag = false
+    ui.begin(meta, 140)
+    ui.canvas(mut sl, "cv", 0, 0) { _u, _p, cs =>
+        saw_ldrag = cs.dragging
+    }
+    ui.end(mut sl)
+    assert saw_ldrag
+}

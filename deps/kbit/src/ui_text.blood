@@ -1,0 +1,1646 @@
+namespace kbit.ui
+
+const MASK_STARS_256: str = "****************************************************************************************************************************************************************************************************************************************************************"
+
+priv fn text_slot_lookup(mut ui: Ui, nid: kbit.types.StrSpan, create: bool) -> i32 {
+    if nid.len == 0 {
+        return -1
+    }
+    let pick: u64 = 0
+    for i in 0..TEXT_SLOT_COUNT {
+        if ui.text_slots[i].used && span_eq_str(ui.str_arena, nid, ui.text_slots[i].id) {
+            ui.slot_tick = ui.slot_tick.wrapping_add(1)
+            ui.text_slots[i].last_used = ui.slot_tick
+            return i.to_i32()
+        }
+        if !ui.text_slots[i].used || (ui.text_slots[pick].used && ui.text_slots[i].last_used < ui.text_slots[pick].last_used) {
+            pick = i
+        }
+    }
+    if !create {
+        return -1
+    }
+    ui.slot_tick = ui.slot_tick.wrapping_add(1)
+    set_str_span(mut ui.text_slots[pick].id, ui.str_arena, nid)
+    ui.text_slots[pick].scroll_x = 0
+    ui.text_slots[pick].caret_pos = 0
+    ui.text_slots[pick].sel_anchor = 0
+    ui.text_slots[pick].sel_head = 0
+    ui.text_slots[pick].last_edit_caret = 0
+    ui.text_slots[pick].last_edit_len = 0
+    ui.text_slots[pick].last_used = ui.slot_tick
+    ui.text_slots[pick].last_edit_ms = 0
+    ui.text_slots[pick].last_edit_kind = 0
+    ui.text_slots[pick].used = true
+    ui.text_slots[pick].last_edit_space = false
+    pick.to_i32()
+}
+
+priv fn text_undo_clear_redos(mut ui: Ui, nid: kbit.types.StrSpan) {
+    for i in 0..UNDO_MAX_NODES {
+        if ui.undo_nodes[i].valid && ui.undo_nodes[i].is_redo && span_eq_str(ui.str_arena, nid, ui.undo_nodes[i].id) {
+            ui.undo_nodes[i].valid = false
+        }
+    }
+}
+
+priv fn text_undo_push(mut ui: Ui, nid: kbit.types.StrSpan, text: str, caret: i32, is_redo: bool) {
+    let len = text.len()
+    if nid.len == 0 || len > UNDO_MAX_SNAP {
+        return
+    }
+    if !is_redo {
+        text_undo_clear_redos(mut ui, nid)
+    }
+    let pick: u64 = 0
+    let oldest: u32 = std.u32.MAX
+    for i in 0..UNDO_MAX_NODES {
+        if !ui.undo_nodes[i].valid {
+            pick = i
+            break
+        }
+        if ui.undo_nodes[i].seq <= oldest {
+            oldest = ui.undo_nodes[i].seq
+            pick = i
+        }
+    }
+    ui.undo_seq = ui.undo_seq.wrapping_add(1)
+    set_str_span(mut ui.undo_nodes[pick].id, ui.str_arena, nid)
+    ui.undo_nodes[pick].snap.clear()
+    ui.undo_nodes[pick].snap.push(text)
+    ui.undo_nodes[pick].seq = ui.undo_seq
+    ui.undo_nodes[pick].caret = caret
+    ui.undo_nodes[pick].is_redo = is_redo
+    ui.undo_nodes[pick].valid = true
+}
+
+priv fn text_undo_record_edit(mut ui: Ui, nid: kbit.types.StrSpan, slot_i: i32, text: str, caret: u64, kind: u8, is_space: bool) {
+    let coalesce = false
+    if slot_i >= 0 && kind != 0 {
+        let si = slot_i.to_u64()
+        let prev_kind = ui.text_slots[si].last_edit_kind
+        let dt = std.i64.saturating_sub(ui.now_ms, ui.text_slots[si].last_edit_ms)
+        if prev_kind == kind && dt >= 0 && dt <= UNDO_COALESCE_MS && ui.text_slots[si].last_edit_caret == caret.to_i32() {
+            if kind == 1 {
+                if !(ui.text_slots[si].last_edit_space && !is_space) {
+                    coalesce = true
+                }
+            } else if kind == 2 {
+                coalesce = true
+            }
+        }
+    }
+    if !coalesce {
+        text_undo_push(mut ui, nid, text, caret.to_i32(), false)
+    } else {
+        text_undo_clear_redos(mut ui, nid)
+    }
+}
+
+priv fn text_slot_note_edit(mut ui: Ui, slot_i: i32, kind: u8, new_caret: u64, new_len: u64, is_space: bool) {
+    if slot_i < 0 {
+        return
+    }
+    let si = slot_i.to_u64()
+    ui.text_slots[si].last_edit_kind = kind
+    ui.text_slots[si].last_edit_ms = ui.now_ms
+    ui.text_slots[si].last_edit_caret = new_caret.to_i32()
+    ui.text_slots[si].last_edit_len = new_len.to_i32()
+    ui.text_slots[si].last_edit_space = is_space
+}
+
+priv fn text_undo_apply_in_place(mut ui: Ui, nid: kbit.types.StrSpan, mut buf: str, cap: u64, caret: u64, want_redo: bool) -> Option<u64> {
+    let best: i32 = -1
+    let best_seq: u32 = 0
+    for i in 0..UNDO_MAX_NODES {
+        if ui.undo_nodes[i].valid && ui.undo_nodes[i].is_redo == want_redo && span_eq_str(ui.str_arena, nid, ui.undo_nodes[i].id) {
+            if best < 0 || ui.undo_nodes[i].seq > best_seq {
+                best = i.to_i32()
+                best_seq = ui.undo_nodes[i].seq
+            }
+        }
+    }
+    if best < 0 {
+        return .None
+    }
+    let bi = best.to_u64()
+    let next_caret = ui.undo_nodes[bi].caret
+    ui.undo_nodes[bi].valid = false
+    ui.scratch_str.clear()
+    ui.scratch_str.push(ui.undo_nodes[bi].snap)
+    text_undo_push(mut ui, nid, buf, caret.to_i32(), !want_redo)
+    buf.clear()
+    let take = if cap > 0 && ui.scratch_str.len() > cap {
+        ui.scratch_str.floor_char_boundary(cap)
+    } else {
+        ui.scratch_str.len()
+    }
+    let sl: view str = ui.scratch_str[0..take]
+    buf.push(sl)
+    let nc = min_u64(max_i32(next_caret, 0).to_u64(), buf.len())
+    .Some(buf.floor_char_boundary(nc))
+}
+
+@overflow(wrap)
+priv fn doc_content_hash(s: str) -> u64 {
+    let len = s.len()
+    let h: u64 = 0xcbf2_9ce4_8422_2325 ^ len
+    if len == 0 {
+        return h
+    }
+    let step = max_u64(len / 64, 1)
+    let i: u64 = 0
+    while i < len {
+        h ^= s.byte(i).to_u64()
+        h *= 0x0000_0100_0000_01b3
+        i += step
+    }
+    h ^= s.byte(len - 1).to_u64()
+    h *= 0x0000_0100_0000_01b3
+    h
+}
+
+priv fn wcache_lookup(mut ui: Ui, id_hash: u32, text: str, chash: u64, inner_w: i32, sc: i32, word_wrap: bool) -> i32 {
+    let len = text.len()
+    for i in 0..WRAP_CACHE_SLOTS {
+        let e = ui.wcache.get_view(i)
+        if e is .Some(w) {
+            if w.used && w.id_hash == id_hash && w.len == len && w.chash == chash && w.inner_w == inner_w && w.scale == sc && w.word_wrap == word_wrap {
+                ui.wcache_tick = ui.wcache_tick.wrapping_add(1)
+                ui.wcache[i].last_used = ui.wcache_tick
+                return i.to_i32()
+            }
+        }
+    }
+    -1
+}
+
+priv fn wcache_build(mut ui: Ui, id_hash: u32, text: str, chash: u64, inner_w: i32, sc: i32, word_wrap: bool) -> u64 {
+    let pick: u64 = 0
+    for i in 0..WRAP_CACHE_SLOTS {
+        if !ui.wcache[i].used || (ui.wcache[pick].used && ui.wcache[i].last_used < ui.wcache[pick].last_used) {
+            pick = i
+        }
+    }
+    let total_lines: i32 = 0
+    let max_line_w: i32 = 0
+    let len = text.len()
+    let has_tail = len > 0 && text.byte(len - 1) == '\n'
+    let est_lines: u64 = max_u64(len / 48, 1)
+    let cp_stride: u64 = max_u64(est_lines / WRAP_CHECKPOINTS, 1)
+
+    let cp_off: [u64; 64] = [0; 64]
+    let cp_count: u64 = 1
+    cp_off[0] = 0
+
+    let off: u64 = 0
+    if word_wrap && inner_w > 0 {
+        while off < len {
+            let line_start = off
+            match kbit.font.wrap_next(text, inner_w, sc, mut off) {
+                .Some(line_len) => {
+                    total_lines += 1
+                    let line_end = line_start + line_len
+                    let line_view: view str = text[line_start..line_end]
+                    let lw = kbit.font.text_width(line_view, sc)
+                    if lw > max_line_w { max_line_w = lw }
+                    if (total_lines.to_u64() % cp_stride) == 0 && cp_count < WRAP_CHECKPOINTS {
+                        cp_off[cp_count] = off
+                        cp_count += 1
+                    }
+                    if off <= line_start {
+                        break
+                    }
+                },
+                .None => { break },
+            }
+        }
+    } else {
+        while off < len {
+            let start = off
+            while off < len && text.byte(off) != '\n' {
+                off += 1
+            }
+            total_lines += 1
+            let line_view: view str = text[start..off]
+            let lw = kbit.font.text_width(line_view, sc)
+            if lw > max_line_w { max_line_w = lw }
+            if off < len && text.byte(off) == '\n' {
+                off += 1
+            }
+            if (total_lines.to_u64() % cp_stride) == 0 && cp_count < WRAP_CHECKPOINTS {
+                cp_off[cp_count] = off
+                cp_count += 1
+            }
+        }
+    }
+    if total_lines == 0 {
+        total_lines = 1
+    } else if has_tail {
+        total_lines += 1
+    }
+
+    ui.wcache_tick = ui.wcache_tick.wrapping_add(1)
+    ui.wcache[pick] = WrapCacheEntry {
+        id_hash,
+        len,
+        chash,
+        last_used: ui.wcache_tick,
+        inner_w,
+        scale: sc,
+        total_lines,
+        max_line_w,
+        cp_stride,
+        cp_count,
+        cp_off,
+        word_wrap,
+        has_tail,
+        used: true,
+    }
+    pick
+}
+
+priv fn wcache_seek_line(ui: Ui, slot_idx: u64, text: str, target_line: i32, inner_w: i32, sc: i32, word_wrap: bool) -> u64 {
+    if target_line <= 0 {
+        return 0
+    }
+    let tl = target_line.to_u64()
+    let stride = max_u64(ui.wcache[slot_idx].cp_stride, 1)
+    let cp_idx = tl / stride
+    if cp_idx >= ui.wcache[slot_idx].cp_count {
+        cp_idx = if ui.wcache[slot_idx].cp_count > 0 { ui.wcache[slot_idx].cp_count - 1 } else { 0 }
+    }
+    let off = min_u64(ui.wcache[slot_idx].cp_off[cp_idx], text.len())
+    let cur_line = cp_idx * stride
+    let len = text.len()
+    while cur_line < tl && off < len {
+        let prev = off
+        if word_wrap && inner_w > 0 {
+            if kbit.font.wrap_next(text, inner_w, sc, mut off) is .None {
+                break
+            }
+        } else {
+            while off < len && text.byte(off) != '\n' {
+                off += 1
+            }
+            if off < len && text.byte(off) == '\n' {
+                off += 1
+            }
+        }
+        if off <= prev {
+            break
+        }
+        cur_line += 1
+    }
+    off
+}
+
+priv fn next_line_span(text: str, off_in: u64, inner_w: i32, sc: i32, word_wrap: bool) -> (u64, u64, u64) {
+    let len = text.len()
+    if off_in >= len {
+        return (len, len, len)
+    }
+    let off = off_in
+    if word_wrap && inner_w > 0 {
+        match kbit.font.wrap_next(text, inner_w, sc, mut off) {
+            .Some(line_len) => (off_in, off_in + line_len, off),
+            .None => (off_in, len, len),
+        }
+    } else {
+        while off < len && text.byte(off) != '\n' {
+            off += 1
+        }
+        let end_vis = off
+        let next = if off < len && text.byte(off) == '\n' { off + 1 } else { off }
+        (off_in, end_vis, next)
+    }
+}
+
+priv fn find_visual_line_for_pos(ui: Ui, wc: u64, text: str, pos: u64, inner_w: i32, sc: i32, word_wrap: bool) -> (i32, u64, u64) {
+    let len = text.len()
+    let target = min_u64(pos, len)
+    let cp_count = ui.wcache[wc].cp_count
+    let stride = max_u64(ui.wcache[wc].cp_stride, 1)
+    let cp_idx: u64 = 0
+    for c in 1..cp_count {
+        if ui.wcache[wc].cp_off[c] <= target {
+            cp_idx = c
+        } else {
+            break
+        }
+    }
+    let line_num = (cp_idx * stride).to_i32()
+    let off = min_u64(ui.wcache[wc].cp_off[cp_idx], len)
+    if len == 0 {
+        return (0, 0, 0)
+    }
+    while off < len {
+        let (ls, le, next_off) = next_line_span(text, off, inner_w, sc, word_wrap)
+        if target >= ls && target <= le {
+            if target == le && next_off == le && next_off < len {
+                line_num += 1
+                off = next_off
+                continue
+            }
+            return (line_num, ls, le)
+        }
+        if next_off <= ls {
+            return (line_num, ls, le)
+        }
+        line_num += 1
+        off = next_off
+    }
+    (line_num, len, len)
+}
+
+priv fn step_utf8_left(s: str, pos: u64) -> u64 {
+    if pos == 0 {
+        return 0
+    }
+    let p = min_u64(pos, s.len()) - 1
+    while p > 0 && !s.is_char_boundary(p) {
+        p -= 1
+    }
+    p
+}
+
+priv fn step_utf8_right(s: str, pos: u64) -> u64 {
+    let len = s.len()
+    if pos >= len {
+        return len
+    }
+    let p = pos + 1
+    while p < len && !s.is_char_boundary(p) {
+        p += 1
+    }
+    p
+}
+
+@inline(always)
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 0x80
+}
+
+priv fn word_left(s: str, pos: u64) -> u64 {
+    let p = min_u64(pos, s.len())
+    while p > 0 {
+        let prev = step_utf8_left(s, p)
+        if is_word_byte(s.byte(prev)) {
+            break
+        }
+        p = prev
+    }
+    while p > 0 {
+        let prev = step_utf8_left(s, p)
+        if !is_word_byte(s.byte(prev)) {
+            break
+        }
+        p = prev
+    }
+    p
+}
+
+priv fn word_right(s: str, pos: u64) -> u64 {
+    let len = s.len()
+    let p = min_u64(pos, len)
+    while p < len && is_word_byte(s.byte(p)) {
+        p = step_utf8_right(s, p)
+    }
+    while p < len && !is_word_byte(s.byte(p)) {
+        p = step_utf8_right(s, p)
+    }
+    p
+}
+
+priv fn word_bounds(s: str, pos: u64) -> (u64, u64) {
+    let len = s.len()
+    if len == 0 {
+        return (0, 0)
+    }
+    let p = min_u64(pos, len)
+    if p == len {
+        p = step_utf8_left(s, p)
+    }
+    let want_word = is_word_byte(s.byte(p))
+    let lo = p
+    while lo > 0 {
+        let prev = step_utf8_left(s, lo)
+        if is_word_byte(s.byte(prev)) != want_word {
+            break
+        }
+        lo = prev
+    }
+    let hi = step_utf8_right(s, p)
+    while hi < len && is_word_byte(s.byte(hi)) == want_word {
+        hi = step_utf8_right(s, hi)
+    }
+    (lo, hi)
+}
+
+priv fn line_bounds(s: str, pos: u64) -> (u64, u64) {
+    let len = s.len()
+    let p = min_u64(pos, len)
+    let lo = p
+    while lo > 0 && s.byte(lo - 1) != '\n' {
+        lo -= 1
+    }
+    let hi = p
+    while hi < len && s.byte(hi) != '\n' {
+        hi += 1
+    }
+    (lo, hi)
+}
+
+priv fn sanitize_str_to(src: str, multiline: bool, mut out: str) -> u64 {
+    out.clear()
+    let n = src.len()
+    let i: u64 = 0
+    let run_start: u64 = 0
+    while i < n {
+        let b = src.byte(i)
+        if b < 0x20 || b == 0x7F {
+            if i > run_start {
+                let run: view str = src[run_start..i]
+                out.push(run)
+            }
+            if b == '\r' {
+                if multiline {
+                    if i + 1 < n && src.byte(i + 1) == '\n' {
+                        i += 1
+                        run_start = i
+                        continue
+                    }
+                    out.push_byte('\n')
+                } else {
+                    out.push_byte(' ')
+                }
+            } else if b == '\n' {
+                if multiline {
+                    out.push_byte('\n')
+                } else {
+                    out.push_byte(' ')
+                }
+            } else if b == '\t' {
+                if multiline {
+                    out.push_byte('\t')
+                } else {
+                    out.push_byte(' ')
+                }
+            }
+            i += 1
+            run_start = i
+        } else {
+            i += 1
+        }
+    }
+    if n > run_start {
+        let tail: view str = src[run_start..n]
+        out.push(tail)
+    }
+    out.len()
+}
+
+priv fn sanitize_bytes_to_str(src: [u8], multiline: bool, mut out: str) -> u64 {
+    out.clear()
+    let n = src.len()
+    let i: u64 = 0
+    while i < n {
+        let b = src[i]
+        if b < 0x80 {
+            if b == '\r' {
+                if multiline {
+                    if i + 1 < n && src[i + 1] == '\n' {
+                        i += 1
+                        continue
+                    }
+                    out.push_byte('\n')
+                } else {
+                    out.push_byte(' ')
+                }
+            } else if b == '\n' {
+                if multiline {
+                    out.push_byte('\n')
+                } else {
+                    out.push_byte(' ')
+                }
+            } else if b == '\t' {
+                if multiline {
+                    out.push_byte('\t')
+                } else {
+                    out.push_byte(' ')
+                }
+            } else if b >= 0x20 && b != 0x7F {
+                out.push_byte(b & 127)
+            }
+            i += 1
+        } else {
+            match kbit.font.utf8_next(src, i) {
+                .Some((cp, step)) => {
+                    let s = max_u64(step, 1)
+                    if cp != 0xFFFD && i + s <= n {
+                        let ch_res = try std.text.from_utf8_slice(src[i..i + s])
+                        if ch_res is .Ok(ch_s) {
+                            out.push(ch_s)
+                        }
+                    }
+                    i += s
+                },
+                .None => { break },
+            }
+        }
+    }
+    out.len()
+}
+
+priv fn replace_range_in_place(mut buf: str, lo_in: u64, hi_in: u64, ins: str, cap: u64, mut tmp: str) -> u64 {
+    let len = buf.len()
+    let lo = buf.floor_char_boundary(min_u64(lo_in, len))
+    let hi = buf.floor_char_boundary(min_u64(max_u64(lo, hi_in), len))
+    let kept = lo + (len - hi)
+    let room = if cap == 0 {
+        ins.len()
+    } else if cap > kept {
+        cap - kept
+    } else {
+        0
+    }
+    let take = if ins.len() <= room {
+        ins.len()
+    } else {
+        ins.floor_char_boundary(room)
+    }
+    tmp.clear()
+    let head: view str = buf[0..lo]
+    let mid: view str = ins[0..take]
+    let tail: view str = buf[hi..len]
+    tmp.push(head)
+    tmp.push(mid)
+    tmp.push(tail)
+    buf.clear()
+    buf.push(tmp)
+    lo + take
+}
+
+priv fn copy_slice_to_clipboard(mut ui: Ui, text: str, lo_in: u64, hi_in: u64) {
+    let len = text.len()
+    let lo = text.floor_char_boundary(min_u64(lo_in, len))
+    let hi = text.floor_char_boundary(min_u64(max_u64(lo, hi_in), len))
+    if hi <= lo {
+        return
+    }
+    let span: view str = text[lo..hi]
+    let take = if span.len() <= CLIP_MAX_BYTES {
+        span.len()
+    } else {
+        span.floor_char_boundary(CLIP_MAX_BYTES)
+    }
+    ui.clipboard_out.clear()
+    if take > 0 {
+        let clamped: view str = span[0..take]
+        ui.clipboard_out.push_str(clamped)
+        ui.clipboard_out_dirty = true
+    }
+}
+
+priv fn draw_masked_stars(mut ui: Ui, mut px: [u32], x: i32, y: i32, max_w: i32, nchars: u64, fg: u32) {
+    let rem = nchars
+    let cx = x
+    let sc = ui.scale()
+    let cw = kbit.types.FONT_W * sc
+    while rem > 0 {
+        let chunk = min_u64(rem, 256)
+        let sv: view str = MASK_STARS_256[0..chunk]
+        let _ = u_text_clipped(mut ui, mut px, cx, y, max_w, sv, fg)
+        cx = std.i32.saturating_add(cx, (chunk.to_i64() * cw.to_i64()).to_i32())
+        rem -= chunk
+    }
+}
+
+pub fn Ui.label_selectable(mut ui: Ui, mut px: [u32], id: str, text: str, color: u32) -> bool {
+    let sc = ui.scale()
+    let tw = kbit.font.text_width(text, sc)
+    let th = kbit.types.FONT_H * sc
+    let r = alloc_rect_px(mut ui, tw, th)
+    let nidx = add_node(mut ui, id, text, .Label, r, true)
+    let nid = if nidx >= 0 { ui.nodes[nidx.to_u64()].id } else { kbit.types.StrSpan {} }
+    let hov = hit_visible(ui, r)
+    if hov {
+        ui.cursor_val = .Text
+    }
+    let changed = false
+    if hov && ui.mouse_pressed_l && nid.len > 0 {
+        set_focus_span(mut ui, nid)
+        set_str_span(mut ui.sel_id, ui.str_arena, nid)
+        let pos = kbit.font.byte_for_x(text, ui.mouse_x - r.x, sc).to_u64()
+        if ui.click_count >= 3 {
+            ui.sel_anchor = 0
+            ui.sel_head = text.len().to_i32()
+            ui.text_dragging = false
+        } else if ui.click_count == 2 {
+            let (wl, wh) = word_bounds(text, pos)
+            ui.sel_anchor = wl.to_i32()
+            ui.sel_head = wh.to_i32()
+            ui.text_dragging = false
+        } else {
+            ui.sel_anchor = pos.to_i32()
+            ui.sel_head = pos.to_i32()
+            ui.text_dragging = true
+        }
+        changed = true
+    } else if ui.text_dragging && span_eq_str(ui.str_arena, nid, ui.sel_id) && ui.mouse_down_l {
+        ui.sel_head = kbit.font.byte_for_x(text, ui.mouse_x - r.x, sc)
+        changed = true
+    }
+    let is_sel_owner = span_eq_str(ui.str_arena, nid, ui.sel_id)
+    let foc = is_focused_span(ui, nid)
+    if foc && ui.has_key && !ui.key_consumed && (ui.key_mods & kbit.types.MOD_CTRL) != 0 {
+        let low = ascii_lower(ui.key_sym)
+        let k_a: u32 = 'a'
+        let k_c: u32 = 'c'
+        if low == k_a {
+            set_str_span(mut ui.sel_id, ui.str_arena, nid)
+            ui.sel_anchor = 0
+            ui.sel_head = text.len().to_i32()
+            is_sel_owner = true
+            ui.has_key = false
+            ui.key_consumed = true
+            ui.wants_redraw_flag = true
+            changed = true
+        } else if low == k_c && is_sel_owner && ui.sel_anchor != ui.sel_head {
+            let lo = min_i32(ui.sel_anchor, ui.sel_head).to_u64()
+            let hi = max_i32(ui.sel_anchor, ui.sel_head).to_u64()
+            copy_slice_to_clipboard(mut ui, text, lo, hi)
+            ui.has_key = false
+            ui.key_consumed = true
+        }
+    }
+    if is_sel_owner && ui.sel_anchor != ui.sel_head {
+        let lo = min_i32(ui.sel_anchor, ui.sel_head)
+        let hi = max_i32(ui.sel_anchor, ui.sel_head)
+        let sx0 = r.x + kbit.font.x_for_byte(text, lo, sc)
+        let sx1 = r.x + kbit.font.x_for_byte(text, hi, sc)
+        u_rect(mut ui, mut px, kbit.types.Rect.new(sx0, r.y, max_i32(sx1 - sx0, sc), th), ui.theme.row_sel)
+    }
+    let fg = if color != 0 { color } else { ui.theme.text_pri }
+    let _ = u_text_clipped(mut ui, mut px, r.x, r.y, r.w, text, fg)
+    changed
+}
+
+pub fn Ui.text_view(mut ui: Ui, mut px: [u32], id: str, text: str, h_log: i32, mut scroll_px: i32) -> bool {
+    let sc = ui.scale()
+    let layer = ui.layer()
+    let lh = kbit.font.line_height(sc)
+    let pad = ui.sc_px(8)
+    let h_px = if h_log > 0 { ui.sc_px(h_log) } else { 0 }
+    let r = alloc_rect_px(mut ui, 0, h_px)
+    let nidx = add_node(mut ui, id, "", .TextView, r, true)
+    let nid = if nidx >= 0 { ui.nodes[nidx.to_u64()].id } else { kbit.types.StrSpan {} }
+    let id_h = kbit.types.fnv1a(span_view_of(ui.str_arena, nid))
+
+    let inner_w_full = max_i32(r.w - pad * 2, 1)
+    let inner_h = max_i32(r.h - pad * 2, 1)
+    let chash = doc_content_hash(text)
+    let wc_i = wcache_lookup(mut ui, id_h, text, chash, inner_w_full, sc, true)
+    let wc: u64 = if wc_i >= 0 {
+        wc_i.to_u64()
+    } else {
+        wcache_build(mut ui, id_h, text, chash, inner_w_full, sc, true)
+    }
+    let total_lines = ui.wcache[wc].total_lines
+    let tot_h = total_lines.to_i64() * lh.to_i64()
+    let has_sb = tot_h > inner_h.to_i64() && r.h > 0
+    let sbl = sb_rects(r, sc, has_sb, false)
+    let inner_w = max_i32(sbl.view.w - pad * 2, 1)
+    if has_sb && inner_w != inner_w_full {
+        let wc2 = wcache_lookup(mut ui, id_h, text, chash, inner_w, sc, true)
+        wc = if wc2 >= 0 { wc2.to_u64() } else { wcache_build(mut ui, id_h, text, chash, inner_w, sc, true) }
+        total_lines = ui.wcache[wc].total_lines
+        tot_h = total_lines.to_i64() * lh.to_i64()
+    }
+
+    let max_scroll = if tot_h > inner_h.to_i64() { clamp_i64(tot_h - inner_h.to_i64(), 0, std.i32.MAX.to_i64()) } else { 0 }
+    let sp64 = clamp_i64(scroll_px.to_i64(), 0, max_scroll)
+    let old_sp = sp64
+    let (sb_hov, sb_drag) = sb_drive(mut ui, nid, "#sb", sbl.vtrack, false, has_sb, tot_h, inner_h.to_i64(), mut sp64, layer)
+    if !sb_drag && has_sb {
+        let _ = apply_wheel(mut ui, r, false, lh.to_f64() * 2.0, max_scroll, mut sp64, layer)
+    }
+    let hov = hit_visible_layer(ui, r, layer)
+    let foc = is_focused_span(ui, nid)
+    if hov && !sb_hov {
+        ui.cursor_val = .Text
+    }
+    if hov && !sb_hov && ui.mouse_pressed_l && nid.len > 0 {
+        set_focus_span(mut ui, nid)
+        foc = true
+        set_str_span(mut ui.sel_id, ui.str_arena, nid)
+        let click_line = max_i32((ui.mouse_y - (r.y + pad) + sp64.to_i32()) / lh, 0)
+        let ls = wcache_seek_line(ui, wc, text, click_line, inner_w, sc, true)
+        let (_, le, _) = next_line_span(text, ls, inner_w, sc, true)
+        let lv: view str = text[ls..le]
+        let pos = ls + kbit.font.byte_for_x(lv, ui.mouse_x - (r.x + pad), sc).to_u64()
+        if ui.click_count >= 3 {
+            let (ll, lh_b) = line_bounds(text, pos)
+            ui.sel_anchor = ll.to_i32()
+            ui.sel_head = lh_b.to_i32()
+            ui.text_dragging = false
+        } else if ui.click_count == 2 {
+            let (wl, wh) = word_bounds(text, pos)
+            ui.sel_anchor = wl.to_i32()
+            ui.sel_head = wh.to_i32()
+            ui.text_dragging = false
+        } else {
+            ui.sel_anchor = pos.to_i32()
+            ui.sel_head = pos.to_i32()
+            ui.text_dragging = true
+        }
+        ui.wants_redraw_flag = true
+    } else if ui.text_dragging && span_eq_str(ui.str_arena, nid, ui.sel_id) && ui.mouse_down_l {
+        let click_line = max_i32((ui.mouse_y - (r.y + pad) + sp64.to_i32()) / lh, 0)
+        let ls = wcache_seek_line(ui, wc, text, click_line, inner_w, sc, true)
+        let (_, le, _) = next_line_span(text, ls, inner_w, sc, true)
+        let lv: view str = text[ls..le]
+        let pos = ls + kbit.font.byte_for_x(lv, ui.mouse_x - (r.x + pad), sc).to_u64()
+        ui.sel_head = pos.to_i32()
+        ui.wants_redraw_flag = true
+    }
+
+    let is_sel_owner = span_eq_str(ui.str_arena, nid, ui.sel_id)
+    if foc && ui.has_key && !ui.key_consumed {
+        let sym = ui.key_sym
+        let ctrl = (ui.key_mods & kbit.types.MOD_CTRL) != 0
+        let low = ascii_lower(sym)
+        let k_a: u32 = 'a'
+        let k_c: u32 = 'c'
+        let page = max_i64(inner_h.to_i64() - lh.to_i64(), lh.to_i64())
+        let handled = true
+        if ctrl && low == k_a {
+            set_str_span(mut ui.sel_id, ui.str_arena, nid)
+            ui.sel_anchor = 0
+            ui.sel_head = text.len().to_i32()
+            is_sel_owner = true
+        } else if ctrl && low == k_c {
+            if is_sel_owner && ui.sel_anchor != ui.sel_head {
+                let lo = min_i32(ui.sel_anchor, ui.sel_head).to_u64()
+                let hi = max_i32(ui.sel_anchor, ui.sel_head).to_u64()
+                copy_slice_to_clipboard(mut ui, text, lo, hi)
+            }
+        } else if sym == kbit.types.KEY_DOWN { sp64 = min_i64(sp64 + lh.to_i64(), max_scroll) }
+        else if sym == kbit.types.KEY_UP { sp64 = max_i64(sp64 - lh.to_i64(), 0) }
+        else if sym == kbit.types.KEY_PAGE_DOWN { sp64 = min_i64(sp64 + page, max_scroll) }
+        else if sym == kbit.types.KEY_PAGE_UP { sp64 = max_i64(sp64 - page, 0) }
+        else if sym == kbit.types.KEY_HOME { sp64 = 0 }
+        else if sym == kbit.types.KEY_END { sp64 = max_scroll }
+        else { handled = false }
+        if handled {
+            ui.has_key = false
+            ui.key_consumed = true
+            ui.wants_redraw_flag = true
+        }
+    }
+    scroll_px = i64_to_int_pos(clamp_i64(sp64, 0, max_scroll))
+
+    let sel_lo: u64 = 0
+    let sel_hi: u64 = 0
+    if is_sel_owner && ui.sel_anchor != ui.sel_head {
+        sel_lo = min_u64(max_i32(min_i32(ui.sel_anchor, ui.sel_head), 0).to_u64(), text.len())
+        sel_hi = min_u64(max_i32(max_i32(ui.sel_anchor, ui.sel_head), 0).to_u64(), text.len())
+    }
+
+    if draw_ok(ui, px.len()) {
+        u_rect(mut ui, mut px, r, ui.theme.panel_bg)
+        u_rect_outline(mut ui, mut px, r, if foc { ui.theme.input_focus } else { ui.theme.hairline }, sc)
+        let prev = ui.clip(sbl.view)
+        let first_line = if lh > 0 { scroll_px / lh } else { 0 }
+        let vis_lines = if lh > 0 { inner_h / lh + 2 } else { 1 }
+        let off = wcache_seek_line(ui, wc, text, first_line, inner_w, sc, true)
+        let y = r.y + pad + first_line * lh - scroll_px
+        let fg = ui.theme.text_pri
+        for _ in 0..vis_lines {
+            if off >= text.len() { break }
+            let (ls, le, next_off) = next_line_span(text, off, inner_w, sc, true)
+            let lv: view str = text[ls..le]
+            if sel_hi > sel_lo && sel_hi > ls && sel_lo < next_off {
+                let s0 = if sel_lo > ls { sel_lo - ls } else { 0 }
+                let s1 = if sel_hi < le { sel_hi - ls } else { le - ls }
+                let sx0 = r.x + pad + kbit.font.x_for_byte(lv, s0.to_i32(), sc)
+                let sx1 = r.x + pad + kbit.font.x_for_byte(lv, s1.to_i32(), sc)
+                let sw = max_i32(sx1 - sx0, if sel_hi > le { kbit.types.FONT_W * sc } else { 0 })
+                if sw > 0 {
+                    u_rect(mut ui, mut px, kbit.types.Rect.new(sx0, y, sw, kbit.types.FONT_H * sc), ui.theme.row_sel)
+                }
+            }
+            let _ = u_text_clipped(mut ui, mut px, r.x + pad, y, inner_w, lv, fg)
+            y += lh
+            if next_off <= ls { break }
+            off = next_off
+        }
+        ui.unclip(prev)
+        if has_sb {
+            scrollbar_draw(mut ui, mut px, nid, "#sb", sbl.vtrack, false, tot_h, inner_h.to_i64(), scroll_px.to_i64(), layer)
+        }
+    }
+    if nidx >= 0 {
+        let ni = nidx.to_u64()
+        ui.nodes[ni].hovered = hov || sb_hov
+        ui.nodes[ni].focused = foc
+    }
+    sp64 != old_sp
+}
+
+priv fn ta_rebuild_metrics(
+    mut ui: Ui,
+    id_h: u32,
+    buf: str,
+    r: kbit.types.Rect,
+    pad: i32,
+    lh: i32,
+    sc: i32,
+    word_wrap: bool,
+) -> (u64, i32, i64, bool, SbLayout, i32, i64) {
+    let inner_w_full = max_i32(r.w - pad * 2, 1)
+    let inner_h = max_i32(r.h - pad * 2, 1)
+    let chash = doc_content_hash(buf)
+    let wc_i = wcache_lookup(mut ui, id_h, buf, chash, inner_w_full, sc, word_wrap)
+    let wc: u64 = if wc_i >= 0 { wc_i.to_u64() } else { wcache_build(mut ui, id_h, buf, chash, inner_w_full, sc, word_wrap) }
+    let total_lines = ui.wcache[wc].total_lines
+    let tot_h = total_lines.to_i64() * lh.to_i64()
+    let has_sb = tot_h > inner_h.to_i64() && r.h > 0
+    let sbl = sb_rects(r, sc, has_sb, false)
+    let inner_w = max_i32(sbl.view.w - pad * 2, 1)
+    if has_sb && inner_w != inner_w_full {
+        let wc2 = wcache_lookup(mut ui, id_h, buf, chash, inner_w, sc, word_wrap)
+        wc = if wc2 >= 0 { wc2.to_u64() } else { wcache_build(mut ui, id_h, buf, chash, inner_w, sc, word_wrap) }
+        total_lines = ui.wcache[wc].total_lines
+        tot_h = total_lines.to_i64() * lh.to_i64()
+    }
+    let max_scroll = if tot_h > inner_h.to_i64() { clamp_i64(tot_h - inner_h.to_i64(), 0, std.i32.MAX.to_i64()) } else { 0 }
+    (wc, total_lines, tot_h, has_sb, sbl, inner_w, max_scroll)
+}
+
+pub fn Ui.text_area(
+    mut ui: Ui,
+    mut px: [u32],
+    id: str,
+    mut buf: str,
+    cap: u64,
+    h_log: i32,
+    mut scroll_px: i32,
+    opts: kbit.types.TextAreaOpts,
+) -> bool {
+    let sc = ui.scale()
+    let layer = ui.layer()
+    let lh = kbit.font.line_height(sc)
+    let pad = ui.sc_px(8)
+    let h_px = if h_log > 0 { ui.sc_px(h_log) } else { ui.sc_px(120) }
+    let r = alloc_rect_px(mut ui, 0, h_px)
+    let nidx = add_node(mut ui, id, "", .TextArea, r, true)
+    let nid = if nidx >= 0 { ui.nodes[nidx.to_u64()].id } else { kbit.types.StrSpan {} }
+    let id_h = kbit.types.fnv1a(span_view_of(ui.str_arena, nid))
+    let slot_i = text_slot_lookup(mut ui, nid, true)
+
+    let inner_h = max_i32(r.h - pad * 2, 1)
+    let (wc, _total_lines, tot_h, has_sb, sbl, inner_w, max_scroll) = ta_rebuild_metrics(mut ui, id_h, buf, r, pad, lh, sc, opts.word_wrap)
+    let sp64 = clamp_i64(scroll_px.to_i64(), 0, max_scroll)
+    let (sb_hov, sb_drag) = sb_drive(mut ui, nid, "#sb", sbl.vtrack, false, has_sb, tot_h, inner_h.to_i64(), mut sp64, layer)
+    if !sb_drag && has_sb {
+        let _ = apply_wheel(mut ui, r, false, lh.to_f64() * 2.0, max_scroll, mut sp64, layer)
+    }
+
+    let hov = hit_visible_layer(ui, r, layer)
+    let foc = is_focused_span(ui, nid)
+    if opts.auto_focus && ui.focus_id.len() == 0 && nid.len > 0 {
+        set_focus_span(mut ui, nid)
+        foc = true
+    }
+    if hov && !sb_hov {
+        ui.cursor_val = .Text
+    }
+    let caret: u64 = if slot_i >= 0 {
+        buf.floor_char_boundary(min_u64(max_i32(ui.text_slots[slot_i.to_u64()].caret_pos, 0).to_u64(), buf.len()))
+    } else {
+        buf.len()
+    }
+    let anchor: u64 = if slot_i >= 0 {
+        buf.floor_char_boundary(min_u64(max_i32(ui.text_slots[slot_i.to_u64()].sel_anchor, 0).to_u64(), buf.len()))
+    } else {
+        caret
+    }
+
+    if hov && !sb_hov && ui.mouse_pressed_l && nid.len > 0 {
+        set_focus_span(mut ui, nid)
+        foc = true
+        set_str_span(mut ui.sel_id, ui.str_arena, nid)
+        let click_line = max_i32((ui.mouse_y - (r.y + pad) + sp64.to_i32()) / lh, 0)
+        let ls = wcache_seek_line(ui, wc, buf, click_line, inner_w, sc, opts.word_wrap)
+        let (_, le, _) = next_line_span(buf, ls, inner_w, sc, opts.word_wrap)
+        let lv: view str = buf[ls..le]
+        let pos = ls + kbit.font.byte_for_x(lv, ui.mouse_x - (r.x + pad), sc).to_u64()
+        if ui.click_count >= 3 {
+            let (ll, lh_b) = line_bounds(buf, pos)
+            anchor = ll
+            caret = lh_b
+            ui.text_dragging = false
+        } else if ui.click_count == 2 {
+            let (wl, wh) = word_bounds(buf, pos)
+            anchor = wl
+            caret = wh
+            ui.text_dragging = false
+        } else if (ui.key_mods & kbit.types.MOD_SHIFT) != 0 {
+            caret = pos
+            ui.text_dragging = true
+        } else {
+            caret = pos
+            anchor = pos
+            ui.text_dragging = true
+        }
+        ui.wants_redraw_flag = true
+    } else if ui.text_dragging && span_eq_str(ui.str_arena, nid, ui.sel_id) && ui.mouse_down_l {
+        let click_line = max_i32((ui.mouse_y - (r.y + pad) + sp64.to_i32()) / lh, 0)
+        let ls = wcache_seek_line(ui, wc, buf, click_line, inner_w, sc, opts.word_wrap)
+        let (_, le, _) = next_line_span(buf, ls, inner_w, sc, opts.word_wrap)
+        let lv: view str = buf[ls..le]
+        caret = ls + kbit.font.byte_for_x(lv, ui.mouse_x - (r.x + pad), sc).to_u64()
+        ui.wants_redraw_flag = true
+    }
+
+    let changed = false
+    let nav_moved = false
+    if foc && !opts.read_only && ui.ime_commit_str.len() > 0 {
+        let clean_n = sanitize_str_to(ui.ime_commit_str, true, mut ui.clean_str)
+        ui.ime_commit_str.clear()
+        if clean_n > 0 {
+            let lo = min_u64(anchor, caret)
+            let hi = max_u64(anchor, caret)
+            text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+            caret = replace_range_in_place(mut buf, lo, hi, ui.clean_str, cap, mut ui.scratch_str)
+            anchor = caret
+            text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+            changed = true
+        }
+    }
+    if foc && ui.has_key && !ui.key_consumed {
+        let k = ui.key_sym
+        let ctrl = (ui.key_mods & kbit.types.MOD_CTRL) != 0
+        let shift = (ui.key_mods & kbit.types.MOD_SHIFT) != 0
+        let low = ascii_lower(k)
+        let has_sel = anchor != caret
+        let sel_lo = min_u64(anchor, caret)
+        let sel_hi = max_u64(anchor, caret)
+        let handled = true
+        let k_a: u32 = 'a'
+        let k_c: u32 = 'c'
+        let k_x: u32 = 'x'
+        let k_v: u32 = 'v'
+        let k_z: u32 = 'z'
+        let k_y: u32 = 'y'
+        let k_w: u32 = 'w'
+        if ctrl && low == k_a {
+            anchor = 0
+            caret = buf.len()
+            nav_moved = true
+        } else if ctrl && low == k_c {
+            if has_sel {
+                copy_slice_to_clipboard(mut ui, buf, sel_lo, sel_hi)
+            }
+        } else if ctrl && low == k_x && !opts.read_only {
+            if has_sel {
+                copy_slice_to_clipboard(mut ui, buf, sel_lo, sel_hi)
+                text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                caret = replace_range_in_place(mut buf, sel_lo, sel_hi, "", cap, mut ui.scratch_str)
+                anchor = caret
+                text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+                changed = true
+            }
+        } else if ctrl && low == k_v && !opts.read_only {
+            if ui.clipboard_in.len() > 0 {
+                let clean_n = sanitize_bytes_to_str(ui.clipboard_in.view_of(), true, mut ui.clean_str)
+                if clean_n > 0 {
+                    text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                    caret = replace_range_in_place(mut buf, sel_lo, sel_hi, ui.clean_str, cap, mut ui.scratch_str)
+                    anchor = caret
+                    text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+                    changed = true
+                }
+            }
+        } else if ctrl && (low == k_z || low == k_y) && !opts.read_only {
+            let want_redo = (low == k_y) || shift
+            match text_undo_apply_in_place(mut ui, nid, mut buf, cap, caret, want_redo) {
+                .Some(nc) => {
+                    caret = nc
+                    anchor = nc
+                    text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+                    changed = true
+                },
+                .None => {},
+            }
+        } else if k == kbit.types.KEY_LEFT {
+            if has_sel && !shift && !ctrl {
+                caret = sel_lo
+            } else if ctrl {
+                caret = word_left(buf, caret)
+            } else {
+                caret = step_utf8_left(buf, caret)
+            }
+            if !shift { anchor = caret }
+            nav_moved = true
+        } else if k == kbit.types.KEY_RIGHT {
+            if has_sel && !shift && !ctrl {
+                caret = sel_hi
+            } else if ctrl {
+                caret = word_right(buf, caret)
+            } else {
+                caret = step_utf8_right(buf, caret)
+            }
+            if !shift { anchor = caret }
+            nav_moved = true
+        } else if k == kbit.types.KEY_UP || k == kbit.types.KEY_DOWN || k == kbit.types.KEY_PAGE_UP || k == kbit.types.KEY_PAGE_DOWN {
+            let (cur_l, ls, le) = find_visual_line_for_pos(ui, wc, buf, caret, inner_w, sc, opts.word_wrap)
+            let lv: view str = buf[ls..le]
+            let col_x = kbit.font.x_for_byte(lv, (caret - ls).to_i32(), sc)
+            let page_l = max_i32(inner_h / max_i32(lh, 1), 1)
+            let delta = if k == kbit.types.KEY_UP {
+                -1
+            } else if k == kbit.types.KEY_DOWN {
+                1
+            } else if k == kbit.types.KEY_PAGE_UP {
+                0 - page_l
+            } else {
+                page_l
+            }
+            let max_l = max_i32(ui.wcache[wc].total_lines - 1, 0)
+            let tgt_l = clamp_i32(cur_l + delta, 0, max_l)
+            let tls = wcache_seek_line(ui, wc, buf, tgt_l, inner_w, sc, opts.word_wrap)
+            let (_, tle, _) = next_line_span(buf, tls, inner_w, sc, opts.word_wrap)
+            let tlv: view str = buf[tls..tle]
+            caret = tls + kbit.font.byte_for_x(tlv, col_x, sc).to_u64()
+            if !shift { anchor = caret }
+            nav_moved = true
+        } else if k == kbit.types.KEY_HOME {
+            if ctrl {
+                caret = 0
+            } else {
+                let (_, ls, _) = find_visual_line_for_pos(ui, wc, buf, caret, inner_w, sc, opts.word_wrap)
+                caret = ls
+            }
+            if !shift { anchor = caret }
+            nav_moved = true
+        } else if k == kbit.types.KEY_END {
+            if ctrl {
+                caret = buf.len()
+            } else {
+                let (_, _, le) = find_visual_line_for_pos(ui, wc, buf, caret, inner_w, sc, opts.word_wrap)
+                caret = le
+            }
+            if !shift { anchor = caret }
+            nav_moved = true
+        } else if !opts.read_only && (k == kbit.types.KEY_BACKSPACE || (ctrl && low == k_w)) {
+            if has_sel {
+                text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                caret = replace_range_in_place(mut buf, sel_lo, sel_hi, "", cap, mut ui.scratch_str)
+                anchor = caret
+                text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+                changed = true
+            } else if caret > 0 {
+                let prev = if ctrl { word_left(buf, caret) } else { step_utf8_left(buf, caret) }
+                if ctrl {
+                    text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                } else {
+                    text_undo_record_edit(mut ui, nid, slot_i, buf, caret, 2, false)
+                }
+                caret = replace_range_in_place(mut buf, prev, caret, "", cap, mut ui.scratch_str)
+                anchor = caret
+                text_slot_note_edit(mut ui, slot_i, if ctrl { 0 } else { 2 }, caret, buf.len(), false)
+                changed = true
+            }
+        } else if !opts.read_only && k == kbit.types.KEY_DELETE {
+            if has_sel {
+                text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                caret = replace_range_in_place(mut buf, sel_lo, sel_hi, "", cap, mut ui.scratch_str)
+                anchor = caret
+                text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+                changed = true
+            } else if caret < buf.len() {
+                let next = if ctrl { word_right(buf, caret) } else { step_utf8_right(buf, caret) }
+                if ctrl {
+                    text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                } else {
+                    text_undo_record_edit(mut ui, nid, slot_i, buf, caret, 2, false)
+                }
+                caret = replace_range_in_place(mut buf, caret, next, "", cap, mut ui.scratch_str)
+                anchor = caret
+                text_slot_note_edit(mut ui, slot_i, if ctrl { 0 } else { 2 }, caret, buf.len(), false)
+                changed = true
+            }
+        } else if !opts.read_only && kbit.types.is_enter_key(k) {
+            text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+            caret = replace_range_in_place(mut buf, sel_lo, sel_hi, "\n", cap, mut ui.scratch_str)
+            anchor = caret
+            text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+            changed = true
+        } else if !opts.read_only && !ctrl && k != kbit.types.KEY_TAB && k != kbit.types.KEY_ISO_LEFT_TAB && k != kbit.types.KEY_ESCAPE && ui.key_utf8.len() > 0 {
+            let clean_n = sanitize_str_to(ui.key_utf8, true, mut ui.clean_str)
+            if clean_n > 0 {
+                let is_sp = clean_n == 1 && ui.clean_str.byte(0) == ' '
+                if has_sel {
+                    text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                } else {
+                    text_undo_record_edit(mut ui, nid, slot_i, buf, caret, 1, is_sp)
+                }
+                caret = replace_range_in_place(mut buf, sel_lo, sel_hi, ui.clean_str, cap, mut ui.scratch_str)
+                anchor = caret
+                text_slot_note_edit(mut ui, slot_i, if has_sel { 0 } else { 1 }, caret, buf.len(), is_sp)
+                changed = true
+            } else {
+                handled = false
+            }
+        } else {
+            handled = false
+        }
+        if handled {
+            ui.has_key = false
+            ui.key_consumed = true
+            ui.wants_redraw_flag = true
+        }
+    }
+
+    if changed {
+        let (wc2, _tl2, th2, hsb2, sbl2, iw2, ms2) = ta_rebuild_metrics(mut ui, id_h, buf, r, pad, lh, sc, opts.word_wrap)
+        wc = wc2
+        tot_h = th2
+        has_sb = hsb2
+        sbl = sbl2
+        inner_w = iw2
+        max_scroll = ms2
+        sp64 = clamp_i64(sp64, 0, max_scroll)
+    }
+
+    if foc && (changed || nav_moved) {
+        let (cl, _, _) = find_visual_line_for_pos(ui, wc, buf, caret, inner_w, sc, opts.word_wrap)
+        let caret_top = cl.to_i64() * lh.to_i64()
+        let caret_bot = caret_top + lh.to_i64()
+        if caret_top < sp64 {
+            sp64 = caret_top
+        } else if caret_bot > sp64 + inner_h.to_i64() {
+            sp64 = caret_bot - inner_h.to_i64()
+        }
+        sp64 = clamp_i64(sp64, 0, max_scroll)
+    }
+
+    if slot_i >= 0 {
+        let si = slot_i.to_u64()
+        ui.text_slots[si].caret_pos = caret.to_i32()
+        ui.text_slots[si].sel_anchor = anchor.to_i32()
+        ui.text_slots[si].sel_head = caret.to_i32()
+    }
+    scroll_px = i64_to_int_pos(clamp_i64(sp64, 0, max_scroll))
+
+    let sel_lo = min_u64(anchor, caret)
+    let sel_hi = max_u64(anchor, caret)
+
+    if draw_ok(ui, px.len()) {
+        u_rect(mut ui, mut px, r, ui.theme.input_bg)
+        u_rect_outline(mut ui, mut px, r, if foc { ui.theme.input_focus } else { ui.theme.input_bdr }, sc)
+        let prev = ui.clip(sbl.view)
+        let caret_drawn = false
+        if buf.len() == 0 {
+            if opts.placeholder is .Some(ph) {
+                if ph.len() > 0 {
+                    let _ = u_text_clipped(mut ui, mut px, r.x + pad, r.y + pad, inner_w, ph, ui.theme.text_dim)
+                }
+            }
+            if foc && !opts.read_only {
+                let cx = r.x + pad
+                let cy = r.y + pad
+                u_vline(mut ui, mut px, cx, cy, kbit.types.FONT_H * sc, ui.theme.accent, max_i32(sc, 1))
+                ui.ime_want_active = true
+                ui.ime_rect = kbit.types.Rect.new(cx, cy, max_i32(sc, 1), kbit.types.FONT_H * sc)
+                caret_drawn = true
+            }
+        } else {
+            let first_line = if lh > 0 { scroll_px / lh } else { 0 }
+            let vis_lines = if lh > 0 { inner_h / lh + 2 } else { 1 }
+            let off = wcache_seek_line(ui, wc, buf, first_line, inner_w, sc, opts.word_wrap)
+            let y = r.y + pad + first_line * lh - scroll_px
+            let fg = ui.theme.text_pri
+            for _ in 0..vis_lines {
+                if off >= buf.len() { break }
+                let (ls, le, next_off) = next_line_span(buf, off, inner_w, sc, opts.word_wrap)
+                let lv: view str = buf[ls..le]
+                if foc && sel_hi > sel_lo && sel_hi > ls && sel_lo < next_off {
+                    let s0 = if sel_lo > ls { sel_lo - ls } else { 0 }
+                    let s1 = if sel_hi < le { sel_hi - ls } else { le - ls }
+                    let sx0 = r.x + pad + kbit.font.x_for_byte(lv, s0.to_i32(), sc)
+                    let sx1 = r.x + pad + kbit.font.x_for_byte(lv, s1.to_i32(), sc)
+                    let sw = max_i32(sx1 - sx0, if sel_hi > le { kbit.types.FONT_W * sc } else { 0 })
+                    if sw > 0 {
+                        u_rect(mut ui, mut px, kbit.types.Rect.new(sx0, y, sw, kbit.types.FONT_H * sc), ui.theme.pill_act_bg)
+                    }
+                }
+                let _ = u_text_clipped(mut ui, mut px, r.x + pad, y, inner_w, lv, fg)
+                let caret_on_this_line = foc && !opts.read_only && !caret_drawn && caret >= ls && caret <= le && !(caret == le && next_off == le && next_off < buf.len())
+                if caret_on_this_line {
+                    let cx = r.x + pad + kbit.font.x_for_byte(lv, (caret - ls).to_i32(), sc)
+                    u_vline(mut ui, mut px, cx, y, kbit.types.FONT_H * sc, ui.theme.accent, max_i32(sc, 1))
+                    ui.ime_want_active = true
+                    ui.ime_rect = kbit.types.Rect.new(cx, y, max_i32(sc, 1), kbit.types.FONT_H * sc)
+                    caret_drawn = true
+                }
+                y += lh
+                if next_off <= ls { break }
+                off = next_off
+            }
+            if foc && !opts.read_only && !caret_drawn && ui.wcache[wc].has_tail && caret == buf.len() {
+                let tail_line = max_i32(ui.wcache[wc].total_lines - 1, 0)
+                let ty = r.y + pad + tail_line * lh - scroll_px
+                let cx = r.x + pad
+                u_vline(mut ui, mut px, cx, ty, kbit.types.FONT_H * sc, ui.theme.accent, max_i32(sc, 1))
+                ui.ime_want_active = true
+                ui.ime_rect = kbit.types.Rect.new(cx, ty, max_i32(sc, 1), kbit.types.FONT_H * sc)
+                caret_drawn = true
+            }
+        }
+        ui.unclip(prev)
+        if has_sb {
+            scrollbar_draw(mut ui, mut px, nid, "#sb", sbl.vtrack, false, tot_h, inner_h.to_i64(), scroll_px.to_i64(), layer)
+        }
+    }
+    if nidx >= 0 {
+        let ni = nidx.to_u64()
+        ui.nodes[ni].hovered = hov || sb_hov
+        ui.nodes[ni].focused = foc
+    }
+    changed
+}
+
+pub fn Ui.text_input_opts(
+    mut ui: Ui,
+    mut px: [u32],
+    id: str,
+    mut buf: str,
+    cap: u64,
+    width_log: i32,
+    opts: kbit.types.TextInputOpts,
+) -> kbit.types.InputOutcome {
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(8)
+    let pad_y = ui.sc_px(4)
+    let h = kbit.types.FONT_H * sc + pad_y * 2
+    let w_px = if width_log > 0 { ui.sc_px(width_log) } else { 0 }
+    let r = alloc_rect_px(mut ui, w_px, h)
+    let nidx = add_node(mut ui, id, "", .TextInput, r, true)
+    let nid = if nidx >= 0 { ui.nodes[nidx.to_u64()].id } else { kbit.types.StrSpan {} }
+    let slot_i = text_slot_lookup(mut ui, nid, true)
+
+    let hov = hit_visible(ui, r)
+    if hov {
+        ui.cursor_val = .Text
+    }
+    let foc = is_focused_span(ui, nid)
+    if opts.auto_focus && ui.focus_id.len() == 0 && nid.len > 0 {
+        set_focus_span(mut ui, nid)
+        foc = true
+    }
+
+    let pfx_w: i32 = match opts.prefix {
+        .Some(pfx) => if pfx.len() > 0 { kbit.font.text_width(pfx, sc) + ui.sc_px(4) } else { 0 },
+        .None => 0,
+    }
+    let sfx_w: i32 = match opts.locked_suffix {
+        .Some(sfx) => if sfx.len() > 0 { kbit.font.text_width(sfx, sc) + ui.sc_px(4) } else { 0 },
+        .None => 0,
+    }
+    let avail_w_all = max_i32(r.w - pad_x * 2, 0)
+    let pfx_clamped = min_i32(pfx_w, avail_w_all)
+    let edit_x = std.i32.saturating_add(r.x + pad_x, pfx_clamped)
+    let edit_w = max_i32(avail_w_all - pfx_clamped - sfx_w, 0)
+
+    let caret: u64 = if slot_i >= 0 {
+        buf.floor_char_boundary(min_u64(max_i32(ui.text_slots[slot_i.to_u64()].caret_pos, 0).to_u64(), buf.len()))
+    } else if foc {
+        buf.floor_char_boundary(min_u64(max_i32(ui.caret_pos, 0).to_u64(), buf.len()))
+    } else {
+        buf.len()
+    }
+    let anchor: u64 = if slot_i >= 0 {
+        buf.floor_char_boundary(min_u64(max_i32(ui.text_slots[slot_i.to_u64()].sel_anchor, 0).to_u64(), buf.len()))
+    } else if foc && ui.text_select_all {
+        0
+    } else {
+        caret
+    }
+    let scroll_x: i32 = if slot_i >= 0 { max_i32(ui.text_slots[slot_i.to_u64()].scroll_x, 0) } else { 0 }
+
+    if hov && ui.mouse_pressed_l && nid.len > 0 {
+        let was_foc = foc
+        set_focus_span(mut ui, nid)
+        foc = true
+        set_str_span(mut ui.sel_id, ui.str_arena, nid)
+        if !was_foc && opts.select_all_on_focus {
+            anchor = 0
+            caret = buf.len()
+            ui.text_dragging = false
+        } else {
+            let pos = kbit.font.byte_for_x(buf, ui.mouse_x - edit_x + scroll_x, sc).to_u64()
+            if ui.click_count >= 3 {
+                anchor = 0
+                caret = buf.len()
+                ui.text_dragging = false
+            } else if ui.click_count == 2 && !opts.password {
+                let (wl, wh) = word_bounds(buf, pos)
+                anchor = wl
+                caret = wh
+                ui.text_dragging = false
+            } else if (ui.key_mods & kbit.types.MOD_SHIFT) != 0 {
+                caret = pos
+                ui.text_dragging = true
+            } else {
+                caret = pos
+                anchor = pos
+                ui.text_dragging = true
+            }
+        }
+        ui.wants_redraw_flag = true
+    } else if ui.text_dragging && span_eq_str(ui.str_arena, nid, ui.sel_id) && ui.mouse_down_l {
+        caret = kbit.font.byte_for_x(buf, ui.mouse_x - edit_x + scroll_x, sc).to_u64()
+        ui.wants_redraw_flag = true
+    }
+
+    let changed = false
+    let submitted = false
+    if foc && !opts.read_only && ui.ime_commit_str.len() > 0 {
+        let clean_n = sanitize_str_to(ui.ime_commit_str, false, mut ui.clean_str)
+        ui.ime_commit_str.clear()
+        if clean_n > 0 {
+            let lo = min_u64(anchor, caret)
+            let hi = max_u64(anchor, caret)
+            text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+            caret = replace_range_in_place(mut buf, lo, hi, ui.clean_str, cap, mut ui.scratch_str)
+            anchor = caret
+            text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+            changed = true
+        }
+    }
+    if foc && ui.has_key && !ui.key_consumed {
+        let k = ui.key_sym
+        let ctrl = (ui.key_mods & kbit.types.MOD_CTRL) != 0
+        let shift = (ui.key_mods & kbit.types.MOD_SHIFT) != 0
+        let low = ascii_lower(k)
+        let has_sel = anchor != caret
+        let sel_lo = min_u64(anchor, caret)
+        let sel_hi = max_u64(anchor, caret)
+        let handled = true
+        let k_a: u32 = 'a'
+        let k_c: u32 = 'c'
+        let k_x: u32 = 'x'
+        let k_v: u32 = 'v'
+        let k_z: u32 = 'z'
+        let k_y: u32 = 'y'
+        let k_w: u32 = 'w'
+        let k_u: u32 = 'u'
+        if ctrl && low == k_a {
+            anchor = 0
+            caret = buf.len()
+        } else if ctrl && low == k_c {
+            if has_sel && !opts.password {
+                copy_slice_to_clipboard(mut ui, buf, sel_lo, sel_hi)
+            }
+        } else if ctrl && low == k_x && !opts.read_only {
+            if has_sel {
+                if !opts.password {
+                    copy_slice_to_clipboard(mut ui, buf, sel_lo, sel_hi)
+                }
+                text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                caret = replace_range_in_place(mut buf, sel_lo, sel_hi, "", cap, mut ui.scratch_str)
+                anchor = caret
+                text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+                changed = true
+            }
+        } else if ctrl && low == k_v && !opts.read_only {
+            if ui.clipboard_in.len() > 0 {
+                let clean_n = sanitize_bytes_to_str(ui.clipboard_in.view_of(), false, mut ui.clean_str)
+                if clean_n > 0 {
+                    text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                    caret = replace_range_in_place(mut buf, sel_lo, sel_hi, ui.clean_str, cap, mut ui.scratch_str)
+                    anchor = caret
+                    text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+                    changed = true
+                }
+            }
+        } else if ctrl && (low == k_z || low == k_y) && !opts.read_only {
+            let want_redo = (low == k_y) || shift
+            match text_undo_apply_in_place(mut ui, nid, mut buf, cap, caret, want_redo) {
+                .Some(nc) => {
+                    caret = nc
+                    anchor = nc
+                    text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+                    changed = true
+                },
+                .None => {},
+            }
+        } else if kbit.types.is_enter_key(k) {
+            submitted = true
+        } else if k == kbit.types.KEY_LEFT {
+            if has_sel && !shift && !ctrl {
+                caret = sel_lo
+            } else if ctrl {
+                caret = word_left(buf, caret)
+            } else {
+                caret = step_utf8_left(buf, caret)
+            }
+            if !shift { anchor = caret }
+        } else if k == kbit.types.KEY_RIGHT {
+            if has_sel && !shift && !ctrl {
+                caret = sel_hi
+            } else if ctrl {
+                caret = word_right(buf, caret)
+            } else {
+                caret = step_utf8_right(buf, caret)
+            }
+            if !shift { anchor = caret }
+        } else if k == kbit.types.KEY_HOME {
+            caret = 0
+            if !shift { anchor = caret }
+        } else if k == kbit.types.KEY_END {
+            caret = buf.len()
+            if !shift { anchor = caret }
+        } else if !opts.read_only && (k == kbit.types.KEY_BACKSPACE || (ctrl && low == k_w)) {
+            if has_sel {
+                text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                caret = replace_range_in_place(mut buf, sel_lo, sel_hi, "", cap, mut ui.scratch_str)
+                anchor = caret
+                text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+                changed = true
+            } else if caret > 0 {
+                let prev = if ctrl { word_left(buf, caret) } else { step_utf8_left(buf, caret) }
+                if ctrl {
+                    text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                } else {
+                    text_undo_record_edit(mut ui, nid, slot_i, buf, caret, 2, false)
+                }
+                caret = replace_range_in_place(mut buf, prev, caret, "", cap, mut ui.scratch_str)
+                anchor = caret
+                text_slot_note_edit(mut ui, slot_i, if ctrl { 0 } else { 2 }, caret, buf.len(), false)
+                changed = true
+            }
+        } else if !opts.read_only && ctrl && low == k_u {
+            if caret > 0 {
+                text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                caret = replace_range_in_place(mut buf, 0, caret, "", cap, mut ui.scratch_str)
+                anchor = caret
+                text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+                changed = true
+            }
+        } else if !opts.read_only && k == kbit.types.KEY_DELETE {
+            if has_sel {
+                text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                caret = replace_range_in_place(mut buf, sel_lo, sel_hi, "", cap, mut ui.scratch_str)
+                anchor = caret
+                text_slot_note_edit(mut ui, slot_i, 0, caret, buf.len(), false)
+                changed = true
+            } else if caret < buf.len() {
+                let next = if ctrl { word_right(buf, caret) } else { step_utf8_right(buf, caret) }
+                if ctrl {
+                    text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                } else {
+                    text_undo_record_edit(mut ui, nid, slot_i, buf, caret, 2, false)
+                }
+                caret = replace_range_in_place(mut buf, caret, next, "", cap, mut ui.scratch_str)
+                anchor = caret
+                text_slot_note_edit(mut ui, slot_i, if ctrl { 0 } else { 2 }, caret, buf.len(), false)
+                changed = true
+            }
+        } else if !opts.read_only && !ctrl && k != kbit.types.KEY_TAB && k != kbit.types.KEY_ISO_LEFT_TAB && k != kbit.types.KEY_ESCAPE && ui.key_utf8.len() > 0 {
+            let clean_n = sanitize_str_to(ui.key_utf8, false, mut ui.clean_str)
+            if clean_n > 0 {
+                let is_sp = clean_n == 1 && ui.clean_str.byte(0) == ' '
+                if has_sel {
+                    text_undo_push(mut ui, nid, buf, caret.to_i32(), false)
+                } else {
+                    text_undo_record_edit(mut ui, nid, slot_i, buf, caret, 1, is_sp)
+                }
+                caret = replace_range_in_place(mut buf, sel_lo, sel_hi, ui.clean_str, cap, mut ui.scratch_str)
+                anchor = caret
+                text_slot_note_edit(mut ui, slot_i, if has_sel { 0 } else { 1 }, caret, buf.len(), is_sp)
+                changed = true
+            } else {
+                handled = false
+            }
+        } else {
+            handled = false
+        }
+        if handled {
+            ui.has_key = false
+            ui.key_consumed = true
+            ui.wants_redraw_flag = true
+        }
+    }
+
+    let total_tw = kbit.font.text_width(buf, sc)
+    let caret_px = kbit.font.x_for_byte(buf, caret.to_i32(), sc)
+    let caret_margin = max_i32(sc * 2, 2)
+    if foc && edit_w > caret_margin {
+        if caret_px - scroll_x > edit_w - caret_margin {
+            scroll_x = caret_px - (edit_w - caret_margin)
+        }
+        if caret_px < scroll_x {
+            scroll_x = caret_px
+        }
+    }
+    let max_sx = max_i32(total_tw + caret_margin - edit_w, 0)
+    scroll_x = clamp_i32(scroll_x, 0, max_sx)
+
+    if slot_i >= 0 {
+        let si = slot_i.to_u64()
+        ui.text_slots[si].caret_pos = caret.to_i32()
+        ui.text_slots[si].sel_anchor = anchor.to_i32()
+        ui.text_slots[si].sel_head = caret.to_i32()
+        ui.text_slots[si].scroll_x = scroll_x
+    }
+    if foc {
+        ui.caret_pos = caret.to_i32()
+        ui.text_scroll_x = scroll_x
+        ui.text_select_all = anchor == 0 && caret == buf.len() && buf.len() > 0
+    }
+
+    if draw_ok(ui, px.len()) {
+        u_rect(mut ui, mut px, r, ui.theme.input_bg)
+        u_rect_outline(mut ui, mut px, r, if foc { ui.theme.input_focus } else { ui.theme.input_bdr }, sc)
+        let ty = r.y + (r.h - kbit.types.FONT_H * sc) / 2
+        let tx = r.x + pad_x
+        let avail_w = avail_w_all
+        if opts.prefix is .Some(pfx) {
+            if pfx.len() > 0 && avail_w > 0 {
+                let _ = u_text_clipped(mut ui, mut px, tx, ty, avail_w, pfx, ui.theme.text_sec)
+                let pw = min_i32(kbit.font.text_width(pfx, sc), avail_w)
+                let step = std.i32.saturating_add(pw, ui.sc_px(4))
+                tx = std.i32.saturating_add(tx, step)
+                avail_w = max_i32(avail_w - step, 0)
+            }
+        }
+        let draw_edit_w = max_i32(avail_w - sfx_w, 0)
+        let prev = ui.clip(kbit.types.Rect.new(tx, r.y, draw_edit_w, r.h))
+        if buf.len() == 0 {
+            if opts.placeholder is .Some(ph) {
+                if ph.len() > 0 {
+                    let _ = u_text_clipped(mut ui, mut px, tx, ty, draw_edit_w, ph, ui.theme.text_dim)
+                }
+            }
+            if foc && !opts.read_only {
+                u_vline(mut ui, mut px, tx, ty, kbit.types.FONT_H * sc, ui.theme.accent, max_i32(sc, 1))
+                ui.ime_want_active = true
+                ui.ime_rect = kbit.types.Rect.new(tx, ty, max_i32(sc, 1), kbit.types.FONT_H * sc)
+            }
+        } else {
+            let draw_x = std.i32.saturating_sub(tx, scroll_x)
+            if foc && anchor != caret {
+                let slo = min_u64(anchor, caret)
+                let shi = max_u64(anchor, caret)
+                let sx0 = std.i32.saturating_add(draw_x, kbit.font.x_for_byte(buf, slo.to_i32(), sc))
+                let sx1 = std.i32.saturating_add(draw_x, kbit.font.x_for_byte(buf, shi.to_i32(), sc))
+                if sx1 > sx0 {
+                    u_rect(mut ui, mut px, kbit.types.Rect.new(sx0, ty, sx1 - sx0, kbit.types.FONT_H * sc), ui.theme.pill_act_bg)
+                }
+            }
+            let draw_max_w = std.i32.saturating_add(total_tw, kbit.types.FONT_W * sc)
+            if opts.password {
+                draw_masked_stars(mut ui, mut px, draw_x, ty, draw_max_w, kbit.font.char_count(buf).to_u64(), ui.theme.text_pri)
+            } else {
+                let _ = u_text_clipped(mut ui, mut px, draw_x, ty, draw_max_w, buf, ui.theme.text_pri)
+            }
+            if foc && !opts.read_only {
+                let cx = std.i32.saturating_add(draw_x, caret_px)
+                u_vline(mut ui, mut px, cx, ty, kbit.types.FONT_H * sc, ui.theme.accent, max_i32(sc, 1))
+                ui.ime_want_active = true
+                ui.ime_rect = kbit.types.Rect.new(cx, ty, max_i32(sc, 1), kbit.types.FONT_H * sc)
+            }
+        }
+        ui.unclip(prev)
+        if opts.locked_suffix is .Some(sfx) {
+            if sfx.len() > 0 && sfx_w > 0 {
+                let _ = u_text_clipped(mut ui, mut px, tx + draw_edit_w + ui.sc_px(4), ty, sfx_w, sfx, ui.theme.text_dim)
+            }
+        }
+    }
+    if nidx >= 0 {
+        let ni = nidx.to_u64()
+        ui.nodes[ni].hovered = hov
+        ui.nodes[ni].focused = foc
+        ui.nodes[ni].value = if opts.password { kbit.types.StrSpan {} } else { intern_str(mut ui, buf, kbit.types.UI_LABEL_MAX) }
+    }
+    kbit.types.InputOutcome { changed, submitted }
+}
+
+pub fn Ui.text_input(
+    mut ui: Ui,
+    mut px: [u32],
+    id: str,
+    mut buf: str,
+    cap: u64,
+    placeholder: str,
+    width_log: i32,
+) -> kbit.types.InputOutcome {
+    let ph: Option<str> = if placeholder.len() > 0 { .Some(placeholder.clone()) } else { .None }
+    let opts = kbit.types.TextInputOpts { placeholder: ph }
+    ui.text_input_opts(mut px, id, mut buf, cap, width_log, opts)
+}

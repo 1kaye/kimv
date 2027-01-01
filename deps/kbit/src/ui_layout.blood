@@ -1,0 +1,801 @@
+namespace kbit.ui
+
+priv fn alloc_rect_px(mut ui: Ui, w: i32, h: i32) -> kbit.types.Rect {
+    if ui.stack.len() == 0 {
+        return kbit.types.RECT_ZERO
+    }
+    let li = ui.stack.len() - 1
+    let lay_bounds = ui.stack[li].bounds
+    let lay_pad = ui.stack[li].pad
+    let lay_gap = ui.stack[li].gap
+    let lay_cx = ui.stack[li].cur_x
+    let lay_cy = ui.stack[li].cur_y
+    let lay_rh = ui.stack[li].row_h
+    let lay_dir = ui.stack[li].dir
+
+    match lay_dir {
+        .VBox => {
+            let rw = if w <= 0 {
+                clamp_i64(
+                    lay_bounds.x.to_i64() + lay_bounds.w.to_i64() - lay_pad.to_i64() - lay_cx.to_i64(),
+                    0,
+                    (std.i32.MAX / 2).to_i64(),
+                ).to_i32()
+            } else {
+                w
+            }
+            let rh = if h <= 0 {
+                clamp_i64(
+                    lay_bounds.y.to_i64() + lay_bounds.h.to_i64() - lay_pad.to_i64() - lay_cy.to_i64(),
+                    0,
+                    (std.i32.MAX / 2).to_i64(),
+                ).to_i32()
+            } else {
+                h
+            }
+            let r = kbit.types.Rect.new(lay_cx, lay_cy, rw, rh)
+            ui.stack[li].cur_y = std.i32.saturating_add(std.i32.saturating_add(lay_cy, rh), lay_gap)
+            r
+        },
+        .HBox => {
+            let rw = if w <= 0 {
+                clamp_i64(
+                    lay_bounds.x.to_i64() + lay_bounds.w.to_i64() - lay_pad.to_i64() - lay_cx.to_i64(),
+                    0,
+                    (std.i32.MAX / 2).to_i64(),
+                ).to_i32()
+            } else {
+                w
+            }
+            let rh = if h <= 0 {
+                clamp_i64(
+                    lay_bounds.y.to_i64() + lay_bounds.h.to_i64() - lay_pad.to_i64() - lay_cy.to_i64(),
+                    0,
+                    (std.i32.MAX / 2).to_i64(),
+                ).to_i32()
+            } else {
+                h
+            }
+            let ry = lay_cy
+            let ih = std.i32.saturating_sub(lay_bounds.h, std.i32.saturating_mul(lay_pad, 2))
+            if ih > rh {
+                ry = std.i32.saturating_add(std.i32.saturating_add(lay_bounds.y, lay_pad), (ih - rh) / 2)
+            } else if lay_bounds.h > rh {
+                ry = std.i32.saturating_add(lay_bounds.y, (lay_bounds.h - rh) / 2)
+            }
+            ui.stack[li].cur_x = std.i32.saturating_add(std.i32.saturating_add(lay_cx, rw), lay_gap)
+            kbit.types.Rect.new(lay_cx, ry, rw, rh)
+        },
+        .Wrap => {
+            let ah = clamp_i64(
+                lay_bounds.y.to_i64() + lay_bounds.h.to_i64() - lay_pad.to_i64() - lay_cy.to_i64(),
+                0,
+                (std.i32.MAX / 2).to_i64(),
+            ).to_i32()
+            let line_x0 = std.i32.saturating_add(lay_bounds.x, lay_pad)
+            let line_x1 = lay_bounds.x.to_i64() + lay_bounds.w.to_i64() - lay_pad.to_i64()
+            let full_w = clamp_i64(line_x1 - line_x0.to_i64(), 0, (std.i32.MAX / 2).to_i64()).to_i32()
+            let rw = if w <= 0 { full_w } else { min_i32(w, full_w) }
+            let rh = if h <= 0 { ah } else { h }
+            let cx = lay_cx
+            let cy = lay_cy
+            let rh_max = lay_rh
+            if cx > line_x0 && cx.to_i64() + rw.to_i64() > line_x1 {
+                cx = line_x0
+                cy = std.i32.saturating_add(std.i32.saturating_add(cy, rh_max), lay_gap)
+                rh_max = 0
+            }
+            let r = kbit.types.Rect.new(cx, cy, rw, rh)
+            ui.stack[li].cur_x = std.i32.saturating_add(std.i32.saturating_add(cx, rw), lay_gap)
+            ui.stack[li].cur_y = cy
+            if rh > rh_max {
+                rh_max = rh
+            }
+            ui.stack[li].row_h = rh_max
+            r
+        },
+    }
+}
+
+priv fn push_layout(mut ui: Ui, r: kbit.types.Rect, pad: i32, gap: i32, dir: kbit.types.LayoutDir, node_idx: i32) -> bool {
+    if ui.stack.len() >= kbit.types.UI_MAX_STACK {
+        ui.stack_overflow_depth += 1
+        return false
+    }
+    let prev_clip = ui.clip(r)
+    let clip = ui.canvas_meta().clip
+    ui.stack.push(kbit.types.Layout {
+        bounds: r,
+        clip,
+        prev_clip,
+        cur_x: std.i32.saturating_add(r.x, pad),
+        cur_y: std.i32.saturating_add(r.y, pad),
+        row_h: 0,
+        gap,
+        pad,
+        dir,
+        node_idx,
+        is_split: false,
+        split_second: kbit.types.RECT_ZERO,
+    })
+    true
+}
+
+priv fn pop_layout(mut ui: Ui) {
+    if ui.stack_overflow_depth > 0 {
+        ui.stack_overflow_depth -= 1
+        return
+    }
+    if ui.stack.len() <= 1 {
+        return
+    }
+    let li = ui.stack.len() - 1
+    let prev_clip = ui.stack[li].prev_clip
+    ui.stack.truncate(li)
+    ui.unclip(prev_clip)
+}
+
+priv fn push_box_px(
+    mut ui: Ui,
+    mut px: [u32],
+    id: str,
+    w: i32,
+    h: i32,
+    pad_log: i32,
+    gap_log: i32,
+    dir: kbit.types.LayoutDir,
+    has_bg: bool,
+    bg: u32,
+    has_bdr: bool,
+    bdr: u32,
+) {
+    if ui.stack.len() >= kbit.types.UI_MAX_STACK {
+        ui.stack_overflow_depth += 1
+        return
+    }
+    let r = alloc_rect_px(mut ui, w, h)
+    let sc = ui.scale()
+    if has_bg {
+        u_rect(mut ui, mut px, r, bg)
+    }
+    if has_bdr {
+        u_rect_outline(mut ui, mut px, r, bdr, sc)
+    }
+    let nidx = add_node(mut ui, id, "", .Container, r, false)
+    let pad = ui.sc_px(pad_log)
+    let gap = ui.sc_px(gap_log)
+    let _ = push_layout(mut ui, r, pad, gap, dir, nidx)
+}
+
+priv fn alloc_labeled_ctrl(mut ui: Ui, mut px: [u32], label: str, ctrl_w: i32, ctrl_h: i32) -> (kbit.types.Rect, kbit.types.Rect) {
+    let sc = ui.scale()
+    let lbl_w = if label.len() > 0 { kbit.font.text_width(label, sc) } else { 0 }
+    let gap = if lbl_w > 0 { ui.sc_px(10) } else { 0 }
+    let is_vbox = ui.stack.len() > 0 && (ui.stack[ui.stack.len() - 1].dir is .VBox)
+    let req_w = if is_vbox { 0 } else { lbl_w + gap + ctrl_w }
+    let r = alloc_rect_px(mut ui, req_w, ctrl_h)
+    let cw = min_i32(ctrl_w, r.w)
+    let ctrl = if is_vbox {
+        kbit.types.Rect.new(r.x + r.w - cw, r.y, cw, r.h)
+    } else {
+        kbit.types.Rect.new(r.x + lbl_w + gap, r.y, cw, r.h)
+    }
+    if ctrl.x < r.x {
+        ctrl.x = r.x
+        ctrl.w = r.w
+    }
+    if lbl_w > 0 && ctrl.x > r.x + ui.sc_px(4) {
+        let ty = r.y + (r.h - kbit.types.FONT_H * sc) / 2
+        let max_w = ctrl.x - r.x - ui.sc_px(6)
+        let fg = ui.theme.text_pri
+        let _ = u_text_clipped(mut ui, mut px, r.x, ty, max_w, label, fg)
+    }
+    (r, ctrl)
+}
+
+pub fn Ui.col(mut ui: Ui, mut px: [u32], id: str, w: i32, h: i32, pad: i32, gap: i32, body: (mut Ui, mut [u32]) -> () from {}) {
+    let w_px = if w > 0 { ui.sc_px(w) } else { 0 }
+    let h_px = if h > 0 { ui.sc_px(h) } else { 0 }
+    push_box_px(mut ui, mut px, id, w_px, h_px, pad, gap, .VBox, false, 0, false, 0)
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n])
+    pop_layout(mut ui)
+}
+
+pub fn Ui.hbox(mut ui: Ui, mut px: [u32], id: str, w: i32, h: i32, pad: i32, gap: i32, body: (mut Ui, mut [u32]) -> () from {}) {
+    let w_px = if w > 0 { ui.sc_px(w) } else { 0 }
+    let h_px = if h > 0 { ui.sc_px(h) } else { 0 }
+    push_box_px(mut ui, mut px, id, w_px, h_px, pad, gap, .HBox, false, 0, false, 0)
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n])
+    pop_layout(mut ui)
+}
+
+pub fn Ui.topbar(mut ui: Ui, mut px: [u32], id: str, h: i32, body: (mut Ui, mut [u32]) -> () from {}) {
+    let h_px = ui.sc_px(if h > 0 { h } else { 32 })
+    let bar_bg = ui.theme.bar_bg
+    push_box_px(mut ui, mut px, id, 0, h_px, 8, 8, .HBox, true, bar_bg, false, 0)
+    if ui.stack_overflow_depth == 0 && ui.stack.len() > 0 {
+        let li = ui.stack.len() - 1
+        let sc = ui.scale()
+        let indent = ui.sc_px(12)
+        let hairline = ui.theme.hairline
+        let b = ui.stack[li].bounds
+        ui.stack[li].cur_x = std.i32.saturating_add(b.x, indent)
+        u_hline(mut ui, mut px, b.x, std.i32.saturating_sub(std.i32.saturating_add(b.y, b.h), sc), b.w, hairline, sc)
+    }
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n])
+    pop_layout(mut ui)
+}
+
+pub fn Ui.statusbar(mut ui: Ui, mut px: [u32], id: str, h: i32, body: (mut Ui, mut [u32]) -> () from {}) {
+    if ui.stack.len() >= kbit.types.UI_MAX_STACK {
+        ui.stack_overflow_depth += 1
+        let px_n = px.len()
+        body(mut ui, mut px[0..px_n])
+        pop_layout(mut ui)
+        return
+    }
+    let meta = ui.canvas_meta()
+    let sc = max_i32(meta.scale, 1)
+    let h_px = ui.sc_px(if h > 0 { h } else { 24 })
+    let r = kbit.types.Rect.new(0, std.i32.saturating_sub(meta.h, h_px), meta.w, h_px)
+    let bar_bg = ui.theme.bar_bg
+    let hairline = ui.theme.hairline
+    u_rect(mut ui, mut px, r, bar_bg)
+    u_hline(mut ui, mut px, r.x, r.y, r.w, hairline, sc)
+    let nidx = add_node(mut ui, id, "", .Container, r, false)
+    let pad = ui.sc_px(4)
+    let gap = ui.sc_px(8)
+    if push_layout(mut ui, r, pad, gap, .HBox, nidx) {
+        let indent = ui.sc_px(12)
+        let li = ui.stack.len() - 1
+        ui.stack[li].cur_x = std.i32.saturating_add(r.x, indent)
+    }
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n])
+    pop_layout(mut ui)
+}
+
+pub fn Ui.body(mut ui: Ui, mut px: [u32], id: str, reserve_bottom: i32, pad: i32, gap: i32, content: (mut Ui, mut [u32]) -> () from {}) {
+    if ui.stack.len() == 0 {
+        return
+    }
+    let li = ui.stack.len() - 1
+    let lb = ui.stack[li].bounds
+    let lpad = ui.stack[li].pad
+    let lcy = ui.stack[li].cur_y
+    let res = ui.sc_px(max_i32(reserve_bottom, 0))
+    let ah = clamp_i64(
+        lb.y.to_i64() + lb.h.to_i64() - lpad.to_i64() - lcy.to_i64() - res.to_i64(),
+        1,
+        (std.i32.MAX / 2).to_i64(),
+    ).to_i32()
+    push_box_px(mut ui, mut px, id, 0, ah, pad, gap, .VBox, false, 0, false, 0)
+    let px_n = px.len()
+    content(mut ui, mut px[0..px_n])
+    pop_layout(mut ui)
+}
+
+pub fn Ui.row(mut ui: Ui, mut px: [u32], id: str, h: i32, gap: i32, body: (mut Ui, mut [u32]) -> () from {}) {
+    let h_px = ui.sc_px(if h > 0 { h } else { 28 })
+    push_box_px(mut ui, mut px, id, 0, h_px, 0, gap, .HBox, false, 0, false, 0)
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n])
+    pop_layout(mut ui)
+}
+
+pub fn Ui.panel_styled(mut ui: Ui, mut px: [u32], id: str, w: i32, h: i32, pad: i32, gap: i32, bg: u32, bdr: u32, body: (mut Ui, mut [u32]) -> () from {}) {
+    let w_px = if w > 0 { ui.sc_px(w) } else { 0 }
+    let h_px = if h > 0 { ui.sc_px(h) } else { 0 }
+    let bg_c = if bg != 0 { bg } else { ui.theme.panel_bg }
+    let bdr_c = if bdr != 0 { bdr } else { ui.theme.hairline }
+    push_box_px(mut ui, mut px, id, w_px, h_px, pad, gap, .VBox, true, bg_c, true, bdr_c)
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n])
+    pop_layout(mut ui)
+}
+
+pub fn Ui.panel(mut ui: Ui, mut px: [u32], id: str, w: i32, h: i32, pad: i32, gap: i32, body: (mut Ui, mut [u32]) -> () from {}) {
+    let bg = ui.theme.panel_bg
+    let bdr = ui.theme.hairline
+    ui.panel_styled(mut px, id, w, h, pad, gap, bg, bdr, body)
+}
+
+priv fn split_begin_impl(
+    mut ui: Ui,
+    mut px: [u32],
+    id: str,
+    vertical: bool,
+    mut ratio: f32,
+    is_drag: bool,
+    min_in: f32,
+    max_in: f32,
+    gap: i32,
+) -> bool {
+    if ui.stack.len() >= kbit.types.UI_MAX_STACK {
+        ui.stack_overflow_depth += 1
+        return false
+    }
+    let min_f = if !is_finite_f32(min_in) || min_in < 0.05 { 0.05 } else { min_in }
+    let max_f = if !is_finite_f32(max_in) || max_in > 0.95 { 0.95 } else { max_in }
+    if max_f < min_f {
+        max_f = min_f
+    }
+    let old_r = ratio
+    let cur_r = if is_finite_f32(old_r) { old_r } else { 0.5 }
+    cur_r = clamp_f32(cur_r, min_f, max_f)
+
+    let sc = ui.scale()
+    let g = ui.sc_px(max_i32(gap, 0))
+    let r = alloc_rect_px(mut ui, 0, 0)
+    let nidx = add_node(mut ui, id, "", .Container, r, false)
+    let raw = (if vertical { r.h } else { r.w }) - g
+    let span = max_i32(raw, 0)
+
+    let changed = false
+    let hov = false
+    let dragging = false
+    let hid = kbit.types.StrSpan {}
+
+    if is_drag {
+        let base_sp = if nidx >= 0 { ui.nodes[nidx.to_u64()].id } else { intern_str(mut ui, id, kbit.types.UI_ID_MAX) }
+        hid = intern_span_suffix(mut ui, base_sp, 57, "_split")
+        let hh = max_i32(ui.sc_px(3), g / 2)
+        let p0 = (span.to_f32() * cur_r).to_i32()
+        if span > 0 && p0 < 1 { p0 = 1 }
+        if p0 > span { p0 = span }
+        let hhit = if vertical {
+            kbit.types.Rect.new(r.x, std.i32.saturating_sub(std.i32.saturating_add(r.y, p0 + g / 2), hh), r.w, hh * 2)
+        } else {
+            kbit.types.Rect.new(std.i32.saturating_sub(std.i32.saturating_add(r.x, p0 + g / 2), hh), r.y, hh * 2, r.h)
+        }
+        hov = hit_visible(ui, hhit.intersect(r))
+        dragging = ui.resize_id.len() > 0 && hid.len > 0 && span_eq_str(ui.str_arena, hid, ui.resize_id) && ui.mouse_down_l
+        if hov && ui.mouse_pressed(kbit.types.BTN_LEFT) {
+            if ui.click_count >= 2 {
+                cur_r = clamp_f32(0.5, min_f, max_f)
+                ui.resize_id.clear()
+                dragging = false
+            } else {
+                set_str_span(mut ui.resize_id, ui.str_arena, hid)
+                ui.resize_start_val = cur_r
+                ui.resize_start_px = if vertical { ui.mouse_y } else { ui.mouse_x }
+                dragging = true
+            }
+            ui.wants_redraw_flag = true
+        }
+        if dragging && ui.mouse_down_l {
+            let mc = if vertical { ui.mouse_y } else { ui.mouse_x }
+            let nr = ui.resize_start_val + (mc.to_i64() - ui.resize_start_px.to_i64()).to_f32() / max_i32(span, 1).to_f32()
+            cur_r = clamp_f32(nr, min_f, max_f)
+            ui.wants_redraw_flag = true
+        }
+        if hov || dragging {
+            ui.cursor_val = if vertical { .RowResize } else { .ColResize }
+        }
+        ratio = cur_r
+        changed = std.f32.abs(cur_r - old_r) > 0.000001
+    }
+
+    let p1 = (span.to_f32() * cur_r).to_i32()
+    if p1 < 1 {
+        p1 = if is_drag { if span > 0 { 1 } else { 0 } } else { 1 }
+    }
+    if is_drag && p1 > span {
+        p1 = span
+    }
+    let p2 = max_i32(std.i32.saturating_sub(std.i32.saturating_sub(if vertical { r.h } else { r.w }, g), p1), 0)
+    let col = if dragging {
+        ui.theme.accent
+    } else if hov {
+        ui.theme.text_dim
+    } else {
+        ui.theme.hairline
+    }
+    let th = if hov || dragging { sc * 2 } else { sc }
+    let first = kbit.types.RECT_ZERO
+    let second = kbit.types.RECT_ZERO
+    let hr = kbit.types.RECT_ZERO
+    if vertical {
+        first = kbit.types.Rect.new(r.x, r.y, r.w, p1)
+        second = kbit.types.Rect.new(r.x, std.i32.saturating_add(std.i32.saturating_add(r.y, p1), g), r.w, p2)
+        hr = kbit.types.Rect.new(r.x, std.i32.saturating_add(r.y, p1), r.w, if g > 0 { g } else { sc })
+        if is_drag || g > 0 {
+            u_hline(mut ui, mut px, r.x, std.i32.saturating_add(r.y, p1 + g / 2 - (th - sc) / 2), r.w, col, th)
+        }
+    } else {
+        first = kbit.types.Rect.new(r.x, r.y, p1, r.h)
+        second = kbit.types.Rect.new(std.i32.saturating_add(std.i32.saturating_add(r.x, p1), g), r.y, p2, r.h)
+        hr = kbit.types.Rect.new(std.i32.saturating_add(r.x, p1), r.y, if g > 0 { g } else { sc }, r.h)
+        if is_drag || g > 0 {
+            u_vline(mut ui, mut px, std.i32.saturating_add(r.x, p1 + g / 2 - (th - sc) / 2), r.y, r.h, col, th)
+        }
+    }
+    if is_drag {
+        let hidx = add_node_spans(mut ui, hid, kbit.types.StrSpan {}, .SplitHandle, hr.intersect(r), true)
+        if hidx >= 0 {
+            let hi = hidx.to_u64()
+            ui.nodes[hi].hovered = hov
+            ui.nodes[hi].active = dragging
+            ui.nodes[hi].parent_idx = nidx
+        }
+    }
+    if push_layout(mut ui, first, 0, 0, .VBox, nidx) {
+        let li = ui.stack.len() - 1
+        ui.stack[li].is_split = true
+        ui.stack[li].split_second = second
+    }
+    changed
+}
+
+priv fn split_next_internal(mut ui: Ui) {
+    if ui.stack_overflow_depth > 0 || ui.stack.len() == 0 {
+        return
+    }
+    let li = ui.stack.len() - 1
+    if !ui.stack[li].is_split {
+        return
+    }
+    let prev_clip = ui.stack[li].prev_clip
+    let second = ui.stack[li].split_second
+    ui.unclip(prev_clip)
+    let _ = ui.clip(second)
+    let clip = ui.canvas_meta().clip
+    ui.stack[li].bounds = second
+    ui.stack[li].clip = clip
+    ui.stack[li].cur_x = second.x
+    ui.stack[li].cur_y = second.y
+    ui.stack[li].is_split = false
+}
+
+pub fn Ui.split(mut ui: Ui, mut px: [u32], id: str, vertical: bool, ratio: f32, gap: i32, body: (mut Ui, mut [u32], u64) -> () from {}) {
+    let r = ratio
+    let _ = split_begin_impl(mut ui, mut px, id, vertical, mut r, false, 0.05, 0.95, gap)
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n], 0)
+    split_next_internal(mut ui)
+    body(mut ui, mut px[0..px_n], 1)
+    pop_layout(mut ui)
+}
+
+pub fn Ui.split_drag(
+    mut ui: Ui,
+    mut px: [u32],
+    id: str,
+    vertical: bool,
+    ratio: f32,
+    min_r: f32,
+    max_r: f32,
+    gap: i32,
+    body: (mut Ui, mut [u32], u64) -> () from {},
+) -> kbit.types.SplitOutcome {
+    let r = ratio
+    let dragged = split_begin_impl(mut ui, mut px, id, vertical, mut r, true, min_r, max_r, gap)
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n], 0)
+    split_next_internal(mut ui)
+    body(mut ui, mut px[0..px_n], 1)
+    pop_layout(mut ui)
+    kbit.types.SplitOutcome { ratio: r, dragged }
+}
+
+pub fn Ui.grid(mut ui: Ui, mut px: [u32], id: str, cols: i32, gap: i32, row_h: i32, body: (mut Ui, mut [u32], mut kbit.types.Grid) -> () from {}) {
+    if ui.stack.len() == 0 {
+        return
+    }
+    let li = ui.stack.len() - 1
+    let lb = ui.stack[li].bounds
+    let lpad = ui.stack[li].pad
+    let lcx = ui.stack[li].cur_x
+    let lcy = ui.stack[li].cur_y
+    let aw = clamp_i64(lb.x.to_i64() + lb.w.to_i64() - lpad.to_i64() - lcx.to_i64(), 0, (std.i32.MAX / 2).to_i64()).to_i32()
+    let ah = clamp_i64(lb.y.to_i64() + lb.h.to_i64() - lpad.to_i64() - lcy.to_i64(), 0, (std.i32.MAX / 2).to_i64()).to_i32()
+    let bounds = kbit.types.Rect.new(lcx, lcy, aw, ah)
+    let prev_clip = ui.clip(bounds)
+    let g = kbit.types.Grid {
+        bounds,
+        prev_clip,
+        cols: if cols > 0 { cols } else { 1 },
+        gap: ui.sc_px(max_i32(gap, 0)),
+        row_h: ui.sc_px(if row_h > 0 { row_h } else { 28 }),
+        cur_col: 0,
+        cur_row: 0,
+    }
+    let _ = add_node(mut ui, id, "", .Container, g.bounds, false)
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n], mut g)
+    ui.unclip(g.prev_clip)
+    let rows = g.cur_row + if g.cur_col > 0 { 1 } else { 0 }
+    let th = if rows > 0 {
+        std.i32.saturating_add(std.i32.saturating_mul(rows, g.row_h), std.i32.saturating_mul(rows - 1, g.gap))
+    } else {
+        0
+    }
+    if ui.stack.len() > 0 {
+        let pli = ui.stack.len() - 1
+        match ui.stack[pli].dir {
+            .VBox => {
+                let extra = if th > 0 { ui.stack[pli].gap } else { 0 }
+                ui.stack[pli].cur_y = std.i32.saturating_add(std.i32.saturating_add(ui.stack[pli].cur_y, th), extra)
+            },
+            _ => {
+                ui.stack[pli].cur_x = std.i32.saturating_add(std.i32.saturating_add(ui.stack[pli].cur_x, g.bounds.w), ui.stack[pli].gap)
+            },
+        }
+    }
+}
+
+pub fn Ui.grid_cell(_ui: Ui, mut g: kbit.types.Grid, colspan: i32) -> kbit.types.Rect {
+    g.cell(colspan)
+}
+
+pub fn Ui.canvas(mut ui: Ui, mut px: [u32], id: str, w: i32, h: i32, body: (mut Ui, mut [u32], kbit.types.CanvasState) -> () from {}) {
+    if ui.stack.len() >= kbit.types.UI_MAX_STACK {
+        return
+    }
+    let w_px = if w > 0 { ui.sc_px(w) } else { 0 }
+    let h_px = if h > 0 { ui.sc_px(h) } else { 0 }
+    let r = alloc_rect_px(mut ui, w_px, h_px)
+    let nidx = add_node(mut ui, id, "", .Canvas, r, true)
+    let nid = if nidx >= 0 { ui.nodes[nidx.to_u64()].id } else { kbit.types.StrSpan {} }
+    let hov = hit_visible(ui, r)
+    let act = nid.len > 0 && ui.active_id.len() > 0 && span_eq_str(ui.str_arena, nid, ui.active_id)
+    let lp = hov && ui.mouse_pressed(kbit.types.BTN_LEFT)
+    let rp = hov && ui.mouse_pressed(kbit.types.BTN_RIGHT)
+    if lp {
+        if nid.len > 0 {
+            set_str_span(mut ui.active_id, ui.str_arena, nid)
+            set_focus_span(mut ui, nid)
+        }
+        act = true
+    }
+    let drag = act && ui.mouse_down(kbit.types.BTN_LEFT)
+    let foc = is_focused_span(ui, nid)
+    if nidx >= 0 {
+        let ni = nidx.to_u64()
+        ui.nodes[ni].hovered = hov
+        ui.nodes[ni].active = drag || lp || rp
+        ui.nodes[ni].focused = foc
+    }
+    let st = kbit.types.CanvasState {
+        rect: r,
+        local_mx: std.i32.saturating_sub(ui.mouse_x, r.x),
+        local_my: std.i32.saturating_sub(ui.mouse_y, r.y),
+        delta_x: std.i32.saturating_sub(ui.mouse_x, ui.mouse_prev_x),
+        delta_y: std.i32.saturating_sub(ui.mouse_y, ui.mouse_prev_y),
+        drag_dx: if drag { ui.drag_dx() } else { 0 },
+        drag_dy: if drag { ui.drag_dy() } else { 0 },
+        hovered: hov,
+        pressed: lp || (act && ui.mouse_down(kbit.types.BTN_LEFT)),
+        dragging: drag,
+        clicked: lp,
+        right_clicked: rp,
+        double_clicked: lp && ui.click_count >= 2,
+        scroll_x: if hov { ui.scroll_delta_x } else { 0.0 },
+        scroll_y: if hov { ui.scroll_delta } else { 0.0 },
+    }
+    if r.w > 0 && r.h > 0 && push_layout(mut ui, r, 0, 0, .VBox, nidx) {
+        let px_n = px.len()
+        body(mut ui, mut px[0..px_n], st)
+        pop_layout(mut ui)
+    }
+}
+
+pub fn Ui.form_row(mut ui: Ui, mut px: [u32], id: str, label: str, label_w: i32, ctrl: (mut Ui, mut [u32]) -> () from {}) {
+    if ui.stack.len() >= kbit.types.UI_MAX_STACK {
+        return
+    }
+    let sc = ui.scale()
+    let h_px = kbit.types.FONT_H * sc + ui.sc_px(12)
+    let gap_px = ui.sc_px(10)
+    let r = alloc_rect_px(mut ui, 0, h_px)
+    let nidx = add_node(mut ui, id, "", .Container, r, false)
+    let lw_raw = if label_w > 0 {
+        ui.sc_px(label_w)
+    } else {
+        max_i32(r.w / 3, min_i32(kbit.font.text_width(label, sc), r.w / 2))
+    }
+    let lw = clamp_i32(lw_raw, 0, r.w)
+    if label.len() > 0 && lw > 0 {
+        let ty = std.i32.saturating_add(r.y, (r.h - kbit.types.FONT_H * sc) / 2)
+        let fg = ui.theme.text_pri
+        let _ = u_text_clipped(mut ui, mut px, r.x, ty, lw, label, fg)
+    }
+    let ctrl_x = std.i32.saturating_add(std.i32.saturating_add(r.x, lw), if lw > 0 { gap_px } else { 0 })
+    let ctrl_w = max_i32(std.i32.saturating_sub(std.i32.saturating_add(r.x, r.w), ctrl_x), 0)
+    let ctrl_r = kbit.types.Rect.new(ctrl_x, r.y, ctrl_w, r.h)
+    if push_layout(mut ui, ctrl_r, 0, ui.sc_px(8), .HBox, nidx) {
+        let px_n = px.len()
+        ctrl(mut ui, mut px[0..px_n])
+        pop_layout(mut ui)
+    }
+}
+
+pub fn Ui.wrap_row(mut ui: Ui, mut px: [u32], id: str, gap: i32, body: (mut Ui, mut [u32]) -> () from {}) {
+    if ui.stack.len() >= kbit.types.UI_MAX_STACK {
+        return
+    }
+    let avail = ui.available_rect()
+    let gap_px = ui.sc_px(max_i32(gap, 0))
+    let nidx = add_node(mut ui, id, "", .Container, avail, false)
+    if !push_layout(mut ui, avail, 0, gap_px, .Wrap, nidx) {
+        return
+    }
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n])
+    let used_h: i32 = if ui.stack.len() > 0 {
+        let li = ui.stack.len() - 1
+        let lb_y = ui.stack[li].bounds.y
+        let lcy = ui.stack[li].cur_y
+        let lrh = ui.stack[li].row_h
+        let lgap = ui.stack[li].gap
+        if lrh > 0 {
+            std.i32.saturating_add(std.i32.saturating_sub(lcy, lb_y), lrh)
+        } else if lcy > lb_y {
+            max_i32(std.i32.saturating_sub(std.i32.saturating_sub(lcy, lb_y), lgap), 0)
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+    pop_layout(mut ui)
+    if used_h > 0 && nidx >= 0 {
+        ui.nodes[nidx.to_u64()].rect.h = used_h
+    }
+    if ui.stack.len() > 0 {
+        let pli = ui.stack.len() - 1
+        let extra = if used_h > 0 { ui.stack[pli].gap } else { 0 }
+        match ui.stack[pli].dir {
+            .VBox => {
+                ui.stack[pli].cur_y = std.i32.saturating_add(std.i32.saturating_add(ui.stack[pli].cur_y, used_h), extra)
+            },
+            .HBox => {
+                ui.stack[pli].cur_x = std.i32.saturating_add(std.i32.saturating_add(ui.stack[pli].cur_x, avail.w), ui.stack[pli].gap)
+            },
+            .Wrap => {
+                ui.stack[pli].cur_x = std.i32.saturating_add(ui.stack[pli].bounds.x, ui.stack[pli].pad)
+                ui.stack[pli].cur_y = std.i32.saturating_add(std.i32.saturating_add(ui.stack[pli].cur_y, used_h), extra)
+                ui.stack[pli].row_h = 0
+            },
+        }
+    }
+}
+
+pub fn Ui.right(mut ui: Ui, mut px: [u32], tail_w: i32, body: (mut Ui, mut [u32]) -> () from {}) {
+    ui.spacer_flex(tail_w)
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n])
+}
+
+pub fn Ui.right_button(mut ui: Ui, mut px: [u32], id: str, label: str, style: kbit.types.BtnStyle) -> bool {
+    let w = ui.measure_button_w(label)
+    ui.spacer_flex(w)
+    ui.button(mut px, id, label, style)
+}
+
+pub fn Ui.right_badge(mut ui: Ui, mut px: [u32], id: str, text: str, fg: u32, bg: u32, bdr: u32, clickable: bool) -> bool {
+    let w = ui.measure_badge_w(text)
+    ui.spacer_flex(w)
+    ui.badge(mut px, id, text, fg, bg, bdr, clickable)
+}
+
+pub fn Ui.right_label(mut ui: Ui, mut px: [u32], id: str, text: str, color: u32) {
+    let w = ui.measure_text_w(text)
+    ui.spacer_flex(w)
+    ui.label(mut px, id, text, color)
+}
+
+pub fn Ui.cell_text(mut ui: Ui, mut px: [u32], r: kbit.types.Rect, text: str, color: u32) {
+    let sc = ui.scale()
+    let fg = if color != 0 { color } else { ui.theme.text_pri }
+    let ty = r.y + (r.h - kbit.types.FONT_H * sc) / 2
+    let _ = u_text_clipped(mut ui, mut px, r.x, ty, r.w, text, fg)
+}
+
+pub fn Ui.cell_text_right(mut ui: Ui, mut px: [u32], r: kbit.types.Rect, text: str, color: u32) {
+    let sc = ui.scale()
+    let fg = if color != 0 { color } else { ui.theme.text_pri }
+    let tw = kbit.font.text_width(text, sc)
+    let x = if tw < r.w { r.x + r.w - tw } else { r.x }
+    let ty = r.y + (r.h - kbit.types.FONT_H * sc) / 2
+    let _ = u_text_clipped(mut ui, mut px, x, ty, r.w, text, fg)
+}
+
+pub fn Ui.spacer(mut ui: Ui, size: i32) {
+    let px = ui.sc_px(if size > 0 { size } else { 8 })
+    if ui.stack.len() > 0 {
+        let li = ui.stack.len() - 1
+        if ui.stack[li].dir is .VBox {
+            ui.stack[li].cur_y = std.i32.saturating_add(ui.stack[li].cur_y, px)
+        } else {
+            ui.stack[li].cur_x = std.i32.saturating_add(ui.stack[li].cur_x, px)
+        }
+    }
+}
+
+pub fn Ui.spacer_flex(mut ui: Ui, reserve_tail: i32) {
+    let rt = ui.sc_px(max_i32(reserve_tail, 0))
+    if ui.stack.len() > 0 {
+        let li = ui.stack.len() - 1
+        let lb = ui.stack[li].bounds
+        let lpad = ui.stack[li].pad
+        if ui.stack[li].dir is .HBox {
+            let tx64 = lb.x.to_i64() + lb.w.to_i64() - lpad.to_i64() - rt.to_i64()
+            let tx = clamp_i64_to_i32(tx64)
+            if tx > ui.stack[li].cur_x {
+                ui.stack[li].cur_x = tx
+            }
+        } else {
+            let ty64 = lb.y.to_i64() + lb.h.to_i64() - lpad.to_i64() - rt.to_i64()
+            let ty = clamp_i64_to_i32(ty64)
+            if ty > ui.stack[li].cur_y {
+                ui.stack[li].cur_y = ty
+            }
+        }
+    }
+}
+
+pub fn Ui.divider(mut ui: Ui, mut px: [u32]) {
+    if ui.stack.len() == 0 {
+        return
+    }
+    let is_hbox = ui.stack[ui.stack.len() - 1].dir is .HBox
+    let t = ui.scale()
+    let r = if is_hbox { alloc_rect_px(mut ui, t, 0) } else { alloc_rect_px(mut ui, 0, t) }
+    let hairline = ui.theme.hairline
+    if is_hbox {
+        u_vline(mut ui, mut px, r.x, r.y, r.h, hairline, t)
+    } else {
+        u_hline(mut ui, mut px, r.x, r.y, r.w, hairline, t)
+    }
+    let _ = add_node(mut ui, "", "", .Divider, r, false)
+}
+
+pub fn Ui.measure_text_w(ui: Ui, text: str) -> i32 {
+    let sc = ui.scale()
+    (kbit.font.text_width(text, sc) + sc - 1) / sc
+}
+
+pub fn Ui.measure_button_w(ui: Ui, label: str) -> i32 {
+    ui.measure_text_w(label) + 20
+}
+
+pub fn Ui.measure_badge_w(ui: Ui, text: str) -> i32 {
+    ui.measure_text_w(text) + 14
+}
+
+pub fn Ui.available_rect(ui: Ui) -> kbit.types.Rect {
+    if ui.stack.len() == 0 {
+        return kbit.types.RECT_ZERO
+    }
+    let li = ui.stack.len() - 1
+    let lb = ui.stack[li].bounds
+    let lpad = ui.stack[li].pad
+    let lcx = ui.stack[li].cur_x
+    let lcy = ui.stack[li].cur_y
+    let aw = clamp_i64(lb.x.to_i64() + lb.w.to_i64() - lpad.to_i64() - lcx.to_i64(), 0, (std.i32.MAX / 2).to_i64()).to_i32()
+    let ah = clamp_i64(lb.y.to_i64() + lb.h.to_i64() - lpad.to_i64() - lcy.to_i64(), 0, (std.i32.MAX / 2).to_i64()).to_i32()
+    kbit.types.Rect.new(lcx, lcy, aw, ah)
+}
+
+pub fn Ui.remaining_w(ui: Ui) -> i32 {
+    ui.available_rect().w / ui.scale()
+}
+
+pub fn Ui.remaining_h(ui: Ui) -> i32 {
+    ui.available_rect().h / ui.scale()
+}
+
+pub fn Ui.alloc_rect(mut ui: Ui, w: i32, h: i32) -> kbit.types.Rect {
+    let w_px = if w > 0 { ui.sc_px(w) } else { 0 }
+    let h_px = if h > 0 { ui.sc_px(h) } else { 0 }
+    alloc_rect_px(mut ui, w_px, h_px)
+}
+
+pub fn Ui.register_custom(mut ui: Ui, id: str, label: str, r: kbit.types.Rect, interactive: bool) -> (i32, bool, bool) {
+    let a = interact(mut ui, id, label, .Custom, r, interactive, false, true)
+    (a.node_idx, a.clicked, a.hovered)
+}

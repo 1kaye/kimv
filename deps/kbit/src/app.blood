@@ -1,0 +1,567 @@
+namespace kbit.app
+
+pub struct AppConfig {
+    pub app_id: str = "kbit-app",
+    pub title: str = "kbit",
+    pub init_w: i32 = 1020,
+    pub init_h: i32 = 640,
+    pub min_w: i32 = 480,
+    pub min_h: i32 = 320,
+    pub fullscreen: bool = false,
+    pub csd: bool = true,
+    pub clear_bg: bool = true,
+    pub esc_quits: bool = false,
+    pub enable_clipboard: bool = true,
+    pub theme: Option<kbit.types.Theme> = .None,
+}
+
+pub struct AppCtx {
+    pub win: kbit.wl.WlWindow,
+    pub ev: kbit.loop_ev.EventLoop,
+    pub title: str,
+    pending_toast_msg: str = "",
+    pending_toast_dur: i64 = 0,
+    has_pending_toast: bool = false,
+}
+
+pub fn AppCtx.quit(mut ctx: AppCtx) {
+    ctx.ev.quit()
+    ctx.win.should_close = true
+}
+
+pub fn AppCtx.mark_dirty(mut ctx: AppCtx) {
+    ctx.ev.mark_dirty()
+    ctx.win.needs_redraw = true
+}
+
+pub fn AppCtx.toast(mut ctx: AppCtx, msg: str, dur_ms: i64) {
+    ctx.pending_toast_msg = msg.clone()
+    ctx.pending_toast_dur = dur_ms
+    ctx.has_pending_toast = true
+    ctx.mark_dirty()
+}
+
+pub fn AppCtx.set_title(mut ctx: AppCtx, title: str) needs { kbit.wl.WlSys } {
+    ctx.title = title.clone()
+    ctx.win.set_title(title)
+    if ctx.win.uses_csd() {
+        ctx.mark_dirty()
+    }
+}
+
+pub fn AppCtx.trim_memory(_ctx: AppCtx) needs { kbit.wl.WlSys } {
+    kbit.wl.WlSys.malloc_trim()
+}
+
+pub fn AppCtx.now_ms(_ctx: AppCtx) -> i64 needs { kbit.wl.WlSys } {
+    kbit.wl.WlWindow.now_ms()
+}
+
+pub fn AppCtx.toggle_maximize(mut ctx: AppCtx) needs { kbit.wl.WlSys } {
+    ctx.win.toggle_maximize()
+}
+
+pub fn AppCtx.toggle_fullscreen(mut ctx: AppCtx) needs { kbit.wl.WlSys } {
+    ctx.win.toggle_fullscreen()
+}
+
+pub fn AppCtx.minimize(mut ctx: AppCtx) needs { kbit.wl.WlSys } {
+    ctx.win.set_minimized()
+}
+
+pub fn AppCtx.export_toplevel(mut ctx: AppCtx) -> Option<str> needs { kbit.wl.WlSys } {
+    ctx.win.export_toplevel()
+}
+
+pub fn AppCtx.unexport_toplevel(mut ctx: AppCtx) needs { kbit.wl.WlSys } {
+    ctx.win.unexport_toplevel()
+}
+
+pub fn AppCtx.clipboard_read(mut ctx: AppCtx, mut out: std.bytes.Bytes) -> bool needs { kbit.wl.WlSys } {
+    ctx.win.clipboard_read(mut out)
+}
+
+pub fn AppCtx.clipboard_write(mut ctx: AppCtx, utf8: str) -> bool needs { kbit.wl.WlSys } {
+    ctx.win.clipboard_set(utf8)
+}
+
+pub fn AppCtx.add_timer(mut ctx: AppCtx, delay_ms: i64, interval_ms: i64) -> i32 needs { kbit.wl.WlSys } {
+    ctx.ev.add_timer(delay_ms, interval_ms, kbit.wl.WlWindow.now_ms())
+}
+
+pub fn AppCtx.cancel_timer(mut ctx: AppCtx, id: i32) {
+    ctx.ev.cancel_timer(id)
+}
+
+pub fn AppCtx.watch_fd(mut ctx: AppCtx, fd: i32, events: i16) -> bool {
+    ctx.ev.watch_fd(fd, events)
+}
+
+pub fn AppCtx.unwatch_fd(mut ctx: AppCtx, fd: i32) {
+    ctx.ev.unwatch_fd(fd)
+}
+
+priv fn min_opt_ms(a: i64, b: i64) -> i64 {
+    if a >= 0 && b >= 0 {
+        if a < b { a } else { b }
+    } else if a >= 0 {
+        a
+    } else {
+        b
+    }
+}
+
+pub fn handle_csd_resize(mut ui: kbit.ui.Ui, mut win: kbit.wl.WlWindow) -> kbit.types.ResizeEdge needs { kbit.wl.WlSys } {
+    if !win.uses_csd() || win.is_fullscreen() || win.is_maximized() {
+        return .None
+    }
+    if !ui.mouse_in
+        || ui.active_id.len() > 0
+        || ui.scroll_drag_id.len() > 0
+        || ui.resize_id.len() > 0
+        || ui.dnd_active
+        || ui.prev_modal_active
+        || ui.prev_overlay_active
+    {
+        return .None
+    }
+    let meta = ui.canvas_meta()
+    let border = ui.sc_px(5)
+    let edge = kbit.wl.csd_resize_edge(ui.mouse_x, ui.mouse_y, meta.w, meta.h, border)
+    if !(edge is .None) {
+        ui.cursor_val = kbit.wl.csd_resize_cursor(edge)
+        if ui.mouse_pressed_l {
+            win.start_resize(edge)
+            ui.mouse_pressed_l = false
+            ui.mouse_pressed_mask &= kbit.types.btn_bit(kbit.types.BTN_LEFT) ^ std.u32.MAX
+        }
+    }
+    edge
+}
+
+pub fn handle_csd(mut ui: kbit.ui.Ui, mut px: [u32], mut ctx: AppCtx) needs { kbit.wl.WlSys } {
+    if !ctx.win.uses_csd() || ctx.win.is_fullscreen() {
+        return
+    }
+    let edge = handle_csd_resize(mut ui, mut ctx.win)
+    match ui.csd_titlebar(mut px, ctx.title, ctx.win.is_maximized()) {
+        .Close => ctx.quit(),
+        .Maximize => ctx.toggle_maximize(),
+        .Minimize => ctx.minimize(),
+        .Move => ctx.win.start_move(),
+        .None => {},
+    }
+    if !(edge is .None) {
+        ui.cursor_val = kbit.wl.csd_resize_cursor(edge)
+    }
+}
+
+priv fn is_paste_key(ui: kbit.ui.Ui) -> bool {
+    if !ui.has_key || ui.key_consumed {
+        return false
+    }
+    let ctrl = (ui.key_mods & kbit.types.MOD_CTRL) != 0
+        && (ui.key_mods & (kbit.types.MOD_ALT | kbit.types.MOD_LOGO)) == 0
+    let shift = (ui.key_mods & kbit.types.MOD_SHIFT) != 0
+        && (ui.key_mods & (kbit.types.MOD_CTRL | kbit.types.MOD_ALT | kbit.types.MOD_LOGO)) == 0
+    let k_v_lo: u32 = 'v'
+    let k_v_hi: u32 = 'V'
+    let k_ins: u32 = 0xFF63
+    (ctrl && (ui.key_sym == k_v_lo || ui.key_sym == k_v_hi)) || (shift && ui.key_sym == k_ins)
+}
+
+priv fn sync_clipboard_before_draw(
+    mut ui: kbit.ui.Ui,
+    mut win: kbit.wl.WlWindow,
+    mut clip_buf: std.bytes.Bytes,
+) needs { kbit.wl.WlSys } {
+    if !is_paste_key(ui) {
+        return
+    }
+    if win.clipboard_read(mut clip_buf) {
+        let txt = (try clip_buf.to_str()).ok() ?? ""
+        ui.set_clipboard_in(txt)
+    }
+}
+
+priv fn sync_clipboard_after_draw(mut ui: kbit.ui.Ui, mut win: kbit.wl.WlWindow) needs { kbit.wl.WlSys } {
+    if !ui.take_clipboard_dirty() {
+        return
+    }
+    let txt = (try ui.clipboard_out.to_str()).ok() ?? ""
+    let _ = win.clipboard_set(txt)
+}
+
+priv fn compute_loop_wait(
+    ev: kbit.loop_ev.EventLoop,
+    win: kbit.wl.WlWindow,
+    ui: kbit.ui.Ui,
+    now_ms: i64,
+) -> i32 {
+    let can_draw = win.can_draw()
+    let want_draw = win.configured && (win.needs_redraw || ui.wants_redraw() || ev.dirty)
+    if want_draw && can_draw {
+        return 0
+    }
+    let rep_ms = win.repeat_timeout_ms(now_ms).to_i64()
+    let cap_ms = rep_ms
+    if can_draw {
+        let ut = ui.next_timer_ms()
+        if ut >= 0 {
+            cap_ms = min_opt_ms(cap_ms, ut)
+        }
+    }
+    ev.next_timeout_ms(now_ms, cap_ms)
+}
+
+priv fn flush_pending_toast(mut ui: kbit.ui.Ui, mut ctx: AppCtx, now_ms: i64) {
+    if ctx.has_pending_toast {
+        ui.now_ms = now_ms
+        ui.toast(ctx.pending_toast_msg, ctx.pending_toast_dur)
+        ctx.pending_toast_msg = ""
+        ctx.pending_toast_dur = 0
+        ctx.has_pending_toast = false
+    }
+}
+
+priv fn run_event_loop(
+    cfg: AppConfig,
+    move win: kbit.wl.WlWindow,
+    move ev: kbit.loop_ev.EventLoop,
+    on_event: (kbit.loop_ev.WakeEvent, mut AppCtx) -> (),
+    draw_fn: (mut kbit.ui.Ui, mut [u32], mut AppCtx) -> bool,
+) -> u8 needs { kbit.wl.WlSys } {
+    let ui = kbit.ui.Ui.new()
+    if cfg.theme is .Some(th) {
+        ui.theme = th
+    }
+    let ctx = AppCtx {
+        win,
+        ev,
+        title: cfg.title.clone(),
+    }
+    if cfg.fullscreen {
+        ctx.win.set_fullscreen()
+    }
+    ctx.ev.push_init()
+
+    let last_w: i32 = 0
+    let last_h: i32 = 0
+    let clip_buf = std.bytes.Bytes.with_capacity(4096)
+
+    while !ctx.win.should_close && ctx.ev.is_running() && !kbit.wl.WlWindow.should_stop() {
+        for i in 0u64..ctx.ev.ready_len() {
+            let item = ctx.ev.ready_at(i)
+            if ctx.ev.is_watch_alive(item.watch_id) {
+                let ev_kind = item.event
+                on_event(ev_kind, mut ctx)
+                if ctx.win.should_close || !ctx.ev.is_running() {
+                    break
+                }
+            }
+        }
+        ctx.ev.clear_ready()
+        if ctx.win.should_close || !ctx.ev.is_running() {
+            break
+        }
+
+        let now_ms = kbit.wl.WlWindow.now_ms()
+        ctx.win.repeat_tick(mut ui, now_ms)
+        flush_pending_toast(mut ui, mut ctx, now_ms)
+
+        if cfg.esc_quits
+            && ui.has_key
+            && !ui.key_consumed
+            && ui.key_sym == kbit.types.KEY_ESCAPE
+            && ui.focus_id.len() == 0
+            && !ui.prev_modal_active
+            && !ui.prev_overlay_active
+        {
+            ctx.quit()
+            break
+        }
+
+        if ctx.win.configured && (ctx.win.phys_w != last_w || ctx.win.phys_h != last_h) && ctx.win.phys_w > 0 && ctx.win.phys_h > 0 {
+            last_w = ctx.win.phys_w
+            last_h = ctx.win.phys_h
+            ctx.win.needs_redraw = true
+        }
+
+        let want_draw = ctx.win.configured && (ctx.win.needs_redraw || ui.wants_redraw() || ctx.ev.dirty)
+        if want_draw && ctx.win.can_draw() {
+            if cfg.enable_clipboard {
+                sync_clipboard_before_draw(mut ui, mut ctx.win, mut clip_buf)
+            }
+            if ctx.win.acquire_frame() is .Some(frame) {
+                let meta = kbit.types.CanvasMeta.new(frame.w, frame.h, frame.w, frame.scale)
+                let keep_running = kbit.wl.with_acquired_shm(frame) { mut px =>
+                    if cfg.clear_bg {
+                        ui.begin_frame(mut px, meta, now_ms)
+                    } else {
+                        ui.begin(meta, now_ms)
+                    }
+                    if cfg.csd {
+                        handle_csd(mut ui, mut px, mut ctx)
+                    }
+                    let px_n = px.len()
+                    let keep = draw_fn(mut ui, mut px[0..px_n], mut ctx)
+                    ui.end(mut px)
+                    keep
+                }
+                if cfg.enable_clipboard {
+                    sync_clipboard_after_draw(mut ui, mut ctx.win)
+                }
+                ctx.ev.dirty = false
+                if !keep_running || ctx.win.should_close || !ctx.ev.is_running() {
+                    ctx.quit()
+                    break
+                }
+                ctx.win.set_cursor(ui.cursor())
+                if !ctx.win.commit_frame(frame) {
+                    ctx.quit()
+                    break
+                }
+            } else if ctx.win.has_free_slot() {
+                ctx.win.needs_redraw = false
+                ctx.ev.dirty = false
+                ui.wants_redraw_flag = false
+            }
+        }
+
+        if ctx.win.should_close || !ctx.ev.is_running() || kbit.wl.WlWindow.should_stop() {
+            break
+        }
+
+        if !ctx.win.flush() {
+            break
+        }
+        let poll_now = kbit.wl.WlWindow.now_ms()
+        let timeout = compute_loop_wait(ctx.ev, ctx.win, ui, poll_now)
+        let wl_ev: i16 = kbit.loop_ev.POLLIN | (if ctx.win.has_pending_tx() { kbit.loop_ev.POLLOUT } else { 0 })
+        let po = ctx.ev.poll_step(ctx.win.fd, wl_ev, timeout)
+        if po.stop || po.wl_hangup {
+            ctx.quit()
+            break
+        }
+        if po.wl_writable {
+            if !ctx.win.flush() {
+                break
+            }
+        }
+        if po.wl_readable {
+            ctx.win.process_readable(mut ui)
+            if ctx.win.should_close {
+                break
+            }
+        }
+        let after_ms = kbit.wl.WlWindow.now_ms()
+        if ui.tick_timers(after_ms) {
+            ctx.win.needs_redraw = true
+        }
+    }
+
+    ctx.win.close()
+    ctx.ev.close_signals()
+    0
+}
+
+pub fn run_app_with(
+    cfg: AppConfig,
+    on_event: (kbit.loop_ev.WakeEvent, mut AppCtx) -> (),
+    draw_fn: (mut kbit.ui.Ui, mut [u32], mut AppCtx) -> (),
+) -> u8 needs { std.sys.Env, std.sys.Stdio, kbit.wl.WlSys } {
+    let ev = kbit.loop_ev.EventLoop.new()
+    let _ = ev.open_signals()
+    let .Some(win) = kbit.wl.WlWindow.open_with_signals(
+        cfg.app_id,
+        cfg.title,
+        cfg.init_w,
+        cfg.init_h,
+        cfg.min_w,
+        cfg.min_h,
+        ev.sig_fd,
+    ) else {
+        ev.close_signals()
+        std.sys.Stdio.eprintln("kbit: failed to connect to Wayland compositor")
+        return 1
+    }
+    run_event_loop(cfg, move win, move ev, on_event) { mut ui, mut px, mut ctx =>
+        draw_fn(mut ui, mut px, mut ctx)
+        ctx.ev.is_running() && !ctx.win.should_close
+    }
+}
+
+pub fn run_app(
+    cfg: AppConfig,
+    draw_fn: (mut kbit.ui.Ui, mut [u32]) -> bool,
+) -> u8 needs { std.sys.Env, std.sys.Stdio, kbit.wl.WlSys } {
+    let ev = kbit.loop_ev.EventLoop.new()
+    let _ = ev.open_signals()
+    let .Some(win) = kbit.wl.WlWindow.open_with_signals(
+        cfg.app_id,
+        cfg.title,
+        cfg.init_w,
+        cfg.init_h,
+        cfg.min_w,
+        cfg.min_h,
+        ev.sig_fd,
+    ) else {
+        ev.close_signals()
+        std.sys.Stdio.eprintln("kbit: failed to connect to Wayland compositor")
+        return 1
+    }
+    run_event_loop(
+        cfg,
+        move win,
+        move ev,
+        { _, _ => },
+    ) { mut ui, mut px, _ =>
+        draw_fn(mut ui, mut px)
+    }
+}
+
+test "occluded frame_cb_id keeps idle=0 without 16ms polling" {
+    let ev = kbit.loop_ev.EventLoop.new()
+    ev.dirty = false
+    let win = kbit.wl.WlWindow {
+        configured: true,
+        frame_cb_id: 99,
+        needs_redraw: true,
+    }
+    let ui = kbit.ui.Ui.new()
+    ui.wants_redraw_flag = true
+    assert compute_loop_wait(ev, win, ui, 1000) == -1
+}
+
+test "ui tick_timers drives toast expiry redraw and returns to idle=-1" {
+    let ev = kbit.loop_ev.EventLoop.new()
+    ev.dirty = false
+    let win = kbit.wl.WlWindow {
+        configured: true,
+        frame_cb_id: 0,
+        needs_redraw: false,
+    }
+    let ui = kbit.ui.Ui.new()
+    ui.now_ms = 1000
+    ui.toast("hello", 60)
+    ui.wants_redraw_flag = false
+
+    assert compute_loop_wait(ev, win, ui, 1000) == 60
+    assert !ui.tick_timers(1059)
+    assert ui.tick_timers(1060)
+    assert ui.toast_msg.len() == 0
+    assert ui.toast_until_ms == 0
+    assert ui.wants_redraw()
+    assert compute_loop_wait(ev, win, ui, 1060) == 0
+
+    ui.wants_redraw_flag = false
+    assert compute_loop_wait(ev, win, ui, 1060) == -1
+}
+
+test "clipboard bridge syncs copy out and paste in via WlWindow" {
+    provide { kbit.wl.WlSys } {
+        let sv: [i32; 2] = [-1, -1]
+        assert kbit.wl.WlSys.socketpair(mut sv) == 0
+        let win = kbit.wl.WlWindow {
+            fd: sv[0],
+            data_dev_mgr_id: 8,
+            data_dev_mgr_ver: 3,
+            data_dev_id: 9,
+            last_input_serial: 42,
+            next_id: 20,
+        }
+        let ui = kbit.ui.Ui.new()
+        let clip_buf = std.bytes.Bytes.with_capacity(256)
+
+        ui.clipboard_out.clear()
+        ui.clipboard_out.push_str("copied via kbit")
+        ui.clipboard_out_dirty = true
+        sync_clipboard_after_draw(mut ui, mut win)
+        assert !ui.clipboard_out_dirty
+        assert win.data_source_id != 0
+
+        ui.key('a', 0, "a")
+        sync_clipboard_before_draw(mut ui, mut win, mut clip_buf)
+        assert ui.clipboard_in.len() == 0
+
+        ui.key('v', kbit.types.MOD_CTRL, "")
+        sync_clipboard_before_draw(mut ui, mut win, mut clip_buf)
+        let pasted = (try ui.clipboard_in.to_str()).ok() ?? ""
+        assert pasted == "copied via kbit"
+
+        ui.clipboard_in.clear()
+        ui.key(0xFF63, kbit.types.MOD_SHIFT, "")
+        sync_clipboard_before_draw(mut ui, mut win, mut clip_buf)
+        let pasted2 = (try ui.clipboard_in.to_str()).ok() ?? ""
+        assert pasted2 == "copied via kbit"
+
+        win.close()
+        let _ = kbit.wl.WlSys.close_fd(sv[1])
+    }
+}
+
+test "acquire_frame failure with free slot does not spin at timeout=0" {
+    provide { kbit.wl.WlSys } {
+        let ev = kbit.loop_ev.EventLoop.new()
+        let win = kbit.wl.WlWindow {
+            configured: true,
+            phys_w: 20000,
+            phys_h: 640,
+            needs_redraw: true,
+        }
+        let ui = kbit.ui.Ui.new()
+        assert win.can_draw()
+        assert win.acquire_frame() is .None
+        assert win.has_free_slot()
+        win.needs_redraw = false
+        ev.dirty = false
+        ui.wants_redraw_flag = false
+        assert compute_loop_wait(ev, win, ui, 1000) == -1
+    }
+}
+
+test "app_config defaults preserve compatibility" {
+    let cfg = AppConfig {
+        app_id: "sample",
+        title: "Sample",
+        init_w: 640,
+        init_h: 480,
+        min_w: 320,
+        min_h: 200,
+    }
+    assert cfg.csd
+    assert cfg.clear_bg
+    assert !cfg.fullscreen
+    assert !cfg.esc_quits
+    assert cfg.enable_clipboard
+    assert cfg.theme is .None
+}
+
+test "set_title marks dirty only when csd is active" {
+    provide { kbit.wl.WlSys } {
+        let sv: [i32; 2] = [-1, -1]
+        assert kbit.wl.WlSys.socketpair(mut sv) == 0
+        let win = kbit.wl.WlWindow {
+            fd: sv[0],
+            toplevel_id: 12,
+            uses_csd_flag: false,
+            needs_redraw: false,
+        }
+        let ev = kbit.loop_ev.EventLoop.new()
+        ev.dirty = false
+        let ctx = AppCtx { win, ev, title: "old" }
+
+        ctx.set_title("ssd title")
+        assert !ctx.ev.dirty && !ctx.win.needs_redraw
+
+        ctx.win.uses_csd_flag = true
+        ctx.set_title("csd title")
+        assert ctx.ev.dirty && ctx.win.needs_redraw
+
+        ctx.trim_memory()
+        assert ctx.now_ms() >= 0
+
+        ctx.win.close()
+        let _ = kbit.wl.WlSys.close_fd(sv[1])
+    }
+}

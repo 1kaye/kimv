@@ -1,0 +1,409 @@
+namespace kbit.loop_ev
+
+pub const POLLIN: i16 = 0x0001
+pub const POLLOUT: i16 = 0x0004
+pub const POLLERR: i16 = 0x0008
+pub const POLLHUP: i16 = 0x0010
+pub const POLLNVAL: i16 = 0x0020
+
+const MAX_TIMERS: u64 = 32
+const MAX_POLL_FDS: u64 = 200
+const MAX_READY_EVENTS: u64 = 256
+
+@derive(Copy, Eq)
+pub enum WakeEvent {
+    Init,
+    Timer(i32),
+    Fd(i32, i16),
+    Sigchld,
+}
+
+@derive(Copy)
+priv struct TimerSlot {
+    active: bool = false,
+    id: i32 = 0,
+    due_ms: i64 = 0,
+    interval_ms: i64 = 0,
+}
+
+@derive(Copy)
+priv struct FdWatch {
+    id: u64 = 0,
+    fd: i32 = -1,
+    events: i16 = 0,
+}
+
+@derive(Copy)
+pub struct ReadyItem {
+    pub event: WakeEvent,
+    pub watch_id: u64,
+}
+
+@derive(Copy)
+pub struct PollOutcome {
+    pub wl_readable: bool = false,
+    pub wl_writable: bool = false,
+    pub wl_hangup: bool = false,
+    pub stop: bool = false,
+    pub ready_count: u64 = 0,
+}
+
+pub struct EventLoop {
+    timers: [TimerSlot; 32] = [TimerSlot {}; 32],
+    next_timer_id: i32 = 1,
+    fds: Vec<FdWatch> = [],
+    next_watch_id: u64 = 1,
+    pub sig_fd: i32 = -1,
+    pub running: bool = true,
+    pub dirty: bool = true,
+    pub stop_signaled: bool = false,
+    poll_fds: [i32; 200] = [-1; 200],
+    poll_ev: [i16; 200] = [0; 200],
+    poll_rev: [i16; 200] = [0; 200],
+    snap_id: [u64; 192] = [0; 192],
+    snap_fd: [i32; 192] = [-1; 192],
+    ready: Vec<ReadyItem> = [],
+}
+
+pub fn EventLoop.new() -> EventLoop {
+    EventLoop {
+        fds: Vec.with_capacity<FdWatch>(16),
+        ready: Vec.with_capacity<ReadyItem>(32),
+    }
+}
+
+pub fn EventLoop.open_signals(mut ev: EventLoop) -> bool needs { kbit.wl.WlSys } {
+    if ev.sig_fd >= 0 {
+        return true
+    }
+    let sfd = kbit.wl.WlSys.signals_open()
+    if sfd < 0 {
+        return false
+    }
+    ev.sig_fd = sfd
+    true
+}
+
+pub fn EventLoop.close_signals(mut ev: EventLoop) needs { kbit.wl.WlSys } {
+    if ev.sig_fd >= 0 {
+        kbit.wl.WlSys.signals_close(ev.sig_fd)
+        ev.sig_fd = -1
+    }
+}
+
+pub fn EventLoop.quit(mut ev: EventLoop) {
+    ev.running = false
+}
+
+pub fn EventLoop.mark_dirty(mut ev: EventLoop) {
+    ev.dirty = true
+}
+
+pub fn EventLoop.is_running(ev: EventLoop) -> bool {
+    ev.running && !ev.stop_signaled
+}
+
+pub fn EventLoop.add_timer(mut ev: EventLoop, delay_ms: i64, interval_ms: i64, now_ms: i64) -> i32 {
+    if delay_ms < 0 {
+        return -1
+    }
+    for i in 0u64..MAX_TIMERS {
+        if ev.timers[i].active {
+            continue
+        }
+        let id = if ev.next_timer_id > 0 { ev.next_timer_id } else { 1 }
+        ev.next_timer_id = if id == std.i32.MAX { 1 } else { id + 1 }
+        ev.timers[i] = TimerSlot {
+            active: true,
+            id,
+            due_ms: std.i64.saturating_add(now_ms, delay_ms),
+            interval_ms: if interval_ms > 0 { interval_ms } else { 0 },
+        }
+        return id
+    }
+    -1
+}
+
+pub fn EventLoop.cancel_timer(mut ev: EventLoop, timer_id: i32) {
+    if timer_id <= 0 {
+        return
+    }
+    for i in 0u64..MAX_TIMERS {
+        if ev.timers[i].active && ev.timers[i].id == timer_id {
+            ev.timers[i].active = false
+            ev.timers[i].id = 0
+            return
+        }
+    }
+}
+
+pub fn EventLoop.watch_fd(mut ev: EventLoop, fd: i32, events: i16) -> bool {
+    if fd < 0 {
+        return false
+    }
+    for i in 0u64..ev.fds.len() {
+        if ev.fds[i].fd == fd {
+            let wid = ev.next_watch_id
+            ev.next_watch_id = ev.next_watch_id.wrapping_add(1)
+            if ev.next_watch_id == 0 {
+                ev.next_watch_id = 1
+            }
+            ev.fds[i].id = wid
+            ev.fds[i].events = events
+            return true
+        }
+    }
+    if ev.fds.len() >= kbit.types.LOOP_MAX_FDS {
+        return false
+    }
+    let wid = ev.next_watch_id
+    ev.next_watch_id = ev.next_watch_id.wrapping_add(1)
+    if ev.next_watch_id == 0 {
+        ev.next_watch_id = 1
+    }
+    ev.fds.push(FdWatch { id: wid, fd, events })
+    true
+}
+
+pub fn EventLoop.unwatch_fd(mut ev: EventLoop, fd: i32) {
+    if fd < 0 {
+        return
+    }
+    for i in 0u64..ev.fds.len() {
+        if ev.fds[i].fd == fd {
+            let last = ev.fds.len() - 1
+            if i != last {
+                ev.fds[i] = ev.fds[last]
+            }
+            ev.fds.truncate(last)
+            return
+        }
+    }
+}
+
+pub fn EventLoop.is_watch_alive(ev: EventLoop, watch_id: u64) -> bool {
+    if watch_id == 0 {
+        return true
+    }
+    for i in 0u64..ev.fds.len() {
+        if ev.fds[i].id == watch_id {
+            return true
+        }
+    }
+    false
+}
+
+pub fn EventLoop.next_timeout_ms(ev: EventLoop, now_ms: i64, cap_ms: i64) -> i32 {
+    let best: i64 = if cap_ms >= 0 { cap_ms } else { -1 }
+    for i in 0u64..MAX_TIMERS {
+        if !ev.timers[i].active {
+            continue
+        }
+        let rem = std.i64.saturating_sub(ev.timers[i].due_ms, now_ms)
+        let r: i64 = if rem <= 0 { 0 } else { rem }
+        if best < 0 || r < best {
+            best = r
+        }
+    }
+    if best < 0 {
+        -1
+    } else if best > std.i32.MAX.to_i64() {
+        std.i32.MAX
+    } else {
+        best.to_i32()
+    }
+}
+
+pub fn EventLoop.ready_len(ev: EventLoop) -> u64 {
+    ev.ready.len()
+}
+
+pub fn EventLoop.ready_at(ev: EventLoop, idx: u64) -> ReadyItem {
+    ev.ready[idx]
+}
+
+pub fn EventLoop.clear_ready(mut ev: EventLoop) {
+    ev.ready.clear()
+}
+
+pub fn EventLoop.push_init(mut ev: EventLoop) {
+    push_ready(mut ev, ReadyItem { event: .Init, watch_id: 0 })
+}
+
+priv fn push_ready(mut ev: EventLoop, item: ReadyItem) {
+    if ev.ready.len() < MAX_READY_EVENTS {
+        ev.ready.push(item)
+    }
+}
+
+pub fn EventLoop.collect_due_timers(mut ev: EventLoop, now_ms: i64) {
+    for i in 0u64..MAX_TIMERS {
+        if !ev.timers[i].active {
+            continue
+        }
+        if now_ms < ev.timers[i].due_ms {
+            continue
+        }
+        let tid = ev.timers[i].id
+        if ev.timers[i].interval_ms > 0 {
+            ev.timers[i].due_ms = std.i64.saturating_add(now_ms, ev.timers[i].interval_ms)
+        } else {
+            ev.timers[i].active = false
+            ev.timers[i].id = 0
+        }
+        push_ready(mut ev, ReadyItem { event: .Timer(tid), watch_id: 0 })
+    }
+}
+
+pub fn EventLoop.poll_step(mut ev: EventLoop, wl_fd: i32, wl_events: i16, timeout_ms: i32) -> PollOutcome needs { kbit.wl.WlSys } {
+    ev.ready.clear()
+    let out = PollOutcome {}
+    let nfds: u64 = 0
+    let wl_idx: i64 = -1
+    let sig_idx: i64 = -1
+
+    if wl_fd >= 0 {
+        wl_idx = nfds.to_i64()
+        ev.poll_fds[nfds] = wl_fd
+        ev.poll_ev[nfds] = wl_events
+        ev.poll_rev[nfds] = 0
+        nfds += 1
+    }
+    if ev.sig_fd >= 0 {
+        sig_idx = nfds.to_i64()
+        ev.poll_fds[nfds] = ev.sig_fd
+        ev.poll_ev[nfds] = POLLIN
+        ev.poll_rev[nfds] = 0
+        nfds += 1
+    }
+    let custom_base = nfds
+    let max_custom = MAX_POLL_FDS - nfds
+    let snap_n = if ev.fds.len() < max_custom { ev.fds.len() } else { max_custom }
+    if snap_n > kbit.types.LOOP_MAX_FDS {
+        snap_n = kbit.types.LOOP_MAX_FDS
+    }
+    for i in 0u64..snap_n {
+        ev.snap_id[i] = ev.fds[i].id
+        ev.snap_fd[i] = ev.fds[i].fd
+        ev.poll_fds[nfds] = ev.fds[i].fd
+        ev.poll_ev[nfds] = ev.fds[i].events
+        ev.poll_rev[nfds] = 0
+        nfds += 1
+    }
+
+    let pr = kbit.wl.WlSys.poll_fds(ev.poll_fds, ev.poll_ev, mut ev.poll_rev, nfds, timeout_ms)
+    if pr < 0 {
+        ev.running = false
+        out.stop = true
+        return out
+    }
+
+    if pr > 0 && sig_idx >= 0 {
+        let rev = ev.poll_rev[sig_idx.to_u64()]
+        if (rev & POLLIN) != 0 {
+            let bits = kbit.wl.WlSys.signals_drain(ev.sig_fd)
+            if (bits & 1) != 0 {
+                ev.stop_signaled = true
+                ev.running = false
+                out.stop = true
+            }
+            if (bits & 2) != 0 {
+                push_ready(mut ev, ReadyItem { event: .Sigchld, watch_id: 0 })
+            }
+        }
+    }
+
+    if pr > 0 && wl_idx >= 0 {
+        let rev = ev.poll_rev[wl_idx.to_u64()]
+        out.wl_readable = (rev & POLLIN) != 0
+        out.wl_writable = (rev & POLLOUT) != 0
+        if (rev & (POLLERR | POLLHUP | POLLNVAL)) != 0 && !out.wl_readable {
+            out.wl_hangup = true
+        }
+    }
+
+    if pr > 0 {
+        for i in 0u64..snap_n {
+            let rev = ev.poll_rev[custom_base + i]
+            if rev != 0 {
+                push_ready(mut ev, ReadyItem {
+                    event: .Fd(ev.snap_fd[i], rev),
+                    watch_id: ev.snap_id[i],
+                })
+            }
+        }
+    }
+
+    ev.collect_due_timers(kbit.wl.WlSys.monotonic_ms())
+    out.ready_count = ev.ready.len()
+    out
+}
+
+test "event loop timers fire cancel saturate and wrap id" {
+    let ev = EventLoop.new()
+    let t1 = ev.add_timer(10, 0, 1000)
+    let t2 = ev.add_timer(25, 50, 1000)
+    let t3 = ev.add_timer(std.i64.MAX, 0, 1000)
+    assert t1 == 1 && t2 == 2 && t3 == 3
+    assert ev.next_timeout_ms(1000, -1) == 10
+    assert ev.next_timeout_ms(1005, 3) == 3
+
+    ev.cancel_timer(t3)
+    ev.collect_due_timers(1010)
+    assert ev.ready_len() == 1
+    assert ev.ready_at(0).event == .Timer(t1)
+
+    ev.ready.clear()
+    ev.collect_due_timers(1025)
+    assert ev.ready_len() == 1
+    assert ev.ready_at(0).event == .Timer(t2)
+    assert ev.next_timeout_ms(1025, -1) == 50
+
+    ev.next_timer_id = std.i32.MAX
+    let tmax = ev.add_timer(5, 0, 2000)
+    let twrap = ev.add_timer(5, 0, 2000)
+    assert tmax == std.i32.MAX && twrap == 1
+}
+
+test "event loop watches pipe fd and guards stale unwatch" {
+    provide { kbit.wl.WlSys } {
+        let p: [i32; 2] = [-1, -1]
+        assert kbit.wl.WlSys.pipe2(mut p) == 0
+        let ev = EventLoop.new()
+        assert ev.watch_fd(p[0], POLLIN)
+        let msg: [u8; 2] = [104, 105]
+        assert kbit.wl.WlSys.write_fd(p[1], msg) == 2
+
+        let po = ev.poll_step(-1, 0, 50)
+        assert po.ready_count == 1
+        let item = ev.ready_at(0)
+        assert ev.is_watch_alive(item.watch_id)
+        if item.event is .Fd(fd, rev) {
+            assert fd == p[0] && (rev & POLLIN) != 0
+            let buf: [u8; 8] = [0; 8]
+            assert kbit.wl.WlSys.read_fd(fd, mut buf) == 2
+        } else {
+            assert false
+        }
+
+        ev.unwatch_fd(p[0])
+        assert !ev.is_watch_alive(item.watch_id)
+        let _ = kbit.wl.WlSys.close_fd(p[0])
+        let _ = kbit.wl.WlSys.close_fd(p[1])
+    }
+}
+
+test "event loop signalfd wakes immediately on queued sigterm without race" {
+    provide { kbit.wl.WlSys } {
+        let ev = EventLoop.new()
+        assert ev.open_signals()
+        let _ = kbit.wl.WlSys.raise_term()
+        let t0 = kbit.wl.WlSys.monotonic_ms()
+        let po = ev.poll_step(-1, 0, 1000)
+        let dt = kbit.wl.WlSys.monotonic_ms() - t0
+        assert po.stop
+        assert !ev.is_running()
+        assert dt < 250
+        ev.close_signals()
+    }
+}

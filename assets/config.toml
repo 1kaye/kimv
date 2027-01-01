@@ -10,13 +10,13 @@ drag_and_drop = true
 # Set to false to disable open_dialog and leave <Ctrl+o> unbound
 file_dialog = true
 
-# Open the Ctrl+O file chooser as a floating modal dialog attached to kimv via xdg-foreign-v2 (default: true)
-# Set to false to open it unparented/non-modal so tiling compositors tile it as a regular window
+# Open the Ctrl+O file chooser as a floating dialog when supported (default: true)
+# Set to false to open it unparented so tiling compositors tile it as a regular window
 file_dialog_floating = true
 
-# When opening a single photo, automatically load sibling images in the same
-# folder so Left/Right arrow keys can step to previous/next photos (default: false)
-browse_directory = false
+# When opening a single image, load sibling images in the same directory
+# to enable prev/next navigation across them (default: true)
+browse_directory = true
 
 # Background color: 6-digit hex RGB (e.g. "000000", "1e1e2e") or "checks" (checkerboard)
 background = "000000"
@@ -46,7 +46,7 @@ recursively = false
 # Print remaining open file paths to stdout on exit (default: false)
 list_files_at_exit = false
 
-# Slideshow interval in seconds (0 = disabled)
+# Slideshow interval in seconds (0 = disabled, supports fractional seconds)
 slideshow_duration = 0
 
 # Show the status overlay bar on startup (default: false)

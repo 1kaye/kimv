@@ -1,0 +1,491 @@
+namespace image
+
+priv const TGA_HEADER_BYTES: u64 = 18
+priv const TGA_FOOTER_BYTES: u64 = 26
+priv const TGA_EXTENSION_BYTES: u64 = 495
+priv const TGA_COLOR_CORRECTION_BYTES: u64 = 2048
+priv const TGA_POSTAGE_HEADER_BYTES: u64 = 2
+priv const TGA_DEV_ENTRY_BYTES: u64 = 10
+priv const TGA_SIGNATURE: [u8] = b"TRUEVISION-XFILE.\x00"
+
+/// Output channel layout written by [[tga_encode]].
+@derive(Eq, Show, Copy)
+pub enum TgaColor { Gray, Rgb, Rgba }
+
+/// Raster compression mode written by [[tga_encode]].
+@derive(Eq, Show, Copy)
+pub enum TgaCompression { Uncompressed, Rle }
+
+/// First-pixel row origin written by [[tga_encode]].
+@derive(Eq, Show, Copy)
+pub enum TgaOrigin { BottomLeft, TopLeft }
+
+/// Encoder options for [[tga_encode]].
+@derive(Eq, Show, Copy)
+pub struct TgaEncodeOptions {
+    pub color: TgaColor = .Rgba,
+    pub compression: TgaCompression = .Uncompressed,
+    pub origin: TgaOrigin = .BottomLeft,
+}
+
+@derive(Eq, Show, Copy)
+priv enum TgaKind { ColorMapped, TrueColor, Gray }
+
+@derive(Eq, Show, Copy)
+priv enum TgaAlphaBits { Absent, Unused, Present }
+
+@derive(Eq, Show, Copy)
+priv enum TgaAlphaMode { Opaque, Straight, Premultiplied }
+
+@derive(Copy)
+priv struct TgaLayout {
+    priv header: Header,
+    priv color_map_at: u64,
+    priv data_at: u64,
+    priv limit: u64,
+    priv color_map_first: u32,
+    priv color_map_len: u32,
+    priv kind: TgaKind,
+    priv color_map_bits: u8,
+    priv pixel_depth: u8,
+    priv descriptor: u8,
+    priv unit: u8,
+    priv rle: bool,
+    priv alpha_mode: TgaAlphaMode,
+}
+
+/// Returns the start offset of the 26-byte TGA 2.0 footer when `data` ends with its signature.
+priv fn tga_footer_start(data: [u8]) -> Option<u64> {
+    if data.len() < TGA_FOOTER_BYTES { return .None }
+    let start = data.len() - TGA_FOOTER_BYTES
+    if std.bytes.eq(data[start + 8..data.len()], TGA_SIGNATURE) { .Some(start) } else { .None }
+}
+
+priv fn tga_ranges_overlap(a_at: u64, a_len: u64, b_at: u64, b_len: u64) -> bool {
+    a_len > 0 && b_len > 0 && a_at < b_at + b_len && b_at < a_at + a_len
+}
+
+priv fn tga_overlaps_any(at: u64, len: u64, spans: [(u64, u64)]) -> bool {
+    for (s_at, s_len) in spans {
+        if tga_ranges_overlap(at, len, s_at, s_len) { return true }
+    }
+    false
+}
+
+priv fn tga_check_meta_span(start: u64, at: u64, len: u64, limit: u64) -> u64 fails { Error } {
+    if at < TGA_HEADER_BYTES || at > start || len > start - at { fail .Malformed }
+    if at < limit { at } else { limit }
+}
+
+/// Validates TGA 2.0 footer metadata regions (extension area, its secondary tables, and the
+/// developer directory and fields) and returns the earliest metadata offset as the raster ceiling.
+priv fn tga_footer_bounds(
+    data: [u8],
+    footer: Option<u64>,
+    h: u32,
+    unit: u64,
+) -> (u64, Option<TgaAlphaMode>) fails { Error } {
+    let .Some(start) = footer else { return (data.len(), .None) }
+    if start < TGA_HEADER_BYTES { fail .Malformed }
+    let limit = start
+    let ext = le32(data, start).to_u64()
+    let dev = le32(data, start + 4).to_u64()
+    let spans: [(u64, u64); 4] = [(0, 0), (0, 0), (0, 0), (0, 0)]
+    let mode: Option<TgaAlphaMode> = .None
+    if ext != 0 {
+        limit = tga_check_meta_span(start, ext, TGA_EXTENSION_BYTES, limit)?
+        if le16(data, ext).to_u64() != TGA_EXTENSION_BYTES { fail .Malformed }
+        spans[0] = (ext, TGA_EXTENSION_BYTES)
+
+        let cc_off = le32(data, ext + 482).to_u64()
+        if cc_off != 0 {
+            limit = tga_check_meta_span(start, cc_off, TGA_COLOR_CORRECTION_BYTES, limit)?
+            if tga_overlaps_any(cc_off, TGA_COLOR_CORRECTION_BYTES, spans) { fail .Malformed }
+            spans[1] = (cc_off, TGA_COLOR_CORRECTION_BYTES)
+        }
+        let postage_off = le32(data, ext + 486).to_u64()
+        if postage_off != 0 {
+            limit = tga_check_meta_span(start, postage_off, TGA_POSTAGE_HEADER_BYTES, limit)?
+            let pw = data[postage_off].to_u64()
+            let ph = data[postage_off + 1].to_u64()
+            let postage_len = TGA_POSTAGE_HEADER_BYTES + pw * ph * unit
+            limit = tga_check_meta_span(start, postage_off, postage_len, limit)?
+            if tga_overlaps_any(postage_off, postage_len, spans) { fail .Malformed }
+            spans[2] = (postage_off, postage_len)
+        }
+        let scanline_off = le32(data, ext + 490).to_u64()
+        if scanline_off != 0 {
+            let scanline_len = h.to_u64() * 4
+            limit = tga_check_meta_span(start, scanline_off, scanline_len, limit)?
+            if tga_overlaps_any(scanline_off, scanline_len, spans) { fail .Malformed }
+            spans[3] = (scanline_off, scanline_len)
+        }
+        let parsed: TgaAlphaMode = match data[ext + 494] {
+            0 | 1 => .Opaque,
+            2 | 3 => .Straight,
+            4 => .Premultiplied,
+            _ => fail .Unsupported,
+        }
+        mode = .Some(parsed)
+    }
+    if dev != 0 {
+        limit = tga_check_meta_span(start, dev, 2, limit)?
+        let tags = le16(data, dev).to_u64()
+        let dev_len = 2 + tags * TGA_DEV_ENTRY_BYTES
+        limit = tga_check_meta_span(start, dev, dev_len, limit)?
+        if tga_overlaps_any(dev, dev_len, spans) { fail .Malformed }
+        for i in 0..tags {
+            let entry = dev + 2 + i * TGA_DEV_ENTRY_BYTES
+            let field_off = le32(data, entry + 2).to_u64()
+            let field_len = le32(data, entry + 6).to_u64()
+            if field_len > 0 {
+                limit = tga_check_meta_span(start, field_off, field_len, limit)?
+                if tga_ranges_overlap(field_off, field_len, dev, dev_len)
+                    || tga_overlaps_any(field_off, field_len, spans)
+                {
+                    fail .Malformed
+                }
+            }
+        }
+    }
+    (limit, mode)
+}
+
+priv fn tga_map_entry_bytes(bits: u8) -> u64 fails { Error } {
+    match bits {
+        15 | 16 => 2,
+        24 => 3,
+        32 => 4,
+        _ => fail .Unsupported,
+    }
+}
+
+priv fn tga_color_alpha(bits: u8, attr_bits: u8) -> TgaAlphaBits fails { Error } {
+    match bits {
+        15 | 24 => {
+            if attr_bits != 0 { fail .Malformed }
+            .Absent
+        },
+        16 => {
+            if attr_bits > 1 { fail .Malformed }
+            if attr_bits == 1 { .Present } else { .Unused }
+        },
+        32 => {
+            if attr_bits != 0 && attr_bits != 8 { fail .Malformed }
+            if attr_bits == 8 { .Present } else { .Unused }
+        },
+        _ => fail .Unsupported,
+    }
+}
+
+priv fn tga_layout(data: [u8], caps: Caps) -> TgaLayout fails { Error } {
+    require(data, 0, TGA_HEADER_BYTES)?
+    let footer = tga_footer_start(data)
+    if footer is .Some(start) && start < TGA_HEADER_BYTES { fail .Malformed }
+    let id_len = data[0].to_u64()
+    let cmap_type = data[1]
+    if cmap_type > 1 { fail .Unsupported }
+    let image_type = data[2]
+    let cmap_first = le16(data, 3)
+    let cmap_len = le16(data, 5)
+    let cmap_bits = data[7]
+    let w = le16(data, 12)
+    let h = le16(data, 14)
+    let depth = data[16]
+    let descriptor = data[17]
+    if w == 0 || h == 0 { fail .Malformed }
+    // TGA 1.0 uses bits 7-6 values 01 and 10 for two-way and four-way interleaving and reserves
+    // 11; TGA 2.0 requires both bits to be zero.
+    match descriptor & 0xc0 {
+        0 => {},
+        0x40 | 0x80 => if footer is .Some(_) { fail .Malformed } else { fail .Unsupported },
+        _ => fail .Malformed,
+    }
+    let attr_bits = descriptor & 0x0f
+    let (kind, rle): (TgaKind, bool) = match image_type {
+        1 => (.ColorMapped, false),
+        2 => (.TrueColor, false),
+        3 => (.Gray, false),
+        9 => (.ColorMapped, true),
+        10 => (.TrueColor, true),
+        11 => (.Gray, true),
+        _ => fail .Unsupported,
+    }
+
+    let alpha_bits: TgaAlphaBits = match kind {
+        .ColorMapped => {
+            if cmap_type != 1 { fail .Malformed }
+            if depth != 8 && depth != 16 { fail .Unsupported }
+            tga_color_alpha(cmap_bits, attr_bits)?
+        },
+        .TrueColor => tga_color_alpha(depth, attr_bits)?,
+        .Gray => {
+            if cmap_type != 0 { fail .Malformed }
+            match depth {
+                8 => {
+                    if attr_bits != 0 { fail .Malformed }
+                    .Absent
+                },
+                16 => {
+                    if attr_bits != 0 && attr_bits != 8 { fail .Malformed }
+                    if attr_bits == 8 { .Present } else { .Unused }
+                },
+                _ => fail .Unsupported,
+            }
+        },
+    }
+    let unit: u8 = match depth {
+        8 => 1,
+        15 | 16 => 2,
+        24 => 3,
+        32 => 4,
+        _ => fail .Unsupported,
+    }
+    let (limit, footer_mode) = tga_footer_bounds(data, footer, h, unit.to_u64())?
+
+    // Per the TGA 2.0 specification, the Image ID immediately follows the 18-byte header,
+    // and the color map follows the Image ID.
+    if id_len > limit - TGA_HEADER_BYTES { fail .Malformed }
+    let map_at = TGA_HEADER_BYTES + id_len
+    let map_len = cmap_len.to_u64()
+    let map_bytes: u64 = if cmap_type == 1 {
+        if map_len == 0 { fail .Malformed }
+        if cmap_first.to_u64() + map_len > 65_536 { fail .Malformed }
+        let bytes = map_len * tga_map_entry_bytes(cmap_bits)?
+        if bytes > limit - map_at { fail .Malformed }
+        bytes
+    } else { 0 }
+    let data_at = map_at + map_bytes
+
+    let alpha_mode: TgaAlphaMode = match alpha_bits {
+        .Absent => .Opaque,
+        .Unused => footer_mode ?? .Opaque,
+        .Present => footer_mode ?? .Straight,
+    }
+    let has_alpha = alpha_mode != .Opaque
+    let channels: u8 = match kind {
+        .ColorMapped => 1,
+        .TrueColor => if has_alpha { 4 } else { 3 },
+        .Gray => if has_alpha { 2 } else { 1 },
+    }
+    let _ = pixel_bytes(w, h, caps.max_pixels)?
+    let header = new_header(.Tga, w, h, channels, has_alpha, caps)?
+    TgaLayout {
+        header,
+        color_map_at: map_at,
+        data_at,
+        limit,
+        color_map_first: cmap_first,
+        color_map_len: cmap_len,
+        kind,
+        color_map_bits: cmap_bits,
+        pixel_depth: depth,
+        descriptor,
+        unit,
+        rle,
+        alpha_mode,
+    }
+}
+
+priv fn tga_expand5(value: u32) -> u8 {
+    (value * 255 / 31).to_u8()
+}
+
+priv fn tga_finish_rgba(r: u8, g: u8, b: u8, a: u8, mode: TgaAlphaMode) -> u32 {
+    if mode == .Premultiplied {
+        if a == 0 { return rgba_word(0, 0, 0, 0) }
+        if a != 255 {
+            let av = a.to_u32()
+            let ur = (r.to_u32() * 255 + av / 2) / av
+            let ug = (g.to_u32() * 255 + av / 2) / av
+            let ub = (b.to_u32() * 255 + av / 2) / av
+            let cr: u8 = if ur > 255 { 255 } else { ur.to_u8() }
+            let cg: u8 = if ug > 255 { 255 } else { ug.to_u8() }
+            let cb: u8 = if ub > 255 { 255 } else { ub.to_u8() }
+            return rgba_word(cr, cg, cb, a)
+        }
+    }
+    rgba_word(r, g, b, a)
+}
+
+priv fn tga_decode_color(data: [u8], at: u64, bits: u8, mode: TgaAlphaMode) -> u32 fails { Error } {
+    match bits {
+        15 | 16 => {
+            let p = le16(data, at)
+            let b = tga_expand5(p & 31)
+            let g = tga_expand5((p >> 5) & 31)
+            let r = tga_expand5((p >> 10) & 31)
+            let a: u8 = if mode != .Opaque && p & 0x8000 == 0 { 0 } else { 255 }
+            tga_finish_rgba(r, g, b, a, mode)
+        },
+        24 => rgba_word(data[at + 2], data[at + 1], data[at], 255),
+        32 => {
+            let a: u8 = if mode != .Opaque { data[at + 3] } else { 255 }
+            tga_finish_rgba(data[at + 2], data[at + 1], data[at], a, mode)
+        },
+        _ => fail .Unsupported,
+    }
+}
+
+priv fn tga_pixel_rgba(data: [u8], layout: TgaLayout, at: u64) -> u32 fails { Error } {
+    let mode = layout.alpha_mode
+    match layout.kind {
+        .ColorMapped => {
+            let index = if layout.pixel_depth == 8 { data[at].to_u32() } else { le16(data, at) }
+            if index < layout.color_map_first || index - layout.color_map_first >= layout.color_map_len {
+                fail .Malformed
+            }
+            let entry_bytes = tga_map_entry_bytes(layout.color_map_bits)?
+            let entry_at = layout.color_map_at + (index - layout.color_map_first).to_u64() * entry_bytes
+            tga_decode_color(data, entry_at, layout.color_map_bits, mode)?
+        },
+        .TrueColor => tga_decode_color(data, at, layout.pixel_depth, mode)?,
+        .Gray => {
+            let g = data[at]
+            let a: u8 = if mode != .Opaque { data[at + 1] } else { 255 }
+            tga_finish_rgba(g, g, g, a, mode)
+        },
+    }
+}
+
+priv fn tga_dest_offset(k: u64, w: u64, h: u64, descriptor: u8) -> u64 {
+    let row = k / w
+    let col = k % w
+    let y = if descriptor & 0x20 != 0 { row } else { h - 1 - row }
+    let x = if descriptor & 0x10 != 0 { w - 1 - col } else { col }
+    (y * w + x) * 4
+}
+
+priv fn tga_check_rle_min(at_start: u64, limit: u64, count: u64, unit: u64) fails { Error } {
+    if at_start > limit { fail .Malformed }
+    let min_packets = (count + 127) / 128
+    if min_packets * (1 + unit) > limit - at_start { fail .Malformed }
+}
+
+priv fn tga_validate_rle(data: [u8], at_start: u64, limit: u64, count: u64, unit: u64) fails { Error } {
+    tga_check_rle_min(at_start, limit, count, unit)?
+    let at = at_start
+    let left = count
+    while left > 0 {
+        if at >= limit { fail .Malformed }
+        let tag = data[at]
+        at += 1
+        let packet = (tag & 0x7f).to_u64() + 1
+        if packet > left { fail .Malformed }
+        let need = if tag & 0x80 != 0 { unit } else { packet * unit }
+        if need > limit - at { fail .Malformed }
+        at += need
+        left -= packet
+    }
+}
+
+priv fn tga_inspect_layout(data: [u8], caps: Caps) -> TgaLayout fails { Error } {
+    let layout = tga_layout(data, caps)?
+    let count = layout.header.w.to_u64() * layout.header.h.to_u64()
+    let unit = layout.unit.to_u64()
+    if layout.rle {
+        tga_validate_rle(data, layout.data_at, layout.limit, count, unit)?
+    } else if layout.data_at > layout.limit || count * unit > layout.limit - layout.data_at {
+        fail .Malformed
+    }
+    layout
+}
+
+priv fn tga_decode_uncompressed(data: [u8], layout: TgaLayout, count: u64) -> Vec<u8> fails { Error } {
+    let unit = layout.unit.to_u64()
+    let need = count * unit
+    if layout.data_at > layout.limit || need > layout.limit - layout.data_at { fail .Malformed }
+    let pixels: Vec<u8> = Vec.filled(count * 4, 0)
+    let dst = pixels.view_of_mut()
+    let w = layout.header.w.to_u64()
+    let h = layout.header.h.to_u64()
+    let top_down = layout.descriptor & 0x20 != 0
+    let right_to_left = layout.descriptor & 0x10 != 0
+    let src_at = layout.data_at
+    for row in 0..h {
+        let y = if top_down { row } else { h - 1 - row }
+        let row_base = y * w
+        for col in 0..w {
+            let x = if right_to_left { w - 1 - col } else { col }
+            let word = tga_pixel_rgba(data, layout, src_at)?
+            std.bytes.store_u32_le_slice(mut dst, (row_base + x) * 4, word)
+            src_at += unit
+        }
+    }
+    pixels
+}
+
+priv fn tga_decode_rle(data: [u8], layout: TgaLayout, count: u64) -> Vec<u8> fails { Error } {
+    let unit = layout.unit.to_u64()
+    tga_check_rle_min(layout.data_at, layout.limit, count, unit)?
+    let pixels: Vec<u8> = Vec.filled(count * 4, 0)
+    let dst = pixels.view_of_mut()
+    let w = layout.header.w.to_u64()
+    let h = layout.header.h.to_u64()
+    let at = layout.data_at
+    let k: u64 = 0
+    while k < count {
+        if at >= layout.limit { fail .Malformed }
+        let tag = data[at]
+        at += 1
+        let packet = (tag & 0x7f).to_u64() + 1
+        if packet > count - k { fail .Malformed }
+        if tag & 0x80 != 0 {
+            if unit > layout.limit - at { fail .Malformed }
+            let word = tga_pixel_rgba(data, layout, at)?
+            at += unit
+            for j in 0..packet {
+                std.bytes.store_u32_le_slice(mut dst, tga_dest_offset(k + j, w, h, layout.descriptor), word)
+            }
+        } else {
+            let need = packet * unit
+            if need > layout.limit - at { fail .Malformed }
+            for j in 0..packet {
+                let word = tga_pixel_rgba(data, layout, at + j * unit)?
+                std.bytes.store_u32_le_slice(mut dst, tga_dest_offset(k + j, w, h, layout.descriptor), word)
+            }
+            at += need
+        }
+        k += packet
+    }
+    pixels
+}
+
+priv fn tga_decode_raster(data: [u8], layout: TgaLayout) -> Image fails { Error } {
+    let count = layout.header.w.to_u64() * layout.header.h.to_u64()
+    let pixels = if layout.rle {
+        tga_decode_rle(data, layout, count)?
+    } else {
+        tga_decode_uncompressed(data, layout, count)?
+    }
+    Image { w: layout.header.w, h: layout.header.h, pixels: move pixels }
+}
+
+/// Decodes a TGA buffer whose layout and RLE payload were already checked by [[tga_inspect]].
+priv fn tga_decode_verified(data: [u8], caps: Caps) -> Image fails { Error } {
+    let layout = tga_layout(data, caps)?
+    tga_decode_raster(data, layout)?
+}
+
+/// Validates a TGA 1.0 or 2.0 header, image ID, color map, footer/extension/developer metadata
+/// bounds, pixel budget (including [[MAX_RASTER_PIXELS]]), and raster payload framing without
+/// allocating. Palette index values are checked during [[tga_decode]].
+pub fn tga_inspect(data: [u8], caps: Caps) -> Header fails { Error } {
+    tga_inspect_layout(data, caps)?.header
+}
+
+/// Decodes a TGA 1.0 or 2.0 image into straight RGBA8, applying origin flags, palette entries and
+/// alpha (including TGA 2.0 extension alpha attributes and un-premultiplication). Validates raster
+/// framing before allocating the output buffer.
+pub fn tga_decode(data: [u8], caps: Caps) -> Image fails { Error } {
+    let layout = tga_inspect_layout(data, caps)?
+    tga_decode_raster(data, layout)?
+}
+
+/// Encodes a straight RGBA8 frame as a TGA 2.0 stream (with a trailing 26-byte footer so
+/// [[inspect]], [[probe]] and [[decode]] auto-detect it). `.Rgb` discards alpha; `.Gray` writes
+/// each pixel's red channel byte and discards green, blue and alpha without luma conversion.
+/// RLE packets stay within individual scanlines. Dimensions above 65,535 fail with `PixelLimit`.
+pub fn tga_encode(source: view Image, options: TgaEncodeOptions = TgaEncodeOptions {}) -> Vec<u8> fails { Error } {
+    tga_encode_raster(source, options)?
+}

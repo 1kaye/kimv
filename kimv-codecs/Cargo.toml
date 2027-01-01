@@ -1,7 +1,0 @@
-[package]
-name = "kimv-codecs"
-version = "0.2.0"
-edition = "2024"
-
-[dependencies]
-kbit = { git = "https://github.com/1kaye/kbit.git" }

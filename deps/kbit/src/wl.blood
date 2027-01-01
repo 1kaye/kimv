@@ -1,0 +1,3338 @@
+namespace kbit.wl
+
+@repr(transparent)
+@derive(Copy, Eq)
+pub struct ShmPtr {
+    priv raw: u64,
+}
+
+@repr(transparent)
+@derive(Copy, Eq)
+pub struct XkbHandle {
+    priv raw: u64,
+}
+
+@derive(Copy)
+pub struct AcquiredShm {
+    priv slot_idx: u8,
+    priv ptr: ShmPtr,
+    priv count: u64,
+    pub w: i32,
+    pub h: i32,
+    pub scale: i32,
+}
+
+pub extern service WlSys {
+    fn connect(path: [u8]) -> i32 = "kbit_wl_connect"
+    fn send_msg(fd: i32, data: [u8], fds: [i32]) -> i32 = "kbit_wl_send_msg"
+    fn recv_msg(fd: i32, mut data: [u8], mut fds: [i32], mut out_nfds: u32) -> i32 = "kbit_wl_recv_msg"
+    fn shm_alloc(size: u64, mut out_fd: i32) -> Option<ShmPtr> = "kbit_wl_shm_alloc"
+    fn shm_unmap(ptr: ShmPtr, size: u64) -> i32 = "kbit_wl_shm_unmap"
+    fn with_shm_u32(ptr: ShmPtr, count: u64, cb: (mut [u32]) -> bool) -> bool = "kbit_wl_with_shm_u32"
+    fn install_signals() = "kbit_wl_install_signals"
+    fn should_stop() -> i32 = "kbit_wl_should_stop"
+    fn signals_open() -> i32 = "kbit_wl_signals_open"
+    fn signals_drain(sfd: i32) -> u32 = "kbit_wl_signals_drain"
+    fn signals_close(sfd: i32) = "kbit_wl_signals_close"
+    fn malloc_trim() = "kbit_wl_malloc_trim"
+    fn poll_fds(fds: [i32], events: [i16], mut revents: [i16], count: u64, timeout_ms: i32) -> i32 = "kbit_wl_poll_fds"
+    fn poll_readable(fd: i32, timeout_ms: i32) -> i32 = "kbit_wl_poll_readable"
+    fn pipe2(mut out_fds: [i32]) -> i32 = "kbit_wl_pipe2"
+    fn socketpair(mut out_fds: [i32]) -> i32 = "kbit_wl_socketpair"
+    fn read_fd(fd: i32, mut buf: [u8]) -> i32 = "kbit_wl_read_fd"
+    fn write_fd(fd: i32, buf: [u8]) -> i32 = "kbit_wl_write_fd"
+    fn set_nonblock(fd: i32) -> i32 = "kbit_wl_set_nonblock"
+    fn memfd_from_bytes(data: [u8]) -> i32 = "kbit_wl_memfd_from_bytes"
+    fn raise_term() -> i32 = "kbit_wl_raise_term"
+    fn close_fd(fd: i32) -> i32 = "kbit_wl_close"
+    fn monotonic_ms() -> i64 = "kbit_wl_monotonic_ms"
+    fn xkb_init_fd(fd: i32, size: u32) -> Option<XkbHandle> = "kbit_xkb_init_fd"
+    fn xkb_free(handle: XkbHandle) = "kbit_xkb_free"
+    fn xkb_mods(handle: XkbHandle, dep: u32, lat: u32, lck: u32, grp: u32) -> u32 = "kbit_xkb_mods"
+    fn xkb_key(handle: XkbHandle, evdev_key: u32, mut utf8_out: [u8], mut out_len: u32) -> u32 = "kbit_xkb_key"
+    fn xkb_key_repeats(handle: XkbHandle, evdev_key: u32) -> i32 = "kbit_xkb_key_repeats"
+    fn inotify_init() -> i32 = "kbit_wl_inotify_init"
+    fn inotify_watch_file(ifd: i32, path: [u8]) -> i32 = "kbit_wl_inotify_watch_file"
+    fn inotify_rm_watch(ifd: i32, wd: i32) = "kbit_wl_inotify_rm_watch"
+    fn inotify_drain(ifd: i32) -> bool = "kbit_wl_inotify_drain"
+}
+
+const WL_POLLIN: i16 = 0x0001
+const WL_POLLOUT: i16 = 0x0004
+const WL_POLLERR: i16 = 0x0008
+const WL_POLLHUP: i16 = 0x0010
+const WL_POLLNVAL: i16 = 0x0020
+
+const WL_CLIENT_ID_MAX: u32 = 0xFEFF_FFFF
+const WL_MAX_MSG_BYTES: u64 = 4096
+const WL_MAX_RETIRED_SLOTS: u64 = 16
+const WL_MAX_OFFERS: u64 = 16
+const WL_CLIP_MAX_BYTES: u64 = 262144
+const WL_DND_MAX_BYTES: u64 = 16384
+const WL_CLIP_TIMEOUT_MS: i64 = 300
+const WL_SEND_TIMEOUT_MS: i64 = 200
+const WL_ROUNDTRIP_TIMEOUT_MS: i64 = 2000
+
+const WL_DISPLAY_ID: u32 = 1
+const WL_DISPLAY_SYNC: u32 = 0
+const WL_DISPLAY_GET_REGISTRY: u32 = 1
+const WL_DISPLAY_EVT_ERROR: u32 = 0
+const WL_DISPLAY_EVT_DELETE_ID: u32 = 1
+
+const WL_REGISTRY_BIND: u32 = 0
+const WL_REGISTRY_EVT_GLOBAL: u32 = 0
+
+const WL_COMPOSITOR_CREATE_SURFACE: u32 = 0
+const WL_COMPOSITOR_CREATE_REGION: u32 = 1
+
+const WL_REGION_DESTROY: u32 = 0
+const WL_REGION_ADD: u32 = 1
+
+const WL_SHM_CREATE_POOL: u32 = 0
+const WL_SHM_FORMAT_XRGB8888: u32 = 1
+
+const WL_SHM_POOL_CREATE_BUFFER: u32 = 0
+const WL_SHM_POOL_DESTROY: u32 = 1
+
+const WL_BUFFER_DESTROY: u32 = 0
+const WL_BUFFER_EVT_RELEASE: u32 = 0
+
+const WL_SURFACE_DESTROY: u32 = 0
+const WL_SURFACE_ATTACH: u32 = 1
+const WL_SURFACE_DAMAGE: u32 = 2
+const WL_SURFACE_FRAME: u32 = 3
+const WL_SURFACE_SET_OPAQUE_REGION: u32 = 4
+const WL_SURFACE_COMMIT: u32 = 6
+const WL_SURFACE_SET_BUFFER_SCALE: u32 = 8
+const WL_SURFACE_DAMAGE_BUFFER: u32 = 9
+const WL_SURFACE_EVT_PREFERRED_SCALE: u32 = 2
+
+const WP_VIEWPORTER_DESTROY: u32 = 0
+const WP_VIEWPORTER_GET_VIEWPORT: u32 = 1
+const WP_VIEWPORT_DESTROY: u32 = 0
+const WP_VIEWPORT_SET_DEST: u32 = 2
+
+const WP_FRAC_SCALE_MGR_DESTROY: u32 = 0
+const WP_FRAC_SCALE_MGR_GET: u32 = 1
+const WP_FRAC_SCALE_DESTROY: u32 = 0
+const WP_FRAC_SCALE_EVT_PREFERRED: u32 = 0
+
+const WP_CURSOR_SHAPE_MGR_DESTROY: u32 = 0
+const WP_CURSOR_SHAPE_MGR_GET_POINTER: u32 = 1
+const WP_CURSOR_SHAPE_DEV_DESTROY: u32 = 0
+const WP_CURSOR_SHAPE_DEV_SET_SHAPE: u32 = 1
+
+const WP_CURSOR_SHAPE_DEFAULT: u32 = 1
+const WP_CURSOR_SHAPE_POINTER: u32 = 4
+const WP_CURSOR_SHAPE_CROSSHAIR: u32 = 8
+const WP_CURSOR_SHAPE_TEXT: u32 = 9
+const WP_CURSOR_SHAPE_NOT_ALLOWED: u32 = 15
+const WP_CURSOR_SHAPE_GRAB: u32 = 16
+const WP_CURSOR_SHAPE_GRABBING: u32 = 17
+const WP_CURSOR_SHAPE_EW_RESIZE: u32 = 26
+const WP_CURSOR_SHAPE_NS_RESIZE: u32 = 27
+const WP_CURSOR_SHAPE_NESW_RESIZE: u32 = 28
+const WP_CURSOR_SHAPE_NWSE_RESIZE: u32 = 29
+const WP_CURSOR_SHAPE_COL_RESIZE: u32 = 30
+const WP_CURSOR_SHAPE_ROW_RESIZE: u32 = 31
+
+const WL_CALLBACK_EVT_DONE: u32 = 0
+
+const XDG_WM_BASE_DESTROY: u32 = 0
+const XDG_WM_BASE_GET_XDG_SURFACE: u32 = 2
+const XDG_WM_BASE_PONG: u32 = 3
+const XDG_WM_BASE_EVT_PING: u32 = 0
+
+const XDG_SURFACE_DESTROY: u32 = 0
+const XDG_SURFACE_GET_TOPLEVEL: u32 = 1
+const XDG_SURFACE_ACK_CONFIGURE: u32 = 4
+const XDG_SURFACE_EVT_CONFIGURE: u32 = 0
+
+const XDG_TOPLEVEL_DESTROY: u32 = 0
+const XDG_TOPLEVEL_SET_TITLE: u32 = 2
+const XDG_TOPLEVEL_SET_APP_ID: u32 = 3
+const XDG_TOPLEVEL_MOVE: u32 = 5
+const XDG_TOPLEVEL_RESIZE: u32 = 6
+const XDG_TOPLEVEL_SET_MIN_SIZE: u32 = 8
+const XDG_TOPLEVEL_SET_MAXIMIZED: u32 = 9
+const XDG_TOPLEVEL_UNSET_MAXIMIZED: u32 = 10
+const XDG_TOPLEVEL_SET_FULLSCREEN: u32 = 11
+const XDG_TOPLEVEL_UNSET_FULLSCREEN: u32 = 12
+const XDG_TOPLEVEL_SET_MINIMIZED: u32 = 13
+const XDG_TOPLEVEL_EVT_CONFIGURE: u32 = 0
+const XDG_TOPLEVEL_EVT_CLOSE: u32 = 1
+
+const XDG_TOPLEVEL_STATE_MAXIMIZED: u32 = 1
+const XDG_TOPLEVEL_STATE_FULLSCREEN: u32 = 2
+const XDG_TOPLEVEL_STATE_TILED_LEFT: u32 = 5
+const XDG_TOPLEVEL_STATE_TILED_RIGHT: u32 = 6
+const XDG_TOPLEVEL_STATE_TILED_TOP: u32 = 7
+const XDG_TOPLEVEL_STATE_TILED_BOTTOM: u32 = 8
+
+const ZXDG_DECO_MGR_DESTROY: u32 = 0
+const ZXDG_DECO_MGR_GET_TOPLEVEL: u32 = 1
+const ZXDG_DECO_DESTROY: u32 = 0
+const ZXDG_DECO_SET_MODE: u32 = 1
+const ZXDG_DECO_MODE_CLIENT: u32 = 1
+const ZXDG_DECO_MODE_SERVER: u32 = 2
+const ZXDG_DECO_EVT_CONFIGURE: u32 = 0
+
+const ZXDG_EXPORTER_V2_DESTROY: u32 = 0
+const ZXDG_EXPORTER_V2_EXPORT_TOPLEVEL: u32 = 1
+const ZXDG_EXPORTED_V2_DESTROY: u32 = 0
+const ZXDG_EXPORTED_V2_EVT_HANDLE: u32 = 0
+
+const WL_SEAT_GET_POINTER: u32 = 0
+const WL_SEAT_GET_KEYBOARD: u32 = 1
+const WL_SEAT_RELEASE: u32 = 3
+const WL_SEAT_EVT_CAPS: u32 = 0
+const WL_SEAT_CAP_POINTER: u32 = 1
+const WL_SEAT_CAP_KEYBOARD: u32 = 2
+
+const WL_POINTER_RELEASE: u32 = 1
+const WL_POINTER_EVT_ENTER: u32 = 0
+const WL_POINTER_EVT_LEAVE: u32 = 1
+const WL_POINTER_EVT_MOTION: u32 = 2
+const WL_POINTER_EVT_BUTTON: u32 = 3
+const WL_POINTER_EVT_AXIS: u32 = 4
+
+const WL_KEYBOARD_RELEASE: u32 = 0
+const WL_KEYBOARD_EVT_KEYMAP: u32 = 0
+const WL_KEYBOARD_EVT_LEAVE: u32 = 2
+const WL_KEYBOARD_EVT_KEY: u32 = 3
+const WL_KEYBOARD_EVT_MODS: u32 = 4
+const WL_KEYBOARD_EVT_REPEAT_INFO: u32 = 5
+
+const WL_DATA_DEV_MGR_CREATE_SOURCE: u32 = 0
+const WL_DATA_DEV_MGR_GET_DEVICE: u32 = 1
+
+const WL_DATA_DEV_SET_SELECTION: u32 = 1
+const WL_DATA_DEV_RELEASE: u32 = 2
+const WL_DATA_DEV_EVT_DATA_OFFER: u32 = 0
+const WL_DATA_DEV_EVT_ENTER: u32 = 1
+const WL_DATA_DEV_EVT_LEAVE: u32 = 2
+const WL_DATA_DEV_EVT_MOTION: u32 = 3
+const WL_DATA_DEV_EVT_DROP: u32 = 4
+const WL_DATA_DEV_EVT_SELECTION: u32 = 5
+
+const WL_DATA_OFFER_ACCEPT: u32 = 0
+const WL_DATA_OFFER_RECEIVE: u32 = 1
+const WL_DATA_OFFER_DESTROY: u32 = 2
+const WL_DATA_OFFER_FINISH: u32 = 3
+const WL_DATA_OFFER_SET_ACTIONS: u32 = 4
+const WL_DATA_OFFER_EVT_OFFER: u32 = 0
+const WL_DATA_DND_ACTION_COPY: u32 = 1
+
+const WL_DATA_SOURCE_OFFER: u32 = 0
+const WL_DATA_SOURCE_DESTROY: u32 = 1
+const WL_DATA_SOURCE_EVT_SEND: u32 = 1
+const WL_DATA_SOURCE_EVT_CANCELLED: u32 = 2
+
+const SHM_MAX_DIM: i32 = 16384
+const SHM_MAX_BYTES: u64 = 0x7FFF_FFFF
+
+pub fn cursor_to_wp_shape(c: kbit.types.Cursor) -> u32 {
+    match c {
+        .Default => WP_CURSOR_SHAPE_DEFAULT,
+        .Pointer => WP_CURSOR_SHAPE_POINTER,
+        .Text => WP_CURSOR_SHAPE_TEXT,
+        .Crosshair => WP_CURSOR_SHAPE_CROSSHAIR,
+        .NotAllowed => WP_CURSOR_SHAPE_NOT_ALLOWED,
+        .Grab => WP_CURSOR_SHAPE_GRAB,
+        .Grabbing => WP_CURSOR_SHAPE_GRABBING,
+        .EwResize => WP_CURSOR_SHAPE_EW_RESIZE,
+        .NsResize => WP_CURSOR_SHAPE_NS_RESIZE,
+        .NeswResize => WP_CURSOR_SHAPE_NESW_RESIZE,
+        .NwseResize => WP_CURSOR_SHAPE_NWSE_RESIZE,
+        .ColResize => WP_CURSOR_SHAPE_COL_RESIZE,
+        .RowResize => WP_CURSOR_SHAPE_ROW_RESIZE,
+    }
+}
+
+pub fn csd_resize_edge(x: i32, y: i32, w: i32, h: i32, border: i32) -> kbit.types.ResizeEdge {
+    if w <= 0 || h <= 0 || border <= 0 || x < 0 || y < 0 || x >= w || y >= h {
+        return .None
+    }
+    let bx = if border < w / 4 { border } else { w / 4 }
+    let by = if border < h / 4 { border } else { h / 4 }
+    if bx <= 0 || by <= 0 {
+        return .None
+    }
+    let on_l = x < bx
+    let on_r = x >= w - bx
+    let on_t = y < by
+    let on_b = y >= h - by
+    if !(on_l || on_r || on_t || on_b) {
+        return .None
+    }
+    let cx = if bx * 2 < w / 3 { bx * 2 } else { w / 3 }
+    let cy = if by * 2 < h / 3 { by * 2 } else { h / 3 }
+    let l = on_l || ((on_t || on_b) && x < cx)
+    let r = on_r || ((on_t || on_b) && x >= w - cx)
+    let t = on_t || ((on_l || on_r) && y < cy)
+    let b = on_b || ((on_l || on_r) && y >= h - cy)
+    if l && t {
+        .TopLeft
+    } else if r && t {
+        .TopRight
+    } else if l && b {
+        .BottomLeft
+    } else if r && b {
+        .BottomRight
+    } else if l {
+        .Left
+    } else if r {
+        .Right
+    } else if t {
+        .Top
+    } else if b {
+        .Bottom
+    } else {
+        .None
+    }
+}
+
+pub fn csd_resize_cursor(edge: kbit.types.ResizeEdge) -> kbit.types.Cursor {
+    match edge {
+        .Left | .Right => .EwResize,
+        .Top | .Bottom => .NsResize,
+        .TopLeft | .BottomRight => .NwseResize,
+        .TopRight | .BottomLeft => .NeswResize,
+        .None => .Default,
+    }
+}
+
+priv fn resize_edge_to_xdg(edge: kbit.types.ResizeEdge) -> u32 {
+    match edge {
+        .None => 0,
+        .Top => 1,
+        .Bottom => 2,
+        .Left => 4,
+        .TopLeft => 5,
+        .BottomLeft => 6,
+        .Right => 8,
+        .TopRight => 9,
+        .BottomRight => 10,
+    }
+}
+
+pub struct KeyRepeatState {
+    pub rate: i32 = 25,
+    pub delay: i32 = 300,
+    pub active: bool = false,
+    pub ev_key: u32 = 0,
+    pub sym: u32 = 0,
+    pub utf8: str = "",
+    pub next_ms: i64 = 0,
+}
+
+pub fn KeyRepeatState.on_repeat_info(mut r: KeyRepeatState, rate: i32, delay: i32) {
+    r.rate = if rate < 0 { 0 } else { rate }
+    r.delay = if delay < 0 { 0 } else { delay }
+    if r.rate <= 0 {
+        r.active = false
+    }
+}
+
+pub fn KeyRepeatState.on_press(mut r: KeyRepeatState, ev_key: u32, sym: u32, utf8: str, now_ms: i64) {
+    if r.rate <= 0 {
+        r.active = false
+        return
+    }
+    let d: i64 = if r.delay > 0 { r.delay.to_i64() } else { 300 }
+    r.active = true
+    r.ev_key = ev_key
+    r.sym = sym
+    r.utf8 = utf8.clone()
+    r.next_ms = std.i64.saturating_add(now_ms, d)
+}
+
+pub fn KeyRepeatState.on_release(mut r: KeyRepeatState, ev_key: u32) {
+    if r.active && r.ev_key == ev_key {
+        r.active = false
+    }
+}
+
+pub fn KeyRepeatState.cancel(mut r: KeyRepeatState) {
+    r.active = false
+}
+
+pub fn KeyRepeatState.timeout_ms(r: KeyRepeatState, now_ms: i64) -> i32 {
+    if !r.active || r.rate <= 0 {
+        return -1
+    }
+    let diff = std.i64.saturating_sub(r.next_ms, now_ms)
+    if diff <= 0 {
+        0
+    } else if diff > std.i32.MAX.to_i64() {
+        std.i32.MAX
+    } else {
+        diff.to_i32()
+    }
+}
+
+pub fn KeyRepeatState.advance(mut r: KeyRepeatState, now_ms: i64) -> bool {
+    if !r.active || r.rate <= 0 || now_ms < r.next_ms {
+        return false
+    }
+    let step_raw = 1000 / r.rate
+    let step: i64 = if step_raw > 1 { step_raw.to_i64() } else { 1 }
+    r.next_ms = std.i64.saturating_add(now_ms, step)
+    true
+}
+
+pub struct WireBuf {
+    pub bytes: std.bytes.Bytes,
+    pub overflowed: bool = false,
+}
+
+pub fn WireBuf.new() -> WireBuf {
+    WireBuf { bytes: std.bytes.Bytes.with_capacity(256) }
+}
+
+pub fn WireBuf.clear(mut w: WireBuf) {
+    w.bytes.clear()
+    w.overflowed = false
+}
+
+pub fn WireBuf.begin_msg(mut w: WireBuf, obj_id: u32, opcode: u32) -> u64 {
+    let at = w.bytes.len()
+    w.bytes.push_u32_le(obj_id)
+    w.bytes.push_u32_le(opcode & 0xFFFF)
+    at
+}
+
+pub fn WireBuf.put_u32(mut w: WireBuf, v: u32) {
+    w.bytes.push_u32_le(v)
+}
+
+pub fn WireBuf.put_i32(mut w: WireBuf, v: i32) {
+    w.bytes.push_u32_le(v.to_u32())
+}
+
+pub fn WireBuf.put_str(mut w: WireBuf, s: str) {
+    let b: [u8] = s
+    let clean_len = b.len()
+    for i in 0u64..b.len() {
+        if b[i] == 0 {
+            clean_len = i
+            break
+        }
+    }
+    let max_str: u64 = WL_MAX_MSG_BYTES - 16
+    if clean_len > max_str {
+        clean_len = max_str
+        w.overflowed = true
+    }
+    let slen = clean_len + 1
+    w.bytes.push_u32_le(slen.to_u32())
+    if clean_len > 0 {
+        w.bytes.push_bytes(b[..clean_len])
+    }
+    w.bytes.push_byte(0)
+    let pad = (4 - (slen & 3)) & 3
+    for _ in 0u64..pad {
+        w.bytes.push_byte(0)
+    }
+}
+
+pub fn WireBuf.end_msg(mut w: WireBuf, at: u64) -> bool {
+    if at > w.bytes.len() {
+        w.overflowed = true
+        return false
+    }
+    let total = w.bytes.len() - at
+    if total < 8 || total > WL_MAX_MSG_BYTES || (total & 3) != 0 {
+        w.bytes.truncate(at)
+        w.overflowed = true
+        return false
+    }
+    let prev = std.bytes.load_u32_le(w.bytes.view_of(), at + 4)
+    let op = prev & 0xFFFF
+    w.bytes.put_u32_le(at + 4, (total.to_u32() << 16) | op)
+    true
+}
+
+@inline(always)
+pub fn decode_header(data: [u8], at: u64) -> (u32, u32, u64) {
+    let obj_id = std.bytes.load_u32_le(data, at)
+    let word = std.bytes.load_u32_le(data, at + 4)
+    let op = word & 0xFFFF
+    let size = (word >> 16).to_u64()
+    (obj_id, op, size)
+}
+
+@inline(always)
+pub fn read_str_bytes(data: [u8], at: u64, end: u64) -> ([u8], u64) {
+    if at + 4 > end {
+        return (data[at..at], end)
+    }
+    let slen = std.bytes.load_u32_le(data, at).to_u64()
+    let sstart = at + 4
+    let padded = (slen + 3) & (~3u64)
+    let next = if sstart + padded <= end { sstart + padded } else { end }
+    if slen == 0 || sstart + slen > end {
+        return (data[sstart..sstart], next)
+    }
+    (data[sstart..(sstart + slen - 1)], next)
+}
+
+@inline(always)
+pub fn fixed_to_f64(fx: i32) -> f64 {
+    fx.to_f64() / 256.0
+}
+
+@inline(always)
+priv fn clamp_dim(v: i32, fb: i32) -> i32 {
+    let x = if v > 0 { v } else { fb }
+    if x < 1 {
+        1
+    } else if x > SHM_MAX_DIM {
+        SHM_MAX_DIM
+    } else {
+        x
+    }
+}
+
+@inline(always)
+pub fn compute_phys_dims(has_frac_vp: bool, lw: i32, lh: i32, scale_120_in: i32, int_scale_in: i32) -> (i32, i32, i32) {
+    let cw = clamp_dim(lw, 1)
+    let ch = clamp_dim(lh, 1)
+    if has_frac_vp {
+        let s120 = if scale_120_in < 60 { 60 } else if scale_120_in > 1920 { 1920 } else { scale_120_in }
+        let s64 = s120.to_i64()
+        let pw64 = (cw.to_i64() * s64 + 60) / 120
+        let ph64 = (ch.to_i64() * s64 + 60) / 120
+        let max_d = SHM_MAX_DIM.to_i64()
+        let rpw = if pw64 < 1 { 1 } else if pw64 > max_d { SHM_MAX_DIM } else { pw64.to_i32() }
+        let rph = if ph64 < 1 { 1 } else if ph64 > max_d { SHM_MAX_DIM } else { ph64.to_i32() }
+        let ui_raw = (s120 + 60) / 120
+        let ui_sc = if ui_raw < 1 { 1 } else if ui_raw > 16 { 16 } else { ui_raw }
+        (rpw, rph, ui_sc)
+    } else {
+        let sc = if int_scale_in < 1 { 1 } else if int_scale_in > 16 { 16 } else { int_scale_in }
+        let pw64 = cw.to_i64() * sc.to_i64()
+        let ph64 = ch.to_i64() * sc.to_i64()
+        let max_d = SHM_MAX_DIM.to_i64()
+        let rpw = if pw64 < 1 { 1 } else if pw64 > max_d { SHM_MAX_DIM } else { pw64.to_i32() }
+        let rph = if ph64 < 1 { 1 } else if ph64 > max_d { SHM_MAX_DIM } else { ph64.to_i32() }
+        (rpw, rph, sc)
+    }
+}
+
+@inline(always)
+pub fn ptr_to_phys(lx: f64, phys: i32, logical: i32) -> i32 {
+    if phys <= 0 {
+        return 0
+    }
+    if logical <= 0 {
+        let r = if lx >= 0.0 { (lx + 0.5).to_i32() } else { (lx - 0.5).to_i32() }
+        return if r < 0 { 0 } else if r >= phys { phys - 1 } else { r }
+    }
+    let scaled = lx * phys.to_f64() / logical.to_f64()
+    let p = if scaled >= 0.0 { (scaled + 0.5).to_i32() } else { (scaled - 0.5).to_i32() }
+    if p < 0 { 0 } else if p >= phys { phys - 1 } else { p }
+}
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0u64..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn utf8_trunc_len(s: [u8], n: u64) -> u64 {
+    if n == 0 || n > s.len() {
+        return if n > s.len() { s.len() } else { 0 }
+    }
+    let i = n
+    while i > 0 && (s[i - 1] & 0xC0) == 0x80 {
+        i -= 1
+    }
+    if i == 0 {
+        return 0
+    }
+    let lead = s[i - 1]
+    if (lead & 0x80) == 0 {
+        return n
+    }
+    let need: u64 = if (lead & 0xE0) == 0xC0 {
+        2
+    } else if (lead & 0xF0) == 0xE0 {
+        3
+    } else if (lead & 0xF8) == 0xF0 {
+        4
+    } else {
+        return i - 1
+    }
+    if n - (i - 1) < need { i - 1 } else { n }
+}
+
+@derive(Copy)
+priv struct ShmSlot {
+    ptr: Option<ShmPtr> = .None,
+    size: u64 = 0,
+    buf_id: u32 = 0,
+    w: i32 = 0,
+    h: i32 = 0,
+    busy: bool = false,
+}
+
+@derive(Copy)
+priv struct DataOffer {
+    id: u32 = 0,
+    has_utf8: bool = false,
+    has_plain: bool = false,
+    has_uri_list: bool = false,
+}
+
+pub struct WlWindow {
+    pub fd: i32 = -1,
+    pub sig_fd: i32 = -1,
+    pub next_id: u32 = 2,
+    pub reg_id: u32 = 0,
+    pub sync_id: u32 = 0,
+    pub sync_done: bool = false,
+
+    pub compositor_id: u32 = 0,
+    pub compositor_ver: u32 = 0,
+    pub shm_id: u32 = 0,
+    pub xdg_wm_id: u32 = 0,
+    pub deco_mgr_id: u32 = 0,
+    pub exporter_id: u32 = 0,
+    pub exported_id: u32 = 0,
+    pub export_handle: str = "",
+    pub viewporter_id: u32 = 0,
+    pub frac_mgr_id: u32 = 0,
+    pub cursor_shape_mgr_id: u32 = 0,
+    pub cursor_shape_dev_id: u32 = 0,
+    pub data_dev_mgr_id: u32 = 0,
+    pub data_dev_mgr_ver: u32 = 0,
+    pub data_dev_id: u32 = 0,
+    pub data_source_id: u32 = 0,
+    pub sel_offer_id: u32 = 0,
+    pub dnd_offer_id: u32 = 0,
+    pub dnd_serial: u32 = 0,
+    pub dnd_lx: f64 = 0.0,
+    pub dnd_ly: f64 = 0.0,
+    pub seat_id: u32 = 0,
+    pub seat_ver: u32 = 0,
+    pub pointer_id: u32 = 0,
+    pub keyboard_id: u32 = 0,
+
+    pub surface_id: u32 = 0,
+    pub xdg_surface_id: u32 = 0,
+    pub toplevel_id: u32 = 0,
+    pub deco_id: u32 = 0,
+    pub viewport_id: u32 = 0,
+    pub frac_scale_id: u32 = 0,
+    pub frame_cb_id: u32 = 0,
+
+    pub configured: bool = false,
+    pub pending_configure: bool = false,
+    pub pending_w: i32 = 0,
+    pub pending_h: i32 = 0,
+    pub pending_max: bool = false,
+    pub pending_fs: bool = false,
+    pub pending_tiled: bool = false,
+    pub maximized: bool = false,
+    pub fullscreen: bool = false,
+    pub tiled: bool = false,
+    pub uses_csd_flag: bool = false,
+    pub init_w: i32 = 1020,
+    pub init_h: i32 = 640,
+    pub min_w: i32 = 480,
+    pub min_h: i32 = 320,
+    pub sent_min_w: i32 = -1,
+    pub sent_min_h: i32 = -1,
+    pub saved_floating_w: i32 = 1020,
+    pub saved_floating_h: i32 = 640,
+    pub width: i32 = 1020,
+    pub height: i32 = 640,
+    pub phys_w: i32 = 1020,
+    pub phys_h: i32 = 640,
+    pub scale_120: i32 = 120,
+    pub int_scale: i32 = 1,
+    pub ui_scale: i32 = 1,
+    pub should_close: bool = false,
+    pub needs_redraw: bool = true,
+    pub frames_committed: u64 = 0,
+
+    pub ptr_lx: f64 = 0.0,
+    pub ptr_ly: f64 = 0.0,
+    pub pointer_x: i32 = 0,
+    pub pointer_y: i32 = 0,
+    pub ptr_enter_serial: u32 = 0,
+    pub last_btn_serial: u32 = 0,
+    pub last_input_serial: u32 = 0,
+    pub ptr_inside: bool = false,
+    pub want_cursor: kbit.types.Cursor = .Default,
+    pub active_cursor: kbit.types.Cursor = .Default,
+    pub mods: u32 = 0,
+    pub repeat: KeyRepeatState = KeyRepeatState {},
+
+    xkb: Option<XkbHandle> = .None,
+    sent_vp_w: i32 = -1,
+    sent_vp_h: i32 = -1,
+    sent_buf_scale: i32 = -1,
+    sent_op_w: i32 = -1,
+    sent_op_h: i32 = -1,
+
+    slot0: ShmSlot = ShmSlot {},
+    slot1: ShmSlot = ShmSlot {},
+    last_slot: u8 = 1,
+    retired_slots: Vec<ShmSlot> = [],
+
+    free_ids: Vec<u32> = [],
+    offers: Vec<DataOffer> = [],
+    clip_text: std.bytes.Bytes = std.bytes.Bytes.new(),
+    dnd_buf: std.bytes.Bytes = std.bytes.Bytes.new(),
+
+    tx: WireBuf = WireBuf.new(),
+    tx_off: u64 = 0,
+    rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096),
+    rx_fds: Vec<i32> = [],
+    fd_head: u64 = 0,
+    tmp_rx: Vec<u8> = [],
+    tmp_fds: [i32; 8] = [0; 8],
+}
+
+priv fn alloc_id(mut win: WlWindow) -> u32 {
+    if win.free_ids.len() > 0 {
+        let popped = try win.free_ids.pop()
+        if popped is .Ok(id) {
+            return id
+        }
+    }
+    if win.next_id > WL_CLIENT_ID_MAX {
+        win.should_close = true
+        return 0
+    }
+    let id = win.next_id
+    win.next_id += 1
+    id
+}
+
+priv fn recycle_id(mut win: WlWindow, id: u32) {
+    if id >= 2 && id < win.next_id && win.free_ids.len() < 4096 {
+        win.free_ids.push(id)
+    }
+}
+
+pub fn WlWindow.has_pending_tx(win: WlWindow) -> bool {
+    win.tx_off < win.tx.bytes.len()
+}
+
+priv fn flush_tx(mut win: WlWindow) -> bool needs { WlSys } {
+    if win.fd < 0 {
+        return false
+    }
+    let empty_fds: [i32; 0] = []
+    while win.tx_off < win.tx.bytes.len() {
+        let slice = win.tx.bytes.view_range(win.tx_off, win.tx.bytes.len())
+        let n = WlSys.send_msg(win.fd, slice, empty_fds)
+        if n > 0 {
+            win.tx_off += n.to_u64()
+        } else if n == -2 {
+            return true
+        } else {
+            win.should_close = true
+            return false
+        }
+    }
+    win.tx.clear()
+    win.tx_off = 0
+    true
+}
+
+priv fn flush_tx_blocking(mut win: WlWindow, timeout_ms: i64) -> bool needs { WlSys } {
+    if !flush_tx(mut win) {
+        return false
+    }
+    if !win.has_pending_tx() {
+        return true
+    }
+    let end = std.i64.saturating_add(WlSys.monotonic_ms(), timeout_ms)
+    let pfds: [i32; 1] = [win.fd]
+    let pevs: [i16; 1] = [WL_POLLOUT]
+    let prevs: [i16; 1] = [0]
+    while win.has_pending_tx() && !win.should_close {
+        let rem = end - WlSys.monotonic_ms()
+        if rem <= 0 {
+            return false
+        }
+        let wait_i32 = if rem > std.i32.MAX.to_i64() { std.i32.MAX } else { rem.to_i32() }
+        let pr = WlSys.poll_fds(pfds, pevs, mut prevs, 1, wait_i32)
+        if pr < 0 {
+            win.should_close = true
+            return false
+        }
+        if pr > 0 {
+            if (prevs[0] & (WL_POLLERR | WL_POLLHUP | WL_POLLNVAL)) != 0 {
+                win.should_close = true
+                return false
+            }
+            if !flush_tx(mut win) {
+                return false
+            }
+        }
+    }
+    !win.has_pending_tx() && !win.should_close
+}
+
+priv fn send_msg_with_fd_blocking(mut win: WlWindow, data: [u8], fd_to_send: i32, timeout_ms: i64) -> bool needs { WlSys } {
+    if !flush_tx_blocking(mut win, timeout_ms) {
+        return false
+    }
+    let fds: [i32; 1] = [fd_to_send]
+    let empty_fds: [i32; 0] = []
+    let sent: u64 = 0
+    let end = std.i64.saturating_add(WlSys.monotonic_ms(), timeout_ms)
+    let pfds: [i32; 1] = [win.fd]
+    let pevs: [i16; 1] = [WL_POLLOUT]
+    let prevs: [i16; 1] = [0]
+    while sent < data.len() {
+        let n = if sent == 0 {
+            WlSys.send_msg(win.fd, data, fds)
+        } else {
+            WlSys.send_msg(win.fd, data[sent..], empty_fds)
+        }
+        if n > 0 {
+            sent += n.to_u64()
+        } else if n == -2 {
+            let rem = end - WlSys.monotonic_ms()
+            if rem <= 0 {
+                if sent > 0 {
+                    win.should_close = true
+                }
+                return false
+            }
+            let wait_i32 = if rem > std.i32.MAX.to_i64() { std.i32.MAX } else { rem.to_i32() }
+            let pr = WlSys.poll_fds(pfds, pevs, mut prevs, 1, wait_i32)
+            if pr < 0 || (pr > 0 && (prevs[0] & (WL_POLLERR | WL_POLLHUP | WL_POLLNVAL)) != 0) {
+                win.should_close = true
+                return false
+            }
+        } else {
+            win.should_close = true
+            return false
+        }
+    }
+    true
+}
+
+priv fn send_bind(mut win: WlWindow, name: u32, iface: str, ver: u32) -> u32 {
+    let id = alloc_id(mut win)
+    if id == 0 {
+        return 0
+    }
+    let at = win.tx.begin_msg(win.reg_id, WL_REGISTRY_BIND)
+    win.tx.put_u32(name)
+    win.tx.put_str(iface)
+    win.tx.put_u32(ver)
+    win.tx.put_u32(id)
+    let _ = win.tx.end_msg(at)
+    id
+}
+
+priv fn send_sync(mut win: WlWindow) {
+    let id = alloc_id(mut win)
+    if id == 0 {
+        return
+    }
+    win.sync_id = id
+    win.sync_done = false
+    let at = win.tx.begin_msg(WL_DISPLAY_ID, WL_DISPLAY_SYNC)
+    win.tx.put_u32(id)
+    let _ = win.tx.end_msg(at)
+}
+
+priv fn pop_fd(mut win: WlWindow) -> i32 {
+    if win.fd_head >= win.rx_fds.len() {
+        return -1
+    }
+    let fd = win.rx_fds[win.fd_head]
+    win.fd_head += 1
+    if win.fd_head == win.rx_fds.len() {
+        win.rx_fds.clear()
+        win.fd_head = 0
+    }
+    fd
+}
+
+priv fn close_all_rx_fds(mut win: WlWindow) needs { WlSys } {
+    while win.fd_head < win.rx_fds.len() {
+        let fd = win.rx_fds[win.fd_head]
+        win.fd_head += 1
+        if fd >= 0 {
+            let _ = WlSys.close_fd(fd)
+        }
+    }
+    win.rx_fds.clear()
+    win.fd_head = 0
+}
+
+priv fn destroy_slot_val(mut win: WlWindow, mut s: ShmSlot) needs { WlSys } {
+    if s.buf_id != 0 {
+        let at = win.tx.begin_msg(s.buf_id, WL_BUFFER_DESTROY)
+        let _ = win.tx.end_msg(at)
+        s.buf_id = 0
+    }
+    if s.ptr is .Some(p) {
+        let _ = WlSys.shm_unmap(p, s.size)
+        s.ptr = .None
+        s.size = 0
+    }
+    s.w = 0
+    s.h = 0
+    s.busy = false
+}
+
+priv fn destroy_slot(mut win: WlWindow, idx: u8) needs { WlSys } {
+    let s = if idx == 0 { win.slot0 } else { win.slot1 }
+    destroy_slot_val(mut win, mut s)
+    if idx == 0 {
+        win.slot0 = s
+    } else {
+        win.slot1 = s
+    }
+}
+
+priv fn retire_or_reclaim_slot(mut win: WlWindow, idx: u8, w: i32, h: i32) needs { WlSys } {
+    let s = if idx == 0 { win.slot0 } else { win.slot1 }
+    if s.buf_id == 0 || (s.w == w && s.h == h) {
+        return
+    }
+    if !s.busy {
+        destroy_slot(mut win, idx)
+        return
+    }
+    if win.retired_slots.len() < WL_MAX_RETIRED_SLOTS {
+        win.retired_slots.push(s)
+        if idx == 0 {
+            win.slot0 = ShmSlot {}
+        } else {
+            win.slot1 = ShmSlot {}
+        }
+    }
+}
+
+priv fn reclaim_mismatched_slots(mut win: WlWindow, w: i32, h: i32) needs { WlSys } {
+    retire_or_reclaim_slot(mut win, 0, w, h)
+    retire_or_reclaim_slot(mut win, 1, w, h)
+}
+
+priv fn release_retired_slot(mut win: WlWindow, buf_id: u32) -> bool needs { WlSys } {
+    for i in 0u64..win.retired_slots.len() {
+        if win.retired_slots[i].buf_id == buf_id {
+            let s = win.retired_slots[i]
+            destroy_slot_val(mut win, mut s)
+            let last = win.retired_slots.len() - 1
+            if i != last {
+                win.retired_slots[i] = win.retired_slots[last]
+            }
+            win.retired_slots.truncate(last)
+            return true
+        }
+    }
+    false
+}
+
+pub fn shm_byte_size(w: i32, h: i32) -> Option<(i32, u64)> {
+    if w <= 0 || h <= 0 || w > SHM_MAX_DIM || h > SHM_MAX_DIM {
+        return .None
+    }
+    let stride = w * 4
+    let sz = stride.to_u64() * h.to_u64()
+    if sz == 0 || sz > SHM_MAX_BYTES {
+        return .None
+    }
+    .Some((stride, sz))
+}
+
+priv fn ensure_slot(mut win: WlWindow, idx: u8, w: i32, h: i32) -> bool needs { WlSys } {
+    let .Some((stride, sz)) = shm_byte_size(w, h) else {
+        return false
+    }
+    let cur = if idx == 0 { win.slot0 } else { win.slot1 }
+    if cur.busy {
+        return false
+    }
+    if cur.ptr is .Some(_) && cur.w == w && cur.h == h && cur.buf_id != 0 {
+        return true
+    }
+    destroy_slot(mut win, idx)
+    if !flush_tx_blocking(mut win, WL_SEND_TIMEOUT_MS) {
+        return false
+    }
+    let fd_out: i32 = -1
+    let .Some(ptr) = WlSys.shm_alloc(sz, mut fd_out) else {
+        if fd_out >= 0 {
+            let _ = WlSys.close_fd(fd_out)
+        }
+        return false
+    }
+    if fd_out < 0 {
+        let _ = WlSys.shm_unmap(ptr, sz)
+        return false
+    }
+    let pool_id = alloc_id(mut win)
+    let buf_id = alloc_id(mut win)
+    if pool_id == 0 || buf_id == 0 {
+        let _ = WlSys.close_fd(fd_out)
+        let _ = WlSys.shm_unmap(ptr, sz)
+        return false
+    }
+    let pool_tx = WireBuf.new()
+    let a1 = pool_tx.begin_msg(win.shm_id, WL_SHM_CREATE_POOL)
+    pool_tx.put_u32(pool_id)
+    pool_tx.put_i32(sz.to_i32())
+    let _ = pool_tx.end_msg(a1)
+    let ok = send_msg_with_fd_blocking(mut win, pool_tx.bytes.view_of(), fd_out, WL_SEND_TIMEOUT_MS)
+    let _ = WlSys.close_fd(fd_out)
+    if !ok {
+        let _ = WlSys.shm_unmap(ptr, sz)
+        return false
+    }
+    let a2 = win.tx.begin_msg(pool_id, WL_SHM_POOL_CREATE_BUFFER)
+    win.tx.put_u32(buf_id)
+    win.tx.put_i32(0)
+    win.tx.put_i32(w)
+    win.tx.put_i32(h)
+    win.tx.put_i32(stride)
+    win.tx.put_u32(WL_SHM_FORMAT_XRGB8888)
+    let _ = win.tx.end_msg(a2)
+    let a3 = win.tx.begin_msg(pool_id, WL_SHM_POOL_DESTROY)
+    let _ = win.tx.end_msg(a3)
+    let next = ShmSlot {
+        ptr: .Some(ptr),
+        size: sz,
+        buf_id,
+        w,
+        h,
+        busy: false,
+    }
+    if idx == 0 {
+        win.slot0 = next
+    } else {
+        win.slot1 = next
+    }
+    true
+}
+
+priv fn effective_min_size(min_w: i32, min_h: i32, tiled: bool, fs_or_max: bool) -> (i32, i32) {
+    if tiled || fs_or_max {
+        (0, 0)
+    } else {
+        (if min_w > 0 { min_w } else { 0 }, if min_h > 0 { min_h } else { 0 })
+    }
+}
+
+priv fn sync_min_size(mut win: WlWindow) {
+    if win.toplevel_id == 0 {
+        return
+    }
+    let (mw, mh) = effective_min_size(win.min_w, win.min_h, win.tiled, win.fullscreen || win.maximized)
+    if mw == win.sent_min_w && mh == win.sent_min_h {
+        return
+    }
+    let at = win.tx.begin_msg(win.toplevel_id, XDG_TOPLEVEL_SET_MIN_SIZE)
+    win.tx.put_i32(mw)
+    win.tx.put_i32(mh)
+    let _ = win.tx.end_msg(at)
+    win.sent_min_w = mw
+    win.sent_min_h = mh
+}
+
+priv fn recompute_scale_dims(mut win: WlWindow) needs { WlSys } {
+    win.width = clamp_dim(win.width, win.init_w)
+    win.height = clamp_dim(win.height, win.init_h)
+    let has_fv = win.viewport_id != 0 && win.frac_scale_id != 0
+    let (pw, ph, usc) = compute_phys_dims(has_fv, win.width, win.height, win.scale_120, win.int_scale)
+    win.phys_w = pw
+    win.phys_h = ph
+    win.ui_scale = usc
+    win.pointer_x = ptr_to_phys(win.ptr_lx, win.phys_w, win.width)
+    win.pointer_y = ptr_to_phys(win.ptr_ly, win.phys_h, win.height)
+    reclaim_mismatched_slots(mut win, pw, ph)
+}
+
+priv fn offer_destroy(mut win: WlWindow, id: u32) {
+    if id == 0 {
+        return
+    }
+    if win.sel_offer_id == id {
+        win.sel_offer_id = 0
+    }
+    if win.dnd_offer_id == id {
+        win.dnd_offer_id = 0
+    }
+    for i in 0u64..win.offers.len() {
+        if win.offers[i].id == id {
+            let at = win.tx.begin_msg(id, WL_DATA_OFFER_DESTROY)
+            let _ = win.tx.end_msg(at)
+            let last = win.offers.len() - 1
+            if i != last {
+                win.offers[i] = win.offers[last]
+            }
+            win.offers.truncate(last)
+            return
+        }
+    }
+}
+
+priv fn offer_has_uri_list(win: WlWindow, id: u32) -> bool {
+    if id == 0 {
+        return false
+    }
+    for i in 0u64..win.offers.len() {
+        if win.offers[i].id == id {
+            return win.offers[i].has_uri_list
+        }
+    }
+    false
+}
+
+priv fn dnd_accept_offer(mut win: WlWindow) {
+    let oid = win.dnd_offer_id
+    if oid == 0 {
+        return
+    }
+    let accepts_uri = offer_has_uri_list(win, oid)
+    let a1 = win.tx.begin_msg(oid, WL_DATA_OFFER_ACCEPT)
+    win.tx.put_u32(win.dnd_serial)
+    if accepts_uri {
+        win.tx.put_str("text/uri-list")
+    } else {
+        win.tx.put_u32(0)
+    }
+    let _ = win.tx.end_msg(a1)
+    if accepts_uri && win.data_dev_mgr_ver >= 3 {
+        let a2 = win.tx.begin_msg(oid, WL_DATA_OFFER_SET_ACTIONS)
+        win.tx.put_u32(WL_DATA_DND_ACTION_COPY)
+        win.tx.put_u32(WL_DATA_DND_ACTION_COPY)
+        let _ = win.tx.end_msg(a2)
+    }
+}
+
+priv fn read_offer_pipe(
+    mut win: WlWindow,
+    offer_id: u32,
+    mime: str,
+    max_bytes: u64,
+    mut out: std.bytes.Bytes,
+) -> bool needs { WlSys } {
+    out.clear()
+    if offer_id == 0 || mime.len() == 0 || max_bytes == 0 {
+        return false
+    }
+    let p: [i32; 2] = [-1, -1]
+    if WlSys.pipe2(mut p) != 0 {
+        return false
+    }
+    let rfd = p[0]
+    let wfd = p[1]
+    let req = WireBuf.new()
+    let at = req.begin_msg(offer_id, WL_DATA_OFFER_RECEIVE)
+    req.put_str(mime)
+    let _ = req.end_msg(at)
+    let sent = send_msg_with_fd_blocking(mut win, req.bytes.view_of(), wfd, WL_SEND_TIMEOUT_MS)
+    let _ = WlSys.close_fd(wfd)
+    if !sent {
+        let _ = WlSys.close_fd(rfd)
+        return false
+    }
+    let end = std.i64.saturating_add(WlSys.monotonic_ms(), WL_CLIP_TIMEOUT_MS)
+    let pfds: [i32; 1] = [rfd]
+    let pevs: [i16; 1] = [WL_POLLIN]
+    let prevs: [i16; 1] = [0]
+    let chunk: [u8; 4096] = [0; 4096]
+    let hit_limit = false
+    while out.len() < max_bytes {
+        let rem = end - WlSys.monotonic_ms()
+        if rem <= 0 {
+            break
+        }
+        let wait_i32 = if rem > std.i32.MAX.to_i64() { std.i32.MAX } else { rem.to_i32() }
+        let pr = WlSys.poll_fds(pfds, pevs, mut prevs, 1, wait_i32)
+        if pr <= 0 {
+            break
+        }
+        let space = max_bytes - out.len()
+        let take = if space < 4096 { space } else { 4096 }
+        let n = WlSys.read_fd(rfd, mut chunk[..take])
+        if n > 0 {
+            out.push_bytes(chunk[..n.to_u64()])
+            if out.len() >= max_bytes {
+                hit_limit = true
+                break
+            }
+        } else if n == 0 {
+            break
+        } else if n != -2 {
+            break
+        }
+    }
+    let _ = WlSys.close_fd(rfd)
+    if hit_limit {
+        let keep = utf8_trunc_len(out.view_of(), out.len())
+        out.truncate(keep)
+    }
+    out.len() > 0
+}
+
+priv fn ensure_data_device(mut win: WlWindow) {
+    if win.data_dev_id != 0 || win.data_dev_mgr_id == 0 || win.seat_id == 0 {
+        return
+    }
+    let id = alloc_id(mut win)
+    if id == 0 {
+        return
+    }
+    let at = win.tx.begin_msg(win.data_dev_mgr_id, WL_DATA_DEV_MGR_GET_DEVICE)
+    win.tx.put_u32(id)
+    win.tx.put_u32(win.seat_id)
+    let _ = win.tx.end_msg(at)
+    win.data_dev_id = id
+}
+
+priv fn is_text_mime(m: [u8]) -> bool {
+    bytes_eq(m, b"text/plain;charset=utf-8")
+        || bytes_eq(m, b"text/plain")
+        || bytes_eq(m, b"UTF8_STRING")
+        || bytes_eq(m, b"STRING")
+}
+
+priv fn write_fd_bounded(fd: i32, data: [u8], timeout_ms: i64) needs { WlSys } {
+    let _ = WlSys.set_nonblock(fd)
+    let off: u64 = 0
+    let end = std.i64.saturating_add(WlSys.monotonic_ms(), timeout_ms)
+    let pfds: [i32; 1] = [fd]
+    let pevs: [i16; 1] = [WL_POLLOUT]
+    let prevs: [i16; 1] = [0]
+    while off < data.len() {
+        let n = WlSys.write_fd(fd, data[off..])
+        if n > 0 {
+            off += n.to_u64()
+        } else if n == -2 {
+            let rem = end - WlSys.monotonic_ms()
+            if rem <= 0 {
+                break
+            }
+            let wait_i32 = if rem > std.i32.MAX.to_i64() { std.i32.MAX } else { rem.to_i32() }
+            let pr = WlSys.poll_fds(pfds, pevs, mut prevs, 1, wait_i32)
+            if pr <= 0 || (prevs[0] & (WL_POLLERR | WL_POLLHUP | WL_POLLNVAL)) != 0 {
+                break
+            }
+        } else {
+            break
+        }
+    }
+}
+
+priv fn destroy_pointer(mut win: WlWindow, mut ui: kbit.ui.Ui, notify: bool) {
+    if win.cursor_shape_dev_id != 0 {
+        let at = win.tx.begin_msg(win.cursor_shape_dev_id, WP_CURSOR_SHAPE_DEV_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.cursor_shape_dev_id = 0
+    }
+    if win.pointer_id != 0 {
+        if win.seat_ver >= 3 {
+            let at = win.tx.begin_msg(win.pointer_id, WL_POINTER_RELEASE)
+            let _ = win.tx.end_msg(at)
+        }
+        win.pointer_id = 0
+    }
+    win.ptr_inside = false
+    win.ptr_enter_serial = 0
+    win.last_btn_serial = 0
+    if notify {
+        ui.mouse_leave()
+        win.needs_redraw = true
+    }
+}
+
+priv fn destroy_keyboard(mut win: WlWindow) {
+    if win.keyboard_id != 0 {
+        if win.seat_ver >= 3 {
+            let at = win.tx.begin_msg(win.keyboard_id, WL_KEYBOARD_RELEASE)
+            let _ = win.tx.end_msg(at)
+        }
+        win.keyboard_id = 0
+    }
+    win.mods = 0
+    win.repeat.cancel()
+}
+
+priv fn handle_event(mut win: WlWindow, mut ui: kbit.ui.Ui, obj_id: u32, op: u32, payload: [u8]) needs { WlSys } {
+    if obj_id == WL_DISPLAY_ID {
+        if op == WL_DISPLAY_EVT_ERROR {
+            win.should_close = true
+        } else if op == WL_DISPLAY_EVT_DELETE_ID && payload.len() >= 4 {
+            let dead = std.bytes.load_u32_le(payload, 0)
+            recycle_id(mut win, dead)
+        }
+        return
+    }
+    if obj_id == win.sync_id && op == WL_CALLBACK_EVT_DONE {
+        win.sync_done = true
+        win.sync_id = 0
+        return
+    }
+    if obj_id == win.frame_cb_id && op == WL_CALLBACK_EVT_DONE {
+        win.frame_cb_id = 0
+        return
+    }
+    if obj_id == win.slot0.buf_id && op == WL_BUFFER_EVT_RELEASE {
+        win.slot0.busy = false
+        return
+    }
+    if obj_id == win.slot1.buf_id && op == WL_BUFFER_EVT_RELEASE {
+        win.slot1.busy = false
+        return
+    }
+    if op == WL_BUFFER_EVT_RELEASE && win.retired_slots.len() > 0 {
+        if release_retired_slot(mut win, obj_id) {
+            return
+        }
+    }
+    if obj_id == win.deco_id && op == ZXDG_DECO_EVT_CONFIGURE && payload.len() >= 4 {
+        let mode = std.bytes.load_u32_le(payload, 0)
+        let csd = mode == ZXDG_DECO_MODE_CLIENT
+        if csd != win.uses_csd_flag {
+            win.uses_csd_flag = csd
+            win.needs_redraw = true
+        }
+        return
+    }
+    if obj_id == win.exported_id && op == ZXDG_EXPORTED_V2_EVT_HANDLE && payload.len() >= 4 {
+        let (hbytes, _) = read_str_bytes(payload, 0, payload.len())
+        if hbytes.len() > 0 {
+            if (try std.text.from_utf8_slice(hbytes)).ok() is .Some(h) {
+                win.export_handle = move h
+            }
+        }
+        return
+    }
+    if obj_id == win.frac_scale_id && op == WP_FRAC_SCALE_EVT_PREFERRED && payload.len() >= 4 {
+        let s120 = std.bytes.load_u32_le(payload, 0).to_i32()
+        let clamped = if s120 < 60 { 60 } else if s120 > 1920 { 1920 } else { s120 }
+        if clamped != win.scale_120 {
+            win.scale_120 = clamped
+            recompute_scale_dims(mut win)
+            win.needs_redraw = true
+        }
+        return
+    }
+    if obj_id == win.surface_id && op == WL_SURFACE_EVT_PREFERRED_SCALE && payload.len() >= 4 {
+        let sc = std.bytes.load_u32_le(payload, 0).to_i32()
+        let clamped = if sc < 1 { 1 } else if sc > 16 { 16 } else { sc }
+        if clamped != win.int_scale {
+            win.int_scale = clamped
+            if win.frac_scale_id == 0 {
+                recompute_scale_dims(mut win)
+                win.needs_redraw = true
+            }
+        }
+        return
+    }
+    if obj_id == win.reg_id && op == WL_REGISTRY_EVT_GLOBAL {
+        if payload.len() >= 12 {
+            let name = std.bytes.load_u32_le(payload, 0)
+            let (iface, next) = read_str_bytes(payload, 4, payload.len())
+            if next + 4 <= payload.len() {
+                let ver = std.bytes.load_u32_le(payload, next)
+                if bytes_eq(iface, b"wl_compositor") && win.compositor_id == 0 {
+                    let v = if ver < 6 { ver } else { 6 }
+                    win.compositor_ver = v
+                    win.compositor_id = send_bind(mut win, name, "wl_compositor", v)
+                } else if bytes_eq(iface, b"wl_shm") && win.shm_id == 0 {
+                    win.shm_id = send_bind(mut win, name, "wl_shm", 1)
+                } else if bytes_eq(iface, b"xdg_wm_base") && win.xdg_wm_id == 0 {
+                    let v = if ver < 2 { ver } else { 2 }
+                    win.xdg_wm_id = send_bind(mut win, name, "xdg_wm_base", v)
+                } else if bytes_eq(iface, b"zxdg_decoration_manager_v1") && win.deco_mgr_id == 0 {
+                    win.deco_mgr_id = send_bind(mut win, name, "zxdg_decoration_manager_v1", 1)
+                } else if bytes_eq(iface, b"zxdg_exporter_v2") && win.exporter_id == 0 {
+                    win.exporter_id = send_bind(mut win, name, "zxdg_exporter_v2", 1)
+                } else if bytes_eq(iface, b"wp_viewporter") && win.viewporter_id == 0 {
+                    win.viewporter_id = send_bind(mut win, name, "wp_viewporter", 1)
+                } else if bytes_eq(iface, b"wp_fractional_scale_manager_v1") && win.frac_mgr_id == 0 {
+                    win.frac_mgr_id = send_bind(mut win, name, "wp_fractional_scale_manager_v1", 1)
+                } else if bytes_eq(iface, b"wp_cursor_shape_manager_v1") && win.cursor_shape_mgr_id == 0 {
+                    win.cursor_shape_mgr_id = send_bind(mut win, name, "wp_cursor_shape_manager_v1", 1)
+                } else if bytes_eq(iface, b"wl_data_device_manager") && win.data_dev_mgr_id == 0 {
+                    let v = if ver < 3 { ver } else { 3 }
+                    win.data_dev_mgr_ver = v
+                    win.data_dev_mgr_id = send_bind(mut win, name, "wl_data_device_manager", v)
+                    ensure_data_device(mut win)
+                } else if bytes_eq(iface, b"wl_seat") && win.seat_id == 0 {
+                    let v = if ver < 5 { ver } else { 5 }
+                    win.seat_ver = v
+                    win.seat_id = send_bind(mut win, name, "wl_seat", v)
+                    ensure_data_device(mut win)
+                }
+            }
+        }
+        return
+    }
+    if obj_id == win.xdg_wm_id && op == XDG_WM_BASE_EVT_PING {
+        if payload.len() >= 4 {
+            let serial = std.bytes.load_u32_le(payload, 0)
+            let at = win.tx.begin_msg(win.xdg_wm_id, XDG_WM_BASE_PONG)
+            win.tx.put_u32(serial)
+            let _ = win.tx.end_msg(at)
+        }
+        return
+    }
+    if obj_id == win.toplevel_id {
+        if op == XDG_TOPLEVEL_EVT_CONFIGURE && payload.len() >= 8 {
+            win.pending_w = std.bytes.load_u32_le(payload, 0).to_i32()
+            win.pending_h = std.bytes.load_u32_le(payload, 4).to_i32()
+            win.pending_max = false
+            win.pending_fs = false
+            win.pending_tiled = false
+            if payload.len() >= 12 {
+                let arr_bytes = std.bytes.load_u32_le(payload, 8).to_u64()
+                let avail = payload.len() - 12
+                let nbytes = if arr_bytes <= avail { arr_bytes } else { avail }
+                let count = nbytes / 4
+                for i in 0u64..count {
+                    let st = std.bytes.load_u32_le(payload, 12 + i * 4)
+                    if st == XDG_TOPLEVEL_STATE_MAXIMIZED {
+                        win.pending_max = true
+                    } else if st == XDG_TOPLEVEL_STATE_FULLSCREEN {
+                        win.pending_fs = true
+                    } else if st == XDG_TOPLEVEL_STATE_TILED_LEFT
+                        || st == XDG_TOPLEVEL_STATE_TILED_RIGHT
+                        || st == XDG_TOPLEVEL_STATE_TILED_TOP
+                        || st == XDG_TOPLEVEL_STATE_TILED_BOTTOM
+                    {
+                        win.pending_tiled = true
+                    }
+                }
+            }
+        } else if op == XDG_TOPLEVEL_EVT_CLOSE {
+            win.should_close = true
+        }
+        return
+    }
+    if obj_id == win.xdg_surface_id && op == XDG_SURFACE_EVT_CONFIGURE {
+        if payload.len() >= 4 {
+            let serial = std.bytes.load_u32_le(payload, 0)
+            let at = win.tx.begin_msg(win.xdg_surface_id, XDG_SURFACE_ACK_CONFIGURE)
+            win.tx.put_u32(serial)
+            let _ = win.tx.end_msg(at)
+
+            let was_max_or_fs = win.fullscreen || win.maximized
+            let now_max_or_fs = win.pending_fs || win.pending_max
+            if !was_max_or_fs && now_max_or_fs && win.configured {
+                win.saved_floating_w = win.width
+                win.saved_floating_h = win.height
+            }
+            let leaving = was_max_or_fs && !now_max_or_fs
+            let fb_w = if leaving && win.saved_floating_w > 0 { win.saved_floating_w } else { win.width }
+            let fb_h = if leaving && win.saved_floating_h > 0 { win.saved_floating_h } else { win.height }
+            let nw = clamp_dim(if win.pending_w > 0 { win.pending_w } else { fb_w }, win.init_w)
+            let nh = clamp_dim(if win.pending_h > 0 { win.pending_h } else { fb_h }, win.init_h)
+            if !now_max_or_fs {
+                win.saved_floating_w = nw
+                win.saved_floating_h = nh
+            }
+            win.width = nw
+            win.height = nh
+            win.maximized = win.pending_max
+            win.fullscreen = win.pending_fs
+            win.tiled = win.pending_tiled
+            sync_min_size(mut win)
+            recompute_scale_dims(mut win)
+            win.configured = true
+            win.pending_configure = false
+            win.needs_redraw = true
+        }
+        return
+    }
+    if obj_id == win.seat_id && op == WL_SEAT_EVT_CAPS && payload.len() >= 4 {
+        let caps = std.bytes.load_u32_le(payload, 0)
+        if (caps & WL_SEAT_CAP_POINTER) != 0 && win.pointer_id == 0 {
+            let id = alloc_id(mut win)
+            if id != 0 {
+                let at = win.tx.begin_msg(win.seat_id, WL_SEAT_GET_POINTER)
+                win.tx.put_u32(id)
+                let _ = win.tx.end_msg(at)
+                win.pointer_id = id
+            }
+        } else if (caps & WL_SEAT_CAP_POINTER) == 0 && win.pointer_id != 0 {
+            destroy_pointer(mut win, mut ui, true)
+        }
+        if (caps & WL_SEAT_CAP_KEYBOARD) != 0 && win.keyboard_id == 0 {
+            let id = alloc_id(mut win)
+            if id != 0 {
+                let at = win.tx.begin_msg(win.seat_id, WL_SEAT_GET_KEYBOARD)
+                win.tx.put_u32(id)
+                let _ = win.tx.end_msg(at)
+                win.keyboard_id = id
+            }
+        } else if (caps & WL_SEAT_CAP_KEYBOARD) == 0 && win.keyboard_id != 0 {
+            destroy_keyboard(mut win)
+        }
+        return
+    }
+    if obj_id == win.data_dev_id {
+        if op == WL_DATA_DEV_EVT_DATA_OFFER && payload.len() >= 4 {
+            let oid = std.bytes.load_u32_le(payload, 0)
+            if oid != 0 {
+                if win.offers.len() >= WL_MAX_OFFERS {
+                    let evict = win.offers[0].id
+                    offer_destroy(mut win, evict)
+                }
+                win.offers.push(DataOffer { id: oid })
+            }
+        } else if op == WL_DATA_DEV_EVT_ENTER && payload.len() >= 20 {
+            let serial = std.bytes.load_u32_le(payload, 0)
+            let lx = fixed_to_f64(std.bytes.load_u32_le(payload, 8).to_i32())
+            let ly = fixed_to_f64(std.bytes.load_u32_le(payload, 12).to_i32())
+            let oid = std.bytes.load_u32_le(payload, 16)
+            if win.dnd_offer_id != 0 && win.dnd_offer_id != oid && win.dnd_offer_id != win.sel_offer_id {
+                let old = win.dnd_offer_id
+                offer_destroy(mut win, old)
+            }
+            win.dnd_offer_id = oid
+            win.dnd_serial = serial
+            win.dnd_lx = lx
+            win.dnd_ly = ly
+            if oid != 0 {
+                dnd_accept_offer(mut win)
+            }
+        } else if op == WL_DATA_DEV_EVT_LEAVE {
+            if win.dnd_offer_id != 0 {
+                let old = win.dnd_offer_id
+                win.dnd_offer_id = 0
+                if old != win.sel_offer_id {
+                    offer_destroy(mut win, old)
+                }
+            }
+        } else if op == WL_DATA_DEV_EVT_MOTION && payload.len() >= 12 {
+            win.dnd_lx = fixed_to_f64(std.bytes.load_u32_le(payload, 4).to_i32())
+            win.dnd_ly = fixed_to_f64(std.bytes.load_u32_le(payload, 8).to_i32())
+            if win.dnd_offer_id != 0 {
+                dnd_accept_offer(mut win)
+            }
+        } else if op == WL_DATA_DEV_EVT_DROP {
+            let oid = win.dnd_offer_id
+            if oid != 0 {
+                let wants = offer_has_uri_list(win, oid)
+                if wants {
+                    let buf = std.mem.take(mut win.dnd_buf)
+                    let ok = read_offer_pipe(mut win, oid, "text/uri-list", WL_DND_MAX_BYTES, mut buf)
+                    if win.data_dev_mgr_ver >= 3 {
+                        let af = win.tx.begin_msg(oid, WL_DATA_OFFER_FINISH)
+                        let _ = win.tx.end_msg(af)
+                    }
+                    offer_destroy(mut win, oid)
+                    let _ = flush_tx(mut win)
+                    if ok {
+                        let text = (try buf.to_str()).ok() ?? ""
+                        if text.len() > 0 {
+                            let dx = ptr_to_phys(win.dnd_lx, win.phys_w, win.width)
+                            let dy = ptr_to_phys(win.dnd_ly, win.phys_h, win.height)
+                            ui.drop_files(dx, dy, text)
+                            win.needs_redraw = true
+                        }
+                    }
+                    buf.clear()
+                    win.dnd_buf = move buf
+                } else {
+                    offer_destroy(mut win, oid)
+                }
+            }
+        } else if op == WL_DATA_DEV_EVT_SELECTION && payload.len() >= 4 {
+            let next_id = std.bytes.load_u32_le(payload, 0)
+            if win.sel_offer_id != 0 && win.sel_offer_id != next_id && win.sel_offer_id != win.dnd_offer_id {
+                let old = win.sel_offer_id
+                offer_destroy(mut win, old)
+            }
+            win.sel_offer_id = next_id
+        }
+        return
+    }
+    if obj_id == win.data_source_id {
+        if op == WL_DATA_SOURCE_EVT_SEND {
+            let send_fd = pop_fd(mut win)
+            if send_fd >= 0 {
+                if payload.len() >= 4 {
+                    let (mime, _) = read_str_bytes(payload, 0, payload.len())
+                    if win.clip_text.len() > 0 && is_text_mime(mime) {
+                        write_fd_bounded(send_fd, win.clip_text.view_of(), WL_SEND_TIMEOUT_MS)
+                    }
+                }
+                let _ = WlSys.close_fd(send_fd)
+            }
+        } else if op == WL_DATA_SOURCE_EVT_CANCELLED {
+            let at = win.tx.begin_msg(win.data_source_id, WL_DATA_SOURCE_DESTROY)
+            let _ = win.tx.end_msg(at)
+            win.data_source_id = 0
+            win.clip_text.clear()
+        }
+        return
+    }
+    if op == WL_DATA_OFFER_EVT_OFFER && payload.len() >= 4 && win.offers.len() > 0 {
+        for i in 0u64..win.offers.len() {
+            if win.offers[i].id == obj_id {
+                let (mime, _) = read_str_bytes(payload, 0, payload.len())
+                if bytes_eq(mime, b"text/plain;charset=utf-8") {
+                    win.offers[i].has_utf8 = true
+                } else if bytes_eq(mime, b"text/plain") {
+                    win.offers[i].has_plain = true
+                } else if bytes_eq(mime, b"text/uri-list") {
+                    win.offers[i].has_uri_list = true
+                }
+                return
+            }
+        }
+    }
+    if obj_id == win.pointer_id {
+        if op == WL_POINTER_EVT_ENTER && payload.len() >= 16 {
+            win.ptr_enter_serial = std.bytes.load_u32_le(payload, 0)
+            win.ptr_inside = true
+            win.ptr_lx = fixed_to_f64(std.bytes.load_u32_le(payload, 8).to_i32())
+            win.ptr_ly = fixed_to_f64(std.bytes.load_u32_le(payload, 12).to_i32())
+            win.pointer_x = ptr_to_phys(win.ptr_lx, win.phys_w, win.width)
+            win.pointer_y = ptr_to_phys(win.ptr_ly, win.phys_h, win.height)
+            apply_cursor(mut win, win.want_cursor, true)
+            if ui.mouse_move(win.pointer_x, win.pointer_y) {
+                win.needs_redraw = true
+            }
+        } else if op == WL_POINTER_EVT_LEAVE {
+            win.ptr_inside = false
+            win.ptr_enter_serial = 0
+            ui.mouse_leave()
+            win.needs_redraw = true
+        } else if op == WL_POINTER_EVT_MOTION && payload.len() >= 12 {
+            win.ptr_lx = fixed_to_f64(std.bytes.load_u32_le(payload, 4).to_i32())
+            win.ptr_ly = fixed_to_f64(std.bytes.load_u32_le(payload, 8).to_i32())
+            win.pointer_x = ptr_to_phys(win.ptr_lx, win.phys_w, win.width)
+            win.pointer_y = ptr_to_phys(win.ptr_ly, win.phys_h, win.height)
+            if ui.mouse_move(win.pointer_x, win.pointer_y) {
+                win.needs_redraw = true
+            }
+        } else if op == WL_POINTER_EVT_BUTTON && payload.len() >= 16 {
+            let serial = std.bytes.load_u32_le(payload, 0)
+            let time_ms = std.bytes.load_u32_le(payload, 4)
+            let btn = std.bytes.load_u32_le(payload, 8)
+            let pressed = std.bytes.load_u32_le(payload, 12) != 0
+            if pressed {
+                win.last_btn_serial = serial
+                win.last_input_serial = serial
+            }
+            ui.mouse_button_time(win.pointer_x, win.pointer_y, btn, pressed, time_ms)
+            win.needs_redraw = true
+        } else if op == WL_POINTER_EVT_AXIS && payload.len() >= 12 {
+            let axis = std.bytes.load_u32_le(payload, 4)
+            let val = fixed_to_f64(std.bytes.load_u32_le(payload, 8).to_i32()) / 15.0
+            if axis == 0 {
+                ui.scroll(val)
+            } else {
+                ui.scroll_xy(val, 0.0)
+            }
+            win.needs_redraw = true
+        }
+        return
+    }
+    if obj_id == win.keyboard_id {
+        if op == WL_KEYBOARD_EVT_KEYMAP {
+            let kfd = pop_fd(mut win)
+            if payload.len() < 8 {
+                if kfd >= 0 {
+                    let _ = WlSys.close_fd(kfd)
+                }
+                close_all_rx_fds(mut win)
+                win.should_close = true
+                return
+            }
+            let fmt = std.bytes.load_u32_le(payload, 0)
+            let sz = std.bytes.load_u32_le(payload, 4)
+            if fmt == 1 && kfd >= 0 {
+                if win.xkb is .Some(old) {
+                    WlSys.xkb_free(old)
+                }
+                win.xkb = WlSys.xkb_init_fd(kfd, sz)
+            } else if kfd >= 0 {
+                let _ = WlSys.close_fd(kfd)
+            }
+        } else if op == WL_KEYBOARD_EVT_LEAVE {
+            win.mods = 0
+            win.repeat.cancel()
+        } else if op == WL_KEYBOARD_EVT_MODS && payload.len() >= 20 {
+            let dep = std.bytes.load_u32_le(payload, 4)
+            let lat = std.bytes.load_u32_le(payload, 8)
+            let lck = std.bytes.load_u32_le(payload, 12)
+            let grp = std.bytes.load_u32_le(payload, 16)
+            if win.xkb is .Some(x) {
+                win.mods = WlSys.xkb_mods(x, dep, lat, lck, grp)
+            }
+        } else if op == WL_KEYBOARD_EVT_REPEAT_INFO && payload.len() >= 8 {
+            let rate = std.bytes.load_u32_le(payload, 0).to_i32()
+            let delay = std.bytes.load_u32_le(payload, 4).to_i32()
+            win.repeat.on_repeat_info(rate, delay)
+        } else if op == WL_KEYBOARD_EVT_KEY && payload.len() >= 16 {
+            let serial = std.bytes.load_u32_le(payload, 0)
+            let ev_key = std.bytes.load_u32_le(payload, 8)
+            let state = std.bytes.load_u32_le(payload, 12)
+            if state == 0 {
+                win.repeat.on_release(ev_key)
+            } else if state == 1 {
+                win.last_input_serial = serial
+                if win.xkb is .Some(x) {
+                    let (sym, utf8) = resolve_xkb_key(x, ev_key)
+                    ui.key(sym, win.mods, utf8)
+                    win.needs_redraw = true
+                    if WlSys.xkb_key_repeats(x, ev_key) != 0 {
+                        win.repeat.on_press(ev_key, sym, utf8, WlSys.monotonic_ms())
+                    } else {
+                        win.repeat.cancel()
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn recv_once(mut win: WlWindow) -> bool needs { WlSys } {
+    if win.tmp_rx.len() == 0 {
+        win.tmp_rx = Vec.filled<u8>(4096, 0)
+    }
+    let rx_sl = win.tmp_rx.slice_mut(0, win.tmp_rx.len())
+    let nfds_u32: u32 = 0
+    let n = WlSys.recv_msg(win.fd, mut rx_sl, mut win.tmp_fds, mut nfds_u32)
+    if n == -2 {
+        return false
+    }
+    if n <= 0 {
+        win.should_close = true
+        return false
+    }
+    let got = n.to_u64()
+    win.rx.push_bytes(rx_sl[..got])
+    let nfds = nfds_u32.to_u64()
+    for i in 0u64..nfds {
+        win.rx_fds.push(win.tmp_fds[i])
+    }
+    true
+}
+
+priv fn dispatch_rx(mut win: WlWindow, mut ui: kbit.ui.Ui) needs { WlSys } {
+    let at: u64 = 0
+    while at + 8 <= win.rx.len() {
+        let (obj_id, op, size) = decode_header(win.rx.view_of(), at)
+        if size < 8 || (size & 3) != 0 {
+            win.should_close = true
+            return
+        }
+        if at + size > win.rx.len() {
+            break
+        }
+        let payload = win.rx.view_range(at + 8, at + size)
+        handle_event(mut win, mut ui, obj_id, op, payload)
+        at += size
+        if win.should_close {
+            break
+        }
+    }
+    if at > 0 {
+        win.rx.consume(at)
+    }
+}
+
+priv fn drain_readable(mut win: WlWindow, mut ui: kbit.ui.Ui) needs { WlSys } {
+    while recv_once(mut win) {
+        dispatch_rx(mut win, mut ui)
+        if win.should_close {
+            return
+        }
+    }
+}
+
+priv fn roundtrip(mut win: WlWindow, mut ui: kbit.ui.Ui, timeout_ms: i64) -> bool needs { WlSys } {
+    send_sync(mut win)
+    if !flush_tx(mut win) {
+        return false
+    }
+    let end = std.i64.saturating_add(WlSys.monotonic_ms(), timeout_ms)
+    let pfds: [i32; 2] = [0; 2]
+    let pevs: [i16; 2] = [0; 2]
+    let prevs: [i16; 2] = [0; 2]
+    while !win.sync_done && !win.should_close {
+        if WlSys.should_stop() != 0 {
+            win.should_close = true
+            return false
+        }
+        let rem = end - WlSys.monotonic_ms()
+        if rem <= 0 {
+            win.should_close = true
+            return false
+        }
+        let wait_i32 = if rem > std.i32.MAX.to_i64() { std.i32.MAX } else { rem.to_i32() }
+        pfds[0] = win.fd
+        pevs[0] = WL_POLLIN | (if win.has_pending_tx() { WL_POLLOUT } else { 0 })
+        let nfds: u64 = 1
+        if win.sig_fd >= 0 {
+            pfds[1] = win.sig_fd
+            pevs[1] = WL_POLLIN
+            nfds = 2
+        }
+        let pr = WlSys.poll_fds(pfds, pevs, mut prevs, nfds, wait_i32)
+        if pr < 0 {
+            win.should_close = true
+            return false
+        }
+        if nfds == 2 && (prevs[1] & WL_POLLIN) != 0 {
+            let bits = WlSys.signals_drain(win.sig_fd)
+            if (bits & 1) != 0 {
+                win.should_close = true
+                return false
+            }
+        }
+        if pr > 0 {
+            if (prevs[0] & WL_POLLOUT) != 0 {
+                if !flush_tx(mut win) {
+                    return false
+                }
+            }
+            if (prevs[0] & WL_POLLIN) != 0 {
+                drain_readable(mut win, mut ui)
+                if !win.should_close {
+                    let _ = flush_tx(mut win)
+                }
+            } else if (prevs[0] & (WL_POLLERR | WL_POLLHUP | WL_POLLNVAL)) != 0 {
+                win.should_close = true
+                return false
+            }
+        }
+    }
+    !win.should_close && win.sync_done
+}
+
+pub fn resolve_socket_path() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("WAYLAND_SOCKET") is .Some(ws) {
+        if ws.len() > 0 {
+            return .Some("")
+        }
+    }
+    let disp = std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0"
+    if disp.starts_with("/") {
+        return .Some(disp)
+    }
+    let .Some(rt) = std.sys.Env.var("XDG_RUNTIME_DIR") else { return .None }
+    if rt.len() == 0 {
+        return .None
+    }
+    .Some(std.path.join(rt, disp))
+}
+
+pub fn WlWindow.open_fd(
+    fd: i32,
+    app_id: str,
+    title: str,
+    init_w: i32,
+    init_h: i32,
+    min_w: i32,
+    min_h: i32,
+    sig_fd: i32,
+) -> Option<WlWindow> needs { WlSys } {
+    if fd < 0 {
+        return .None
+    }
+    let iw = clamp_dim(init_w, 800)
+    let ih = clamp_dim(init_h, 520)
+    let mw = if min_w > 0 { min_w } else { 0 }
+    let mh = if min_h > 0 { min_h } else { 0 }
+    let win = WlWindow {
+        fd,
+        sig_fd,
+        init_w: iw,
+        init_h: ih,
+        min_w: mw,
+        min_h: mh,
+        saved_floating_w: iw,
+        saved_floating_h: ih,
+        width: iw,
+        height: ih,
+        phys_w: iw,
+        phys_h: ih,
+    }
+    let dummy_ui = kbit.ui.Ui.new()
+
+    win.reg_id = alloc_id(mut win)
+    let a0 = win.tx.begin_msg(WL_DISPLAY_ID, WL_DISPLAY_GET_REGISTRY)
+    win.tx.put_u32(win.reg_id)
+    let _ = win.tx.end_msg(a0)
+
+    if !roundtrip(mut win, mut dummy_ui, WL_ROUNDTRIP_TIMEOUT_MS) {
+        win.close()
+        return .None
+    }
+    if win.compositor_id == 0 || win.shm_id == 0 || win.xdg_wm_id == 0 {
+        win.close()
+        return .None
+    }
+    if !roundtrip(mut win, mut dummy_ui, WL_ROUNDTRIP_TIMEOUT_MS) {
+        win.close()
+        return .None
+    }
+    WlSys.malloc_trim()
+
+    win.surface_id = alloc_id(mut win)
+    let a1 = win.tx.begin_msg(win.compositor_id, WL_COMPOSITOR_CREATE_SURFACE)
+    win.tx.put_u32(win.surface_id)
+    let _ = win.tx.end_msg(a1)
+
+    win.xdg_surface_id = alloc_id(mut win)
+    let a2 = win.tx.begin_msg(win.xdg_wm_id, XDG_WM_BASE_GET_XDG_SURFACE)
+    win.tx.put_u32(win.xdg_surface_id)
+    win.tx.put_u32(win.surface_id)
+    let _ = win.tx.end_msg(a2)
+
+    win.toplevel_id = alloc_id(mut win)
+    let a3 = win.tx.begin_msg(win.xdg_surface_id, XDG_SURFACE_GET_TOPLEVEL)
+    win.tx.put_u32(win.toplevel_id)
+    let _ = win.tx.end_msg(a3)
+
+    let a4 = win.tx.begin_msg(win.toplevel_id, XDG_TOPLEVEL_SET_TITLE)
+    win.tx.put_str(title)
+    let _ = win.tx.end_msg(a4)
+
+    let a5 = win.tx.begin_msg(win.toplevel_id, XDG_TOPLEVEL_SET_APP_ID)
+    win.tx.put_str(app_id)
+    let _ = win.tx.end_msg(a5)
+
+    sync_min_size(mut win)
+
+    if win.deco_mgr_id != 0 {
+        win.deco_id = alloc_id(mut win)
+        let a7 = win.tx.begin_msg(win.deco_mgr_id, ZXDG_DECO_MGR_GET_TOPLEVEL)
+        win.tx.put_u32(win.deco_id)
+        win.tx.put_u32(win.toplevel_id)
+        let _ = win.tx.end_msg(a7)
+        let a8 = win.tx.begin_msg(win.deco_id, ZXDG_DECO_SET_MODE)
+        win.tx.put_u32(ZXDG_DECO_MODE_SERVER)
+        let _ = win.tx.end_msg(a8)
+        win.uses_csd_flag = false
+    } else {
+        win.uses_csd_flag = true
+    }
+
+    if win.viewporter_id != 0 && win.frac_mgr_id != 0 {
+        win.viewport_id = alloc_id(mut win)
+        let av = win.tx.begin_msg(win.viewporter_id, WP_VIEWPORTER_GET_VIEWPORT)
+        win.tx.put_u32(win.viewport_id)
+        win.tx.put_u32(win.surface_id)
+        let _ = win.tx.end_msg(av)
+
+        win.frac_scale_id = alloc_id(mut win)
+        let af = win.tx.begin_msg(win.frac_mgr_id, WP_FRAC_SCALE_MGR_GET)
+        win.tx.put_u32(win.frac_scale_id)
+        win.tx.put_u32(win.surface_id)
+        let _ = win.tx.end_msg(af)
+    }
+
+    let a9 = win.tx.begin_msg(win.surface_id, WL_SURFACE_COMMIT)
+    let _ = win.tx.end_msg(a9)
+    if !flush_tx(mut win) {
+        win.close()
+        return .None
+    }
+    .Some(win)
+}
+
+pub fn WlWindow.open_with_signals(
+    app_id: str,
+    title: str,
+    init_w: i32,
+    init_h: i32,
+    min_w: i32,
+    min_h: i32,
+    sig_fd: i32,
+) -> Option<WlWindow> needs { std.sys.Env, WlSys } {
+    let .Some(sock_path) = resolve_socket_path() else { return .None }
+    let pb: [u8] = sock_path
+    let fd = WlSys.connect(pb)
+    if fd < 0 {
+        return .None
+    }
+    WlWindow.open_fd(fd, app_id, title, init_w, init_h, min_w, min_h, sig_fd)
+}
+
+pub fn WlWindow.open(app_id: str, title: str, init_w: i32, init_h: i32, min_w: i32, min_h: i32) -> Option<WlWindow> needs { std.sys.Env, WlSys } {
+    WlWindow.open_with_signals(app_id, title, init_w, init_h, min_w, min_h, -1)
+}
+
+pub fn WlWindow.flush(mut win: WlWindow) -> bool needs { WlSys } {
+    flush_tx(mut win)
+}
+
+pub fn WlWindow.process_readable(mut win: WlWindow, mut ui: kbit.ui.Ui) needs { WlSys } {
+    drain_readable(mut win, mut ui)
+    if !win.should_close {
+        let _ = flush_tx(mut win)
+    }
+}
+
+pub fn WlWindow.poll_events(mut win: WlWindow, mut ui: kbit.ui.Ui, timeout_ms: i32) needs { WlSys } {
+    if !flush_tx(mut win) {
+        return
+    }
+    let pfds: [i32; 2] = [win.fd, win.sig_fd]
+    let pevs: [i16; 2] = [WL_POLLIN | (if win.has_pending_tx() { WL_POLLOUT } else { 0 }), WL_POLLIN]
+    let prevs: [i16; 2] = [0; 2]
+    let nfds: u64 = if win.sig_fd >= 0 { 2 } else { 1 }
+    let pr = WlSys.poll_fds(pfds, pevs, mut prevs, nfds, timeout_ms)
+    if pr < 0 {
+        win.should_close = true
+        return
+    }
+    if nfds == 2 && (prevs[1] & WL_POLLIN) != 0 {
+        let bits = WlSys.signals_drain(win.sig_fd)
+        if (bits & 1) != 0 {
+            win.should_close = true
+            return
+        }
+    }
+    if pr > 0 {
+        if (prevs[0] & WL_POLLOUT) != 0 {
+            let _ = flush_tx(mut win)
+        }
+        if (prevs[0] & WL_POLLIN) != 0 {
+            drain_readable(mut win, mut ui)
+            if !win.should_close {
+                let _ = flush_tx(mut win)
+            }
+        } else if (prevs[0] & (WL_POLLERR | WL_POLLHUP | WL_POLLNVAL)) != 0 {
+            win.should_close = true
+        }
+    }
+}
+
+priv fn resolve_xkb_key(xkb: XkbHandle, ev_key: u32) -> (u32, str) needs { WlSys } {
+    let ubuf: [u8; 32] = [0; 32]
+    let ulen: u32 = 0
+    let sym = WlSys.xkb_key(xkb, ev_key, mut ubuf, mut ulen)
+    let n = ulen.to_u64()
+    let utf8: str = if n > 0 && n <= 32 {
+        (try std.text.from_utf8_slice(ubuf[..n])).ok() ?? ""
+    } else {
+        ""
+    }
+    (sym, utf8)
+}
+
+priv fn apply_cursor(mut win: WlWindow, want: kbit.types.Cursor, force: bool) {
+    if win.pointer_id == 0 || !win.ptr_inside || win.ptr_enter_serial == 0 || win.cursor_shape_mgr_id == 0 {
+        return
+    }
+    if !force && win.active_cursor == want {
+        return
+    }
+    if win.cursor_shape_dev_id == 0 {
+        let id = alloc_id(mut win)
+        if id == 0 {
+            return
+        }
+        win.cursor_shape_dev_id = id
+        let ag = win.tx.begin_msg(win.cursor_shape_mgr_id, WP_CURSOR_SHAPE_MGR_GET_POINTER)
+        win.tx.put_u32(win.cursor_shape_dev_id)
+        win.tx.put_u32(win.pointer_id)
+        let _ = win.tx.end_msg(ag)
+    }
+    let as_at = win.tx.begin_msg(win.cursor_shape_dev_id, WP_CURSOR_SHAPE_DEV_SET_SHAPE)
+    win.tx.put_u32(win.ptr_enter_serial)
+    win.tx.put_u32(cursor_to_wp_shape(want))
+    let _ = win.tx.end_msg(as_at)
+    win.active_cursor = want
+}
+
+pub fn WlWindow.set_cursor(mut win: WlWindow, c: kbit.types.Cursor) {
+    win.want_cursor = c
+    apply_cursor(mut win, c, false)
+}
+
+pub fn WlWindow.uses_csd(win: WlWindow) -> bool {
+    win.uses_csd_flag
+}
+
+pub fn WlWindow.is_maximized(win: WlWindow) -> bool {
+    win.maximized
+}
+
+pub fn WlWindow.is_fullscreen(win: WlWindow) -> bool {
+    win.fullscreen
+}
+
+pub fn WlWindow.set_title(mut win: WlWindow, title: str) needs { WlSys } {
+    if win.toplevel_id == 0 {
+        return
+    }
+    let at = win.tx.begin_msg(win.toplevel_id, XDG_TOPLEVEL_SET_TITLE)
+    win.tx.put_str(title)
+    let _ = win.tx.end_msg(at)
+    let _ = flush_tx(mut win)
+}
+
+pub fn WlWindow.start_move(mut win: WlWindow) needs { WlSys } {
+    if win.toplevel_id == 0 || win.seat_id == 0 || win.last_btn_serial == 0 {
+        return
+    }
+    let at = win.tx.begin_msg(win.toplevel_id, XDG_TOPLEVEL_MOVE)
+    win.tx.put_u32(win.seat_id)
+    win.tx.put_u32(win.last_btn_serial)
+    let _ = win.tx.end_msg(at)
+    let _ = flush_tx(mut win)
+}
+
+pub fn WlWindow.start_resize(mut win: WlWindow, edge: kbit.types.ResizeEdge) needs { WlSys } {
+    if win.toplevel_id == 0 || win.seat_id == 0 || win.last_btn_serial == 0 {
+        return
+    }
+    let wl_edge = resize_edge_to_xdg(edge)
+    if wl_edge == 0 {
+        return
+    }
+    let at = win.tx.begin_msg(win.toplevel_id, XDG_TOPLEVEL_RESIZE)
+    win.tx.put_u32(win.seat_id)
+    win.tx.put_u32(win.last_btn_serial)
+    win.tx.put_u32(wl_edge)
+    let _ = win.tx.end_msg(at)
+    let _ = flush_tx(mut win)
+}
+
+pub fn WlWindow.set_maximized(mut win: WlWindow) needs { WlSys } {
+    if win.toplevel_id == 0 {
+        return
+    }
+    let at = win.tx.begin_msg(win.toplevel_id, XDG_TOPLEVEL_SET_MAXIMIZED)
+    let _ = win.tx.end_msg(at)
+    let _ = flush_tx(mut win)
+}
+
+pub fn WlWindow.unset_maximized(mut win: WlWindow) needs { WlSys } {
+    if win.toplevel_id == 0 {
+        return
+    }
+    let at = win.tx.begin_msg(win.toplevel_id, XDG_TOPLEVEL_UNSET_MAXIMIZED)
+    let _ = win.tx.end_msg(at)
+    let _ = flush_tx(mut win)
+}
+
+pub fn WlWindow.toggle_maximize(mut win: WlWindow) needs { WlSys } {
+    if win.maximized {
+        win.unset_maximized()
+    } else {
+        win.set_maximized()
+    }
+}
+
+pub fn WlWindow.set_fullscreen(mut win: WlWindow) needs { WlSys } {
+    if win.toplevel_id == 0 {
+        return
+    }
+    let at = win.tx.begin_msg(win.toplevel_id, XDG_TOPLEVEL_SET_FULLSCREEN)
+    win.tx.put_u32(0)
+    let _ = win.tx.end_msg(at)
+    let _ = flush_tx(mut win)
+}
+
+pub fn WlWindow.unset_fullscreen(mut win: WlWindow) needs { WlSys } {
+    if win.toplevel_id == 0 {
+        return
+    }
+    let at = win.tx.begin_msg(win.toplevel_id, XDG_TOPLEVEL_UNSET_FULLSCREEN)
+    let _ = win.tx.end_msg(at)
+    let _ = flush_tx(mut win)
+}
+
+pub fn WlWindow.toggle_fullscreen(mut win: WlWindow) needs { WlSys } {
+    if win.fullscreen {
+        win.unset_fullscreen()
+    } else {
+        win.set_fullscreen()
+    }
+}
+
+pub fn WlWindow.set_minimized(mut win: WlWindow) needs { WlSys } {
+    if win.toplevel_id == 0 {
+        return
+    }
+    let at = win.tx.begin_msg(win.toplevel_id, XDG_TOPLEVEL_SET_MINIMIZED)
+    let _ = win.tx.end_msg(at)
+    let _ = flush_tx(mut win)
+}
+
+pub fn WlWindow.unexport_toplevel(mut win: WlWindow) needs { WlSys } {
+    if win.exported_id == 0 {
+        win.export_handle = ""
+        return
+    }
+    let at = win.tx.begin_msg(win.exported_id, ZXDG_EXPORTED_V2_DESTROY)
+    let _ = win.tx.end_msg(at)
+    win.exported_id = 0
+    win.export_handle = ""
+    let _ = flush_tx(mut win)
+}
+
+pub fn WlWindow.export_toplevel(mut win: WlWindow) -> Option<str> needs { WlSys } {
+    if win.exporter_id == 0 || win.surface_id == 0 || win.toplevel_id == 0 || !win.configured {
+        return .None
+    }
+    win.unexport_toplevel()
+    let eid = alloc_id(mut win)
+    if eid == 0 {
+        return .None
+    }
+    win.exported_id = eid
+    win.export_handle = ""
+    let at = win.tx.begin_msg(win.exporter_id, ZXDG_EXPORTER_V2_EXPORT_TOPLEVEL)
+    win.tx.put_u32(eid)
+    win.tx.put_u32(win.surface_id)
+    let _ = win.tx.end_msg(at)
+    let dummy_ui = kbit.ui.Ui.new()
+    if !roundtrip(mut win, mut dummy_ui, WL_ROUNDTRIP_TIMEOUT_MS) || win.export_handle.is_empty() {
+        win.unexport_toplevel()
+        return .None
+    }
+    .Some("wayland:${win.export_handle}")
+}
+
+pub fn WlWindow.clipboard_set(mut win: WlWindow, utf8: str) -> bool needs { WlSys } {
+    if win.data_dev_mgr_id == 0 || win.data_dev_id == 0 {
+        return false
+    }
+    let serial = if win.last_input_serial != 0 { win.last_input_serial } else { win.ptr_enter_serial }
+    if serial == 0 {
+        return false
+    }
+    if win.data_source_id != 0 {
+        let ad = win.tx.begin_msg(win.data_source_id, WL_DATA_SOURCE_DESTROY)
+        let _ = win.tx.end_msg(ad)
+        win.data_source_id = 0
+    }
+    win.clip_text.clear()
+    if utf8.len() == 0 {
+        let ac = win.tx.begin_msg(win.data_dev_id, WL_DATA_DEV_SET_SELECTION)
+        win.tx.put_u32(0)
+        win.tx.put_u32(serial)
+        let _ = win.tx.end_msg(ac)
+        return flush_tx(mut win)
+    }
+    let src_id = alloc_id(mut win)
+    if src_id == 0 {
+        return false
+    }
+    let a1 = win.tx.begin_msg(win.data_dev_mgr_id, WL_DATA_DEV_MGR_CREATE_SOURCE)
+    win.tx.put_u32(src_id)
+    let _ = win.tx.end_msg(a1)
+
+    let a2 = win.tx.begin_msg(src_id, WL_DATA_SOURCE_OFFER)
+    win.tx.put_str("text/plain;charset=utf-8")
+    let _ = win.tx.end_msg(a2)
+
+    let a3 = win.tx.begin_msg(src_id, WL_DATA_SOURCE_OFFER)
+    win.tx.put_str("text/plain")
+    let _ = win.tx.end_msg(a3)
+
+    win.clip_text.push_str(utf8)
+    win.data_source_id = src_id
+
+    let a4 = win.tx.begin_msg(win.data_dev_id, WL_DATA_DEV_SET_SELECTION)
+    win.tx.put_u32(src_id)
+    win.tx.put_u32(serial)
+    let _ = win.tx.end_msg(a4)
+    flush_tx(mut win)
+}
+
+pub fn WlWindow.clipboard_read(mut win: WlWindow, mut out: std.bytes.Bytes) -> bool needs { WlSys } {
+    out.clear()
+    if win.data_source_id != 0 && win.clip_text.len() > 0 {
+        out.push_bytes(win.clip_text.view_of())
+        return true
+    }
+    if win.sel_offer_id == 0 {
+        return false
+    }
+    let mime = ""
+    for i in 0u64..win.offers.len() {
+        if win.offers[i].id == win.sel_offer_id {
+            if win.offers[i].has_utf8 {
+                mime = "text/plain;charset=utf-8"
+            } else if win.offers[i].has_plain {
+                mime = "text/plain"
+            }
+            break
+        }
+    }
+    if mime.len() == 0 {
+        return false
+    }
+    read_offer_pipe(mut win, win.sel_offer_id, mime, WL_CLIP_MAX_BYTES, mut out)
+}
+
+pub fn inotify_init() -> i32 needs { WlSys } {
+    WlSys.inotify_init()
+}
+
+pub fn inotify_watch_file(ifd: i32, path: str) -> i32 needs { WlSys } {
+    let pb: [u8] = path
+    WlSys.inotify_watch_file(ifd, pb)
+}
+
+pub fn inotify_rm_watch(ifd: i32, wd: i32) needs { WlSys } {
+    WlSys.inotify_rm_watch(ifd, wd)
+}
+
+pub fn inotify_drain(ifd: i32) -> bool needs { WlSys } {
+    WlSys.inotify_drain(ifd)
+}
+
+pub fn WlWindow.repeat_timeout_ms(win: WlWindow, now_ms: i64) -> i32 {
+    win.repeat.timeout_ms(now_ms)
+}
+
+pub fn WlWindow.repeat_tick(mut win: WlWindow, mut ui: kbit.ui.Ui, now_ms: i64) needs { WlSys } {
+    if !win.repeat.advance(now_ms) {
+        return
+    }
+    let (sym, utf8) = if win.xkb is .Some(x) {
+        resolve_xkb_key(x, win.repeat.ev_key)
+    } else {
+        (win.repeat.sym, win.repeat.utf8.clone())
+    }
+    ui.key(sym, win.mods, utf8)
+    win.needs_redraw = true
+}
+
+pub fn WlWindow.has_free_slot(win: WlWindow) -> bool {
+    !win.slot0.busy || !win.slot1.busy
+}
+
+pub fn WlWindow.can_draw(win: WlWindow) -> bool {
+    win.configured && win.frame_cb_id == 0 && win.has_free_slot()
+}
+
+pub fn WlWindow.install_signals() needs { WlSys } {
+    WlSys.install_signals()
+}
+
+pub fn WlWindow.should_stop() -> bool needs { WlSys } {
+    WlSys.should_stop() != 0
+}
+
+pub fn WlWindow.acquire_frame(mut win: WlWindow) -> Option<AcquiredShm> needs { WlSys } {
+    let w = win.phys_w
+    let h = win.phys_h
+    if !win.configured || shm_byte_size(w, h) is .None {
+        return .None
+    }
+    let pref: u8 = if win.last_slot == 0 { 1 } else { 0 }
+    let other: u8 = if pref == 0 { 1 } else { 0 }
+    let pref_free = if pref == 0 { !win.slot0.busy } else { !win.slot1.busy }
+    let other_free = if other == 0 { !win.slot0.busy } else { !win.slot1.busy }
+    let slot_idx: u8 = if pref_free {
+        pref
+    } else if other_free {
+        other
+    } else {
+        return .None
+    }
+    if !ensure_slot(mut win, slot_idx, w, h) {
+        return .None
+    }
+    let opt_ptr = if slot_idx == 0 { win.slot0.ptr } else { win.slot1.ptr }
+    let .Some(ptr) = opt_ptr else {
+        return .None
+    }
+    let count = w.to_u64() * h.to_u64()
+    .Some(AcquiredShm {
+        slot_idx,
+        ptr,
+        count,
+        w,
+        h,
+        scale: win.ui_scale,
+    })
+}
+
+@inline(always)
+pub fn with_acquired_shm(frame: AcquiredShm, cb: (mut [u32]) -> bool) -> bool needs { WlSys } {
+    WlSys.with_shm_u32(frame.ptr, frame.count) { mut px =>
+        cb(mut px)
+    }
+}
+
+priv fn set_opaque_cached(mut win: WlWindow, lw: i32, lh: i32) {
+    if win.compositor_id == 0 || win.surface_id == 0 {
+        return
+    }
+    if lw == win.sent_op_w && lh == win.sent_op_h {
+        return
+    }
+    win.sent_op_w = lw
+    win.sent_op_h = lh
+    let reg_id = alloc_id(mut win)
+    if reg_id == 0 {
+        return
+    }
+    let a1 = win.tx.begin_msg(win.compositor_id, WL_COMPOSITOR_CREATE_REGION)
+    win.tx.put_u32(reg_id)
+    let _ = win.tx.end_msg(a1)
+
+    let a2 = win.tx.begin_msg(reg_id, WL_REGION_ADD)
+    win.tx.put_i32(0)
+    win.tx.put_i32(0)
+    win.tx.put_i32(lw)
+    win.tx.put_i32(lh)
+    let _ = win.tx.end_msg(a2)
+
+    let a3 = win.tx.begin_msg(win.surface_id, WL_SURFACE_SET_OPAQUE_REGION)
+    win.tx.put_u32(reg_id)
+    let _ = win.tx.end_msg(a3)
+
+    let a4 = win.tx.begin_msg(reg_id, WL_REGION_DESTROY)
+    let _ = win.tx.end_msg(a4)
+}
+
+pub fn WlWindow.commit_frame(mut win: WlWindow, frame: AcquiredShm) -> bool needs { WlSys } {
+    if !win.configured || frame.w <= 0 || frame.h <= 0 {
+        return false
+    }
+    let buf_id = if frame.slot_idx == 0 { win.slot0.buf_id } else { win.slot1.buf_id }
+    if buf_id == 0 {
+        return false
+    }
+
+    if win.frame_cb_id == 0 {
+        let cb = alloc_id(mut win)
+        if cb != 0 {
+            win.frame_cb_id = cb
+            let af = win.tx.begin_msg(win.surface_id, WL_SURFACE_FRAME)
+            win.tx.put_u32(cb)
+            let _ = win.tx.end_msg(af)
+        }
+    }
+    let a1 = win.tx.begin_msg(win.surface_id, WL_SURFACE_ATTACH)
+    win.tx.put_u32(buf_id)
+    win.tx.put_i32(0)
+    win.tx.put_i32(0)
+    let _ = win.tx.end_msg(a1)
+
+    if win.viewport_id != 0 && win.frac_scale_id != 0 {
+        if win.sent_vp_w != win.width || win.sent_vp_h != win.height {
+            let avd = win.tx.begin_msg(win.viewport_id, WP_VIEWPORT_SET_DEST)
+            win.tx.put_i32(win.width)
+            win.tx.put_i32(win.height)
+            let _ = win.tx.end_msg(avd)
+            win.sent_vp_w = win.width
+            win.sent_vp_h = win.height
+        }
+        if win.compositor_ver >= 3 && win.sent_buf_scale != 1 {
+            let abs = win.tx.begin_msg(win.surface_id, WL_SURFACE_SET_BUFFER_SCALE)
+            win.tx.put_i32(1)
+            let _ = win.tx.end_msg(abs)
+            win.sent_buf_scale = 1
+        }
+    } else if win.compositor_ver >= 3 && win.sent_buf_scale != win.ui_scale {
+        let abs = win.tx.begin_msg(win.surface_id, WL_SURFACE_SET_BUFFER_SCALE)
+        win.tx.put_i32(win.ui_scale)
+        let _ = win.tx.end_msg(abs)
+        win.sent_buf_scale = win.ui_scale
+    }
+
+    set_opaque_cached(mut win, win.width, win.height)
+
+    if win.compositor_ver >= 4 {
+        let a2 = win.tx.begin_msg(win.surface_id, WL_SURFACE_DAMAGE_BUFFER)
+        win.tx.put_i32(0)
+        win.tx.put_i32(0)
+        win.tx.put_i32(frame.w)
+        win.tx.put_i32(frame.h)
+        let _ = win.tx.end_msg(a2)
+    } else {
+        let a2 = win.tx.begin_msg(win.surface_id, WL_SURFACE_DAMAGE)
+        win.tx.put_i32(0)
+        win.tx.put_i32(0)
+        win.tx.put_i32(win.width)
+        win.tx.put_i32(win.height)
+        let _ = win.tx.end_msg(a2)
+    }
+
+    let a3 = win.tx.begin_msg(win.surface_id, WL_SURFACE_COMMIT)
+    let _ = win.tx.end_msg(a3)
+
+    if frame.slot_idx == 0 {
+        win.slot0.busy = true
+    } else {
+        win.slot1.busy = true
+    }
+    win.last_slot = frame.slot_idx
+    win.frames_committed += 1
+    win.needs_redraw = false
+    flush_tx(mut win)
+}
+
+pub fn WlWindow.now_ms() -> i64 needs { WlSys } {
+    WlSys.monotonic_ms()
+}
+
+pub fn WlWindow.close(mut win: WlWindow) needs { WlSys } {
+    if win.fd < 0 {
+        close_all_rx_fds(mut win)
+        return
+    }
+    destroy_slot(mut win, 0)
+    destroy_slot(mut win, 1)
+    for i in 0u64..win.retired_slots.len() {
+        let s = win.retired_slots[i]
+        destroy_slot_val(mut win, mut s)
+    }
+    win.retired_slots.clear()
+
+    if win.data_source_id != 0 {
+        let at = win.tx.begin_msg(win.data_source_id, WL_DATA_SOURCE_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.data_source_id = 0
+    }
+    while win.offers.len() > 0 {
+        let oid = win.offers[0].id
+        offer_destroy(mut win, oid)
+    }
+    if win.data_dev_id != 0 {
+        if win.data_dev_mgr_ver >= 2 {
+            let at = win.tx.begin_msg(win.data_dev_id, WL_DATA_DEV_RELEASE)
+            let _ = win.tx.end_msg(at)
+        }
+        win.data_dev_id = 0
+    }
+    if win.cursor_shape_dev_id != 0 {
+        let at = win.tx.begin_msg(win.cursor_shape_dev_id, WP_CURSOR_SHAPE_DEV_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.cursor_shape_dev_id = 0
+    }
+    if win.cursor_shape_mgr_id != 0 {
+        let at = win.tx.begin_msg(win.cursor_shape_mgr_id, WP_CURSOR_SHAPE_MGR_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.cursor_shape_mgr_id = 0
+    }
+    if win.pointer_id != 0 {
+        if win.seat_ver >= 3 {
+            let at = win.tx.begin_msg(win.pointer_id, WL_POINTER_RELEASE)
+            let _ = win.tx.end_msg(at)
+        }
+        win.pointer_id = 0
+    }
+    if win.keyboard_id != 0 {
+        if win.seat_ver >= 3 {
+            let at = win.tx.begin_msg(win.keyboard_id, WL_KEYBOARD_RELEASE)
+            let _ = win.tx.end_msg(at)
+        }
+        win.keyboard_id = 0
+    }
+    if win.frac_scale_id != 0 {
+        let at = win.tx.begin_msg(win.frac_scale_id, WP_FRAC_SCALE_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.frac_scale_id = 0
+    }
+    if win.viewport_id != 0 {
+        let at = win.tx.begin_msg(win.viewport_id, WP_VIEWPORT_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.viewport_id = 0
+    }
+    if win.exported_id != 0 {
+        let at = win.tx.begin_msg(win.exported_id, ZXDG_EXPORTED_V2_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.exported_id = 0
+        win.export_handle = ""
+    }
+    if win.deco_id != 0 {
+        let at = win.tx.begin_msg(win.deco_id, ZXDG_DECO_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.deco_id = 0
+    }
+    if win.toplevel_id != 0 {
+        let at = win.tx.begin_msg(win.toplevel_id, XDG_TOPLEVEL_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.toplevel_id = 0
+    }
+    if win.xdg_surface_id != 0 {
+        let at = win.tx.begin_msg(win.xdg_surface_id, XDG_SURFACE_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.xdg_surface_id = 0
+    }
+    if win.surface_id != 0 {
+        let at = win.tx.begin_msg(win.surface_id, WL_SURFACE_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.surface_id = 0
+    }
+    if win.deco_mgr_id != 0 {
+        let at = win.tx.begin_msg(win.deco_mgr_id, ZXDG_DECO_MGR_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.deco_mgr_id = 0
+    }
+    if win.exporter_id != 0 {
+        let at = win.tx.begin_msg(win.exporter_id, ZXDG_EXPORTER_V2_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.exporter_id = 0
+    }
+    if win.frac_mgr_id != 0 {
+        let at = win.tx.begin_msg(win.frac_mgr_id, WP_FRAC_SCALE_MGR_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.frac_mgr_id = 0
+    }
+    if win.viewporter_id != 0 {
+        let at = win.tx.begin_msg(win.viewporter_id, WP_VIEWPORTER_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.viewporter_id = 0
+    }
+    if win.seat_id != 0 {
+        if win.seat_ver >= 5 {
+            let at = win.tx.begin_msg(win.seat_id, WL_SEAT_RELEASE)
+            let _ = win.tx.end_msg(at)
+        }
+        win.seat_id = 0
+    }
+    if win.xdg_wm_id != 0 {
+        let at = win.tx.begin_msg(win.xdg_wm_id, XDG_WM_BASE_DESTROY)
+        let _ = win.tx.end_msg(at)
+        win.xdg_wm_id = 0
+    }
+    let _ = flush_tx(mut win)
+    if win.xkb is .Some(x) {
+        WlSys.xkb_free(x)
+        win.xkb = .None
+    }
+    close_all_rx_fds(mut win)
+    let _ = WlSys.close_fd(win.fd)
+    win.fd = -1
+}
+
+test "wire header and string encode decode" {
+    let wb = WireBuf.new()
+    let at = wb.begin_msg(7, 3)
+    wb.put_u32(42)
+    wb.put_str("kbit")
+    wb.put_str("a")
+    wb.put_i32(-128)
+    assert wb.end_msg(at)
+    let raw = wb.bytes.view_of()
+    let (obj, op, sz) = decode_header(raw, 0)
+    assert obj == 7 && op == 3 && sz == raw.len()
+    assert std.bytes.load_u32_le(raw, 8) == 42
+    let (s1, n1) = read_str_bytes(raw, 12, sz)
+    assert bytes_eq(s1, b"kbit")
+    let (s2, n2) = read_str_bytes(raw, n1, sz)
+    assert bytes_eq(s2, b"a")
+    assert std.bytes.load_u32_le(raw, n2).to_i32() == -128
+    assert fixed_to_f64(256 * 3 + 128) == 3.5
+}
+
+test "wirebuf rejects oversized messages and strips embedded nul" {
+    let wb = WireBuf.new()
+    let at = wb.begin_msg(7, 2)
+    let big = std.bytes.Bytes.with_capacity(5000)
+    for _ in 0u64..5000 {
+        big.push_byte('A')
+    }
+    wb.put_str(big.to_str() ?? "")
+    assert wb.overflowed
+    assert wb.end_msg(at)
+    let (_, _, sz) = decode_header(wb.bytes.view_of(), 0)
+    assert sz <= WL_MAX_MSG_BYTES && (sz & 3) == 0
+
+    let wb2 = WireBuf.new()
+    let at2 = wb2.begin_msg(9, 1)
+    for _ in 0u64..1030 {
+        wb2.put_u32(1)
+    }
+    assert !wb2.end_msg(at2)
+    assert wb2.overflowed
+    assert wb2.bytes.len() == at2
+
+    let wb3 = WireBuf.new()
+    let at3 = wb3.begin_msg(3, 1)
+    wb3.put_str("abc\0def")
+    assert wb3.end_msg(at3)
+    let (s, _) = read_str_bytes(wb3.bytes.view_of(), 8, wb3.bytes.len())
+    assert bytes_eq(s, b"abc")
+}
+
+test "dispatch_rx rejects unaligned packet sizes" {
+    provide { WlSys } {
+        let win = WlWindow {}
+        let ui = kbit.ui.Ui.new()
+        win.rx.push_u32_le(1)
+        win.rx.push_u32_le((10u32 << 16) | 0)
+        win.rx.push_u32_le(0)
+        dispatch_rx(mut win, mut ui)
+        assert win.should_close
+    }
+}
+
+test "fractional integer and extreme overflow phys dims" {
+    let (pw1, ph1, u1) = compute_phys_dims(true, 1020, 640, 150, 1)
+    assert pw1 == 1275 && ph1 == 800 && u1 == 1
+    let (pw2, ph2, u2) = compute_phys_dims(true, 1020, 640, 180, 1)
+    assert pw2 == 1530 && ph2 == 960 && u2 == 2
+    let (pw3, ph3, u3) = compute_phys_dims(true, 1020, 640, 240, 1)
+    assert pw3 == 2040 && ph3 == 1280 && u3 == 2
+    let (pw4, ph4, u4) = compute_phys_dims(false, 1020, 640, 120, 2)
+    assert pw4 == 2040 && ph4 == 1280 && u4 == 2
+    let (pw5, ph5, u5) = compute_phys_dims(false, 200_000_000, 100, 120, 16)
+    assert pw5 == SHM_MAX_DIM && ph5 == 1600 && u5 == 16
+    let (pw6, ph6, u6) = compute_phys_dims(true, 200_000_000, 100, 1920, 1)
+    assert pw6 == SHM_MAX_DIM && ph6 == 1600 && u6 == 16
+    assert ptr_to_phys(510.0, 1530, 1020) == 765
+    assert ptr_to_phys(0.4, 3, 2) == 1
+}
+
+test "wp cursor shape and csd resize edge helpers" {
+    assert cursor_to_wp_shape(.Default) == 1
+    assert cursor_to_wp_shape(.Pointer) == 4
+    assert cursor_to_wp_shape(.Crosshair) == 8
+    assert cursor_to_wp_shape(.Text) == 9
+    assert cursor_to_wp_shape(.NotAllowed) == 15
+    assert cursor_to_wp_shape(.Grab) == 16
+    assert cursor_to_wp_shape(.Grabbing) == 17
+    assert cursor_to_wp_shape(.EwResize) == 26
+    assert cursor_to_wp_shape(.NsResize) == 27
+    assert cursor_to_wp_shape(.NeswResize) == 28
+    assert cursor_to_wp_shape(.NwseResize) == 29
+    assert cursor_to_wp_shape(.ColResize) == 30
+    assert cursor_to_wp_shape(.RowResize) == 31
+
+    assert csd_resize_edge(0, 0, 400, 300, 5) == .TopLeft
+    assert csd_resize_edge(399, 0, 400, 300, 5) == .TopRight
+    assert csd_resize_edge(0, 299, 400, 300, 5) == .BottomLeft
+    assert csd_resize_edge(399, 299, 400, 300, 5) == .BottomRight
+    assert csd_resize_edge(200, 2, 400, 300, 5) == .Top
+    assert csd_resize_edge(200, 150, 400, 300, 5) == .None
+    assert csd_resize_cursor(.TopLeft) == .NwseResize
+    assert csd_resize_cursor(.Left) == .EwResize
+}
+
+test "key repeat state transitions and timings" {
+    let r = KeyRepeatState {}
+    assert r.timeout_ms(1000) == -1
+    assert !r.advance(1000)
+
+    r.on_repeat_info(25, 400)
+    r.on_press(30, 0x61, "a", 1000)
+    assert r.active
+    assert r.timeout_ms(1000) == 400
+    assert r.timeout_ms(1350) == 50
+    assert !r.advance(1399)
+    assert r.timeout_ms(1400) == 0
+    assert r.advance(1400)
+    assert r.timeout_ms(1400) == 40
+    assert !r.advance(1439)
+    assert r.advance(1440)
+    assert r.sym == 0x61 && r.utf8 == "a"
+
+    r.on_release(99)
+    assert r.active
+    r.on_release(30)
+    assert !r.active
+    assert r.timeout_ms(1500) == -1
+
+    r.on_press(30, 0x61, "a", 2000)
+    assert r.active
+    r.cancel()
+    assert !r.active
+
+    r.on_repeat_info(0, 300)
+    r.on_press(30, 0x61, "a", 3000)
+    assert !r.active
+    assert r.timeout_ms(3000) == -1
+}
+
+test "shm_byte_size guards invalid and oversized dimensions" {
+    assert shm_byte_size(0, 100) is .None
+    assert shm_byte_size(100, 0) is .None
+    assert shm_byte_size(-10, 100) is .None
+    assert shm_byte_size(16385, 100) is .None
+    assert shm_byte_size(100, 16385) is .None
+    assert shm_byte_size(16384, 16384) == .Some((65536, 1_073_741_824))
+    assert shm_byte_size(1020, 640) == .Some((4080, 2_611_200))
+    provide { WlSys } {
+        let win = WlWindow { configured: true, phys_w: 20000, phys_h: 20000 }
+        assert win.acquire_frame() is .None
+    }
+}
+
+test "acquire_frame skips when both slots are busy" {
+    provide { WlSys } {
+        let win = WlWindow {
+            configured: true,
+            phys_w: 640,
+            phys_h: 480,
+            slot0: ShmSlot { busy: true },
+            slot1: ShmSlot { busy: true },
+        }
+        assert !win.has_free_slot()
+        assert win.acquire_frame() is .None
+        win.slot1.busy = false
+        assert win.has_free_slot()
+    }
+}
+
+test "delete_id recycles client ids cleanly" {
+    provide { WlSys } {
+        let win = WlWindow {}
+        let ui = kbit.ui.Ui.new()
+        let a = alloc_id(mut win)
+        let b = alloc_id(mut win)
+        assert a == 2 && b == 3
+        let pl = std.bytes.Bytes.with_capacity(4)
+        pl.push_u32_le(a)
+        handle_event(mut win, mut ui, WL_DISPLAY_ID, WL_DISPLAY_EVT_DELETE_ID, pl.view_of())
+        let c = alloc_id(mut win)
+        assert c == a
+        assert win.next_id == 4
+    }
+}
+
+test "xkb_init_fd rejects truncated and empty memfd without sigbus" {
+    provide { WlSys } {
+        let empty: [u8; 0] = []
+        let fd0 = WlSys.memfd_from_bytes(empty)
+        assert fd0 >= 0
+        assert WlSys.xkb_init_fd(fd0, 4096) is .None
+
+        let nonul: [u8; 64] = [65; 64]
+        let fd1 = WlSys.memfd_from_bytes(nonul)
+        assert fd1 >= 0
+        assert WlSys.xkb_init_fd(fd1, 64) is .None
+    }
+}
+
+test "ensure_slot flushes tx before create_pool and close destroys deco before toplevel" {
+    provide { WlSys } {
+        let sv: [i32; 2] = [-1, -1]
+        assert WlSys.socketpair(mut sv) == 0
+        let win = WlWindow {
+            fd: sv[0],
+            shm_id: 5,
+            surface_id: 10,
+            xdg_surface_id: 11,
+            toplevel_id: 12,
+            deco_id: 13,
+            configured: true,
+            width: 64,
+            height: 64,
+            phys_w: 64,
+            phys_h: 64,
+            next_id: 20,
+        }
+        let .Some(f1) = win.acquire_frame() else {
+            assert false
+            let _ = WlSys.close_fd(sv[0])
+            let _ = WlSys.close_fd(sv[1])
+            return
+        }
+        assert win.commit_frame(f1)
+        let .Some(f2) = win.acquire_frame() else {
+            assert false
+            win.close()
+            let _ = WlSys.close_fd(sv[1])
+            return
+        }
+        assert win.commit_frame(f2)
+        win.slot0.busy = false
+        win.slot1.busy = false
+        let peer_buf: [u8; 4096] = [0; 4096]
+        let peer_fds: [i32; 8] = [-1; 8]
+        let peer_nfds: u32 = 0
+        while WlSys.recv_msg(sv[1], mut peer_buf, mut peer_fds, mut peer_nfds) > 0 {
+            for i in 0u64..peer_nfds.to_u64() {
+                let _ = WlSys.close_fd(peer_fds[i])
+            }
+        }
+
+        win.phys_w = 80
+        win.phys_h = 80
+        let old_buf_id = win.slot0.buf_id
+        assert old_buf_id != 0
+        let .Some(_) = win.acquire_frame() else {
+            assert false
+            win.close()
+            let _ = WlSys.close_fd(sv[1])
+            return
+        }
+        let _ = win.flush()
+        let collected = std.bytes.Bytes.with_capacity(512)
+        for _ in 0u64..4 {
+            let nf: u32 = 0
+            let n = WlSys.recv_msg(sv[1], mut peer_buf, mut peer_fds, mut nf)
+            if n > 0 {
+                collected.push_bytes(peer_buf[..n.to_u64()])
+                for i in 0u64..nf.to_u64() {
+                    let _ = WlSys.close_fd(peer_fds[i])
+                }
+            }
+        }
+        let destroy_pos: i64 = -1
+        let pool_pos: i64 = -1
+        let at: u64 = 0
+        let idx_msg: i64 = 0
+        while at + 8 <= collected.len() {
+            let (oid, op, sz) = decode_header(collected.view_of(), at)
+            if oid == old_buf_id && op == WL_BUFFER_DESTROY && destroy_pos < 0 {
+                destroy_pos = idx_msg
+            }
+            if oid == 5 && op == WL_SHM_CREATE_POOL && pool_pos < 0 {
+                pool_pos = idx_msg
+            }
+            at += sz
+            idx_msg += 1
+        }
+        assert destroy_pos >= 0 && pool_pos > destroy_pos
+
+        let p: [i32; 2] = [-1, -1]
+        assert WlSys.pipe2(mut p) == 0
+        let _ = WlSys.close_fd(p[1])
+        win.rx_fds.push(p[0])
+        win.close()
+
+        let close_buf = std.bytes.Bytes.with_capacity(512)
+        let nf2: u32 = 0
+        let n2 = WlSys.recv_msg(sv[1], mut peer_buf, mut peer_fds, mut nf2)
+        if n2 > 0 {
+            close_buf.push_bytes(peer_buf[..n2.to_u64()])
+        }
+        let deco_pos: i64 = -1
+        let tl_pos: i64 = -1
+        at = 0
+        idx_msg = 0
+        while at + 8 <= close_buf.len() {
+            let (oid, op, sz) = decode_header(close_buf.view_of(), at)
+            if oid == 13 && op == ZXDG_DECO_DESTROY {
+                deco_pos = idx_msg
+            }
+            if oid == 12 && op == XDG_TOPLEVEL_DESTROY {
+                tl_pos = idx_msg
+            }
+            at += sz
+            idx_msg += 1
+        }
+        assert deco_pos >= 0 && tl_pos > deco_pos
+        assert win.rx_fds.len() == 0
+        let _ = WlSys.close_fd(sv[1])
+    }
+}
+
+test "reclaim_mismatched_slots shrinks idle slot and retires busy slot" {
+    provide { WlSys } {
+        let sv: [i32; 2] = [-1, -1]
+        assert WlSys.socketpair(mut sv) == 0
+        let win = WlWindow {
+            fd: sv[0],
+            shm_id: 5,
+            surface_id: 10,
+            configured: true,
+            width: 128,
+            height: 128,
+            phys_w: 128,
+            phys_h: 128,
+            next_id: 20,
+        }
+        let .Some(f0) = win.acquire_frame() else { assert false; return }
+        assert win.commit_frame(f0)
+        let .Some(f1) = win.acquire_frame() else { assert false; return }
+        assert win.commit_frame(f1)
+        win.slot0.busy = false
+        let busy_buf_id = win.slot1.buf_id
+
+        reclaim_mismatched_slots(mut win, 64, 64)
+        assert win.slot0.buf_id == 0
+        assert win.slot1.buf_id == 0
+        assert win.retired_slots.len() == 1
+
+        let ui = kbit.ui.Ui.new()
+        let empty: [u8; 0] = []
+        handle_event(mut win, mut ui, busy_buf_id, WL_BUFFER_EVT_RELEASE, empty)
+        assert win.retired_slots.len() == 0
+
+        let peer_buf: [u8; 4096] = [0; 4096]
+        let peer_fds: [i32; 8] = [-1; 8]
+        let nf: u32 = 0
+        while WlSys.recv_msg(sv[1], mut peer_buf, mut peer_fds, mut nf) > 0 {
+            for i in 0u64..nf.to_u64() {
+                let _ = WlSys.close_fd(peer_fds[i])
+            }
+        }
+        win.close()
+        let _ = WlSys.close_fd(sv[1])
+    }
+}
+
+test "roundtrip exits immediately on sigterm via signalfd" {
+    provide { WlSys } {
+        let sfd = WlSys.signals_open()
+        assert sfd >= 0
+        let sv: [i32; 2] = [-1, -1]
+        assert WlSys.socketpair(mut sv) == 0
+        let _ = WlSys.raise_term()
+        let t0 = WlSys.monotonic_ms()
+        let win = WlWindow { fd: sv[0], sig_fd: sfd }
+        let ui = kbit.ui.Ui.new()
+        let ok = roundtrip(mut win, mut ui, 2000)
+        let dt = WlSys.monotonic_ms() - t0
+        assert !ok
+        assert win.should_close
+        assert dt < 500
+        win.close()
+        let _ = WlSys.close_fd(sv[1])
+        WlSys.signals_close(sfd)
+    }
+}
+
+test "configure restores floating size on unmaximize and parses states" {
+    provide { WlSys } {
+        let sv: [i32; 2] = [-1, -1]
+        assert WlSys.socketpair(mut sv) == 0
+        let win = WlWindow {
+            fd: sv[0],
+            xdg_surface_id: 11,
+            toplevel_id: 12,
+            init_w: 800,
+            init_h: 500,
+            min_w: 320,
+            min_h: 200,
+            saved_floating_w: 800,
+            saved_floating_h: 500,
+            width: 800,
+            height: 500,
+        }
+        let ui = kbit.ui.Ui.new()
+        let tl1 = std.bytes.Bytes.with_capacity(16)
+        tl1.push_u32_le(900)
+        tl1.push_u32_le(600)
+        tl1.push_u32_le(0)
+        handle_event(mut win, mut ui, 12, XDG_TOPLEVEL_EVT_CONFIGURE, tl1.view_of())
+        let xs1 = std.bytes.Bytes.with_capacity(4)
+        xs1.push_u32_le(1)
+        handle_event(mut win, mut ui, 11, XDG_SURFACE_EVT_CONFIGURE, xs1.view_of())
+        assert win.width == 900 && win.height == 600 && !win.maximized && win.sent_min_w == 320
+
+        let tl2 = std.bytes.Bytes.with_capacity(20)
+        tl2.push_u32_le(1920)
+        tl2.push_u32_le(1080)
+        tl2.push_u32_le(4)
+        tl2.push_u32_le(XDG_TOPLEVEL_STATE_MAXIMIZED)
+        handle_event(mut win, mut ui, 12, XDG_TOPLEVEL_EVT_CONFIGURE, tl2.view_of())
+        handle_event(mut win, mut ui, 11, XDG_SURFACE_EVT_CONFIGURE, xs1.view_of())
+        assert win.width == 1920 && win.height == 1080 && win.maximized && win.sent_min_w == 0
+
+        let tl3 = std.bytes.Bytes.with_capacity(16)
+        tl3.push_u32_le(0)
+        tl3.push_u32_le(0)
+        tl3.push_u32_le(0)
+        handle_event(mut win, mut ui, 12, XDG_TOPLEVEL_EVT_CONFIGURE, tl3.view_of())
+        handle_event(mut win, mut ui, 11, XDG_SURFACE_EVT_CONFIGURE, xs1.view_of())
+        assert win.width == 900 && win.height == 600 && !win.maximized && win.sent_min_w == 320
+
+        win.close()
+        let _ = WlSys.close_fd(sv[1])
+    }
+}
+
+test "clipboard_set and clipboard_read roundtrip self-owned and seat cap drop" {
+    provide { WlSys } {
+        let sv: [i32; 2] = [-1, -1]
+        assert WlSys.socketpair(mut sv) == 0
+        let win = WlWindow {
+            fd: sv[0],
+            seat_id: 4,
+            seat_ver: 5,
+            pointer_id: 6,
+            keyboard_id: 7,
+            data_dev_mgr_id: 8,
+            data_dev_mgr_ver: 3,
+            data_dev_id: 9,
+            last_input_serial: 77,
+            next_id: 20,
+        }
+        assert win.clipboard_set("hello blood clipboard")
+        assert win.data_source_id != 0
+        let out = std.bytes.Bytes.new()
+        assert win.clipboard_read(mut out)
+        assert bytes_eq(out.view_of(), b"hello blood clipboard")
+
+        let ui = kbit.ui.Ui.new()
+        ui.mouse_in = true
+        let caps_zero = std.bytes.Bytes.with_capacity(4)
+        caps_zero.push_u32_le(0)
+        handle_event(mut win, mut ui, 4, WL_SEAT_EVT_CAPS, caps_zero.view_of())
+        assert win.pointer_id == 0 && win.keyboard_id == 0 && !ui.mouse_in
+
+        win.close()
+        let _ = WlSys.close_fd(sv[1])
+    }
+}
+
+test "recv_msg reports error and closes fds on fd_cap overflow" {
+    provide { WlSys } {
+        let sv: [i32; 2] = [-1, -1]
+        assert WlSys.socketpair(mut sv) == 0
+        let p: [i32; 2] = [-1, -1]
+        assert WlSys.pipe2(mut p) == 0
+        let payload: [u8; 4] = [1, 2, 3, 4]
+        let fds_in: [i32; 2] = [p[0], p[1]]
+        assert WlSys.send_msg(sv[0], payload, fds_in) == 4
+        let _ = WlSys.close_fd(p[0])
+        let _ = WlSys.close_fd(p[1])
+
+        let rbuf: [u8; 16] = [0; 16]
+        let small_fds: [i32; 1] = [-1]
+        let nfds: u32 = 99
+        let rc = WlSys.recv_msg(sv[1], mut rbuf, mut small_fds, mut nfds)
+        assert rc == -3
+        assert nfds == 0
+        let _ = WlSys.close_fd(sv[0])
+        let _ = WlSys.close_fd(sv[1])
+    }
+}
+
+test "zxdg_exporter_v2 global bind handle event and unexport destroy" {
+    provide { WlSys } {
+        let sv: [i32; 2] = [-1, -1]
+        assert WlSys.socketpair(mut sv) == 0
+        let win = WlWindow {
+            fd: sv[0],
+            reg_id: 2,
+            surface_id: 10,
+            toplevel_id: 12,
+            configured: true,
+            next_id: 20,
+        }
+        let ui = kbit.ui.Ui.new()
+
+        let reg_pl = WireBuf.new()
+        reg_pl.put_u32(77)
+        reg_pl.put_str("zxdg_exporter_v2")
+        reg_pl.put_u32(1)
+        handle_event(mut win, mut ui, 2, WL_REGISTRY_EVT_GLOBAL, reg_pl.bytes.view_of())
+        assert win.exporter_id == 20
+
+        let exp_id: u32 = 21
+        let sync_id: u32 = 22
+        let reply = WireBuf.new()
+        let a1 = reply.begin_msg(exp_id, ZXDG_EXPORTED_V2_EVT_HANDLE)
+        reply.put_str("hypr-handle-abc123")
+        assert reply.end_msg(a1)
+        let a2 = reply.begin_msg(sync_id, WL_CALLBACK_EVT_DONE)
+        reply.put_u32(0)
+        assert reply.end_msg(a2)
+        let empty_fds: [i32; 0] = []
+        assert WlSys.send_msg(sv[1], reply.bytes.view_of(), empty_fds) > 0
+
+        let exported = win.export_toplevel()
+        assert exported == .Some("wayland:hypr-handle-abc123")
+        assert win.exported_id == exp_id
+
+        win.unexport_toplevel()
+        assert win.exported_id == 0
+        assert win.export_handle.is_empty()
+
+        let peer_buf: [u8; 4096] = [0; 4096]
+        let peer_fds: [i32; 8] = [-1; 8]
+        let nf: u32 = 0
+        let got = std.bytes.Bytes.with_capacity(512)
+        for _ in 0u64..4 {
+            let n = WlSys.recv_msg(sv[1], mut peer_buf, mut peer_fds, mut nf)
+            if n <= 0 {
+                break
+            }
+            got.push_bytes(peer_buf[..n.to_u64()])
+        }
+        let saw_export = false
+        let saw_destroy = false
+        let at: u64 = 0
+        while at + 8 <= got.len() {
+            let (oid, op, sz) = decode_header(got.view_of(), at)
+            if oid == 20 && op == ZXDG_EXPORTER_V2_EXPORT_TOPLEVEL {
+                saw_export = true
+            }
+            if oid == exp_id && op == ZXDG_EXPORTED_V2_DESTROY {
+                saw_destroy = true
+            }
+            at += sz
+        }
+        assert saw_export
+        assert saw_destroy
+
+        win.close()
+        let _ = WlSys.close_fd(sv[1])
+    }
+}
+
+test "wl_data_device dnd enter motion leave and drop wire protocol" {
+    provide { WlSys } {
+        let sv: [i32; 2] = [-1, -1]
+        assert WlSys.socketpair(mut sv) == 0
+        let win = WlWindow {
+            fd: sv[0],
+            surface_id: 10,
+            data_dev_mgr_id: 8,
+            data_dev_mgr_ver: 3,
+            data_dev_id: 9,
+            width: 100,
+            height: 100,
+            phys_w: 200,
+            phys_h: 200,
+            next_id: 30,
+        }
+        let ui = kbit.ui.Ui.new()
+        let oid: u32 = 0xFF00_0001
+
+        let pl_new = std.bytes.Bytes.with_capacity(4)
+        pl_new.push_u32_le(oid)
+        handle_event(mut win, mut ui, 9, WL_DATA_DEV_EVT_DATA_OFFER, pl_new.view_of())
+        assert win.offers.len() == 1
+
+        let pl_mime = WireBuf.new()
+        pl_mime.put_str("text/uri-list")
+        handle_event(mut win, mut ui, oid, WL_DATA_OFFER_EVT_OFFER, pl_mime.bytes.view_of())
+        assert offer_has_uri_list(win, oid)
+
+        let pl_enter = std.bytes.Bytes.with_capacity(20)
+        pl_enter.push_u32_le(55)
+        pl_enter.push_u32_le(10)
+        pl_enter.push_u32_le(25u32 * 256)
+        pl_enter.push_u32_le(40u32 * 256)
+        pl_enter.push_u32_le(oid)
+        handle_event(mut win, mut ui, 9, WL_DATA_DEV_EVT_ENTER, pl_enter.view_of())
+        assert win.dnd_offer_id == oid
+        assert win.flush()
+
+        let pl_mot = std.bytes.Bytes.with_capacity(12)
+        pl_mot.push_u32_le(123)
+        pl_mot.push_u32_le(30u32 * 256)
+        pl_mot.push_u32_le(50u32 * 256)
+        handle_event(mut win, mut ui, 9, WL_DATA_DEV_EVT_MOTION, pl_mot.view_of())
+        assert win.flush()
+
+        let peer_buf: [u8; 4096] = [0; 4096]
+        let peer_fds: [i32; 8] = [-1; 8]
+        let nf: u32 = 0
+        let got = std.bytes.Bytes.with_capacity(512)
+        for _ in 0u64..4 {
+            let n = WlSys.recv_msg(sv[1], mut peer_buf, mut peer_fds, mut nf)
+            if n <= 0 {
+                break
+            }
+            got.push_bytes(peer_buf[..n.to_u64()])
+            for i in 0u64..nf.to_u64() {
+                let _ = WlSys.close_fd(peer_fds[i])
+            }
+        }
+        let saw_accept = false
+        let saw_actions = false
+        let at: u64 = 0
+        while at + 8 <= got.len() {
+            let (obj, op, sz) = decode_header(got.view_of(), at)
+            if obj == oid && op == WL_DATA_OFFER_ACCEPT {
+                saw_accept = true
+            }
+            if obj == oid && op == WL_DATA_OFFER_SET_ACTIONS {
+                saw_actions = true
+            }
+            at += sz
+        }
+        assert saw_accept && saw_actions
+
+        let empty: [u8; 0] = []
+        handle_event(mut win, mut ui, 9, WL_DATA_DEV_EVT_LEAVE, empty)
+        assert win.dnd_offer_id == 0
+        assert win.offers.len() == 0
+
+        let oid2: u32 = 0xFF00_0002
+        let pl_new2 = std.bytes.Bytes.with_capacity(4)
+        pl_new2.push_u32_le(oid2)
+        handle_event(mut win, mut ui, 9, WL_DATA_DEV_EVT_DATA_OFFER, pl_new2.view_of())
+        handle_event(mut win, mut ui, oid2, WL_DATA_OFFER_EVT_OFFER, pl_mime.bytes.view_of())
+        let pl_enter2 = std.bytes.Bytes.with_capacity(20)
+        pl_enter2.push_u32_le(56)
+        pl_enter2.push_u32_le(10)
+        pl_enter2.push_u32_le(10u32 * 256)
+        pl_enter2.push_u32_le(20u32 * 256)
+        pl_enter2.push_u32_le(oid2)
+        handle_event(mut win, mut ui, 9, WL_DATA_DEV_EVT_ENTER, pl_enter2.view_of())
+        handle_event(mut win, mut ui, 9, WL_DATA_DEV_EVT_DROP, empty)
+        assert win.dnd_offer_id == 0
+        assert win.offers.len() == 0
+
+        let got2 = std.bytes.Bytes.with_capacity(512)
+        let saw_fd = false
+        for _ in 0u64..8 {
+            let nf2: u32 = 0
+            let n2 = WlSys.recv_msg(sv[1], mut peer_buf, mut peer_fds, mut nf2)
+            if n2 <= 0 {
+                break
+            }
+            got2.push_bytes(peer_buf[..n2.to_u64()])
+            if nf2 > 0 {
+                saw_fd = true
+            }
+            for i in 0u64..nf2.to_u64() {
+                let _ = WlSys.close_fd(peer_fds[i])
+            }
+        }
+        let saw_recv = false
+        let saw_finish = false
+        let saw_destroy = false
+        at = 0
+        while at + 8 <= got2.len() {
+            let (obj, op, sz) = decode_header(got2.view_of(), at)
+            if obj == oid2 && op == WL_DATA_OFFER_RECEIVE {
+                saw_recv = true
+            }
+            if obj == oid2 && op == WL_DATA_OFFER_FINISH {
+                saw_finish = true
+            }
+            if obj == oid2 && op == WL_DATA_OFFER_DESTROY {
+                saw_destroy = true
+            }
+            at += sz
+        }
+        assert saw_recv && saw_fd && saw_finish && saw_destroy
+
+        win.close()
+        let _ = WlSys.close_fd(sv[1])
+    }
+}
+
+test "inotify helpers init watch drain and remove cleanly" {
+    provide { std.sys.Host, WlSys } {
+        let ifd = inotify_init()
+        assert ifd >= 0
+        assert !inotify_drain(ifd)
+        let .Ok(td) = try std.r#test.TempDir.with_prefix("kbit-inotify-") else {
+            let _ = WlSys.close_fd(ifd)
+            assert false
+            return
+        }
+        let fp = std.path.join(td.path(), "a.txt")
+        let _ = try std.sys.write_text(fp, "v1")
+        let wd = inotify_watch_file(ifd, fp)
+        assert wd >= 0
+        let _ = try std.sys.write_text(fp, "v2")
+        assert inotify_drain(ifd)
+        assert !inotify_drain(ifd)
+        inotify_rm_watch(ifd, wd)
+        assert !inotify_drain(ifd)
+        let _ = WlSys.close_fd(ifd)
+        let _ = try td.close()
+    }
+}

@@ -1,0 +1,149 @@
+namespace kbit.color
+
+@inline(always)
+pub fn div255(v: u32) -> u32 {
+    (v + 1 + (v >> 8)) >> 8
+}
+
+@inline(always)
+pub fn div255_u16(v: u16) -> u8 {
+    ((v + 1 + (v >> 8)) >> 8).to_u8()
+}
+
+@inline(always)
+pub fn pack_xrgb(r: u8, g: u8, b: u8) -> u32 {
+    0xFF00_0000 | (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32()
+}
+
+@inline(always)
+pub fn pack_argb(a: u8, r: u8, g: u8, b: u8) -> u32 {
+    (a.to_u32() << 24) | (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32()
+}
+
+@inline(always)
+pub fn rgb_to_xrgb(rgb: u32) -> u32 {
+    0xFF00_0000 | (rgb & 0x00FF_FFFF)
+}
+
+@inline(always)
+pub fn channel_a(px: u32) -> u8 {
+    (px >> 24).to_u8()
+}
+
+@inline(always)
+pub fn channel_r(px: u32) -> u8 {
+    (px >> 16).to_u8()
+}
+
+@inline(always)
+pub fn channel_g(px: u32) -> u8 {
+    (px >> 8).to_u8()
+}
+
+@inline(always)
+pub fn channel_b(px: u32) -> u8 {
+    px.to_u8()
+}
+
+@inline(always)
+pub fn rgba_to_argb(px: u32) -> u32 {
+    (px & 0xFF00_FF00) | ((px & 0x0000_00FF) << 16) | ((px >> 16) & 0x0000_00FF)
+}
+
+@inline(always)
+pub fn premul_px(px: u32, is_rgba: bool) -> u32 {
+    let argb = if is_rgba { rgba_to_argb(px) } else { px }
+    let a = (argb >> 24) & 0xFF
+    let r = div255(((argb >> 16) & 0xFF) * a)
+    let g = div255(((argb >> 8) & 0xFF) * a)
+    let b = div255((argb & 0xFF) * a)
+    (a << 24) | (r << 16) | (g << 8) | b
+}
+
+@inline(always)
+pub fn blend_rgb_alpha(dst: u32, src_rgb: u32, alpha: u8) -> u32 {
+    let a = alpha.to_u32()
+    let inv = 255 - a
+    let sr = (src_rgb >> 16) & 0xFF
+    let sg = (src_rgb >> 8) & 0xFF
+    let sb = src_rgb & 0xFF
+    let dr = (dst >> 16) & 0xFF
+    let dg = (dst >> 8) & 0xFF
+    let db = dst & 0xFF
+    let r = div255(sr * a + dr * inv)
+    let g = div255(sg * a + dg * inv)
+    let b = div255(sb * a + db * inv)
+    0xFF00_0000 | (r << 16) | (g << 8) | b
+}
+
+@inline(always)
+pub fn blend_argb_over(dst: u32, src_argb: u32, global_alpha: u8) -> u32 {
+    let sa = div255(((src_argb >> 24) & 0xFF) * global_alpha.to_u32())
+    let inv = 255 - sa
+    let sr = (src_argb >> 16) & 0xFF
+    let sg = (src_argb >> 8) & 0xFF
+    let sb = src_argb & 0xFF
+    let dr = (dst >> 16) & 0xFF
+    let dg = (dst >> 8) & 0xFF
+    let db = dst & 0xFF
+    let r = div255(sr * sa + dr * inv)
+    let g = div255(sg * sa + dg * inv)
+    let b = div255(sb * sa + db * inv)
+    let out_a: u32 = if sa != 0 { 0xFF00_0000 } else { dst & 0xFF00_0000 }
+    out_a | (r << 16) | (g << 8) | b
+}
+
+@inline(always)
+pub fn blend_premul_over(dst: u32, src_premul: u32) -> u32 {
+    let sa = (src_premul >> 24) & 0xFF
+    let inv = 255 - sa
+    let sr = (src_premul >> 16) & 0xFF
+    let sg = (src_premul >> 8) & 0xFF
+    let sb = src_premul & 0xFF
+    let dr = div255(((dst >> 16) & 0xFF) * inv)
+    let dg = div255(((dst >> 8) & 0xFF) * inv)
+    let db = div255((dst & 0xFF) * inv)
+    let out_a: u32 = if sa != 0 { 0xFF00_0000 } else { dst & 0xFF00_0000 }
+    out_a | ((sr + dr) << 16) | ((sg + dg) << 8) | (sb + db)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn lerp_xrgb(p0: u32, p1: u32, fx: u32) -> u32 {
+    let ifx = 256 - fx
+    let rb = (((p0 & 0x00FF_00FF) * ifx + (p1 & 0x00FF_00FF) * fx + 0x0080_0080) >> 8) & 0x00FF_00FF
+    let g = (((p0 >> 8) & 0xFF) * ifx + ((p1 >> 8) & 0xFF) * fx + 128) & 0xFF00
+    0xFF00_0000 | rb | g
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn lerp_argb(p0: u32, p1: u32, fx: u32) -> u32 {
+    let ifx = 256 - fx
+    let rb = (((p0 & 0x00FF_00FF) * ifx + (p1 & 0x00FF_00FF) * fx + 0x0080_0080) >> 8) & 0x00FF_00FF
+    let ag = ((((p0 >> 8) & 0x00FF_00FF) * ifx + ((p1 >> 8) & 0x00FF_00FF) * fx + 0x0080_0080) >> 8) & 0x00FF_00FF
+    rb | (ag << 8)
+}
+
+test "div255 exact all products" {
+    for a in 0u32..=255 {
+        for b in 0u32..=255 {
+            let prod = a * b
+            assert div255(prod) == prod / 255
+        }
+    }
+}
+
+test "premul and blend invariants" {
+    let p = premul_px(0x80FF_8040, false)
+    assert channel_a(p) == 0x80
+    assert channel_r(p) <= channel_a(p)
+    assert channel_g(p) <= channel_a(p)
+    assert channel_b(p) <= channel_a(p)
+    assert blend_rgb_alpha(0xFF10_2030, 0xAABBCC, 255) == 0xFFAA_BBCC
+    assert blend_rgb_alpha(0xFF10_2030, 0xAABBCC, 0) == 0xFF10_2030
+    assert rgba_to_argb(0x8033_2211) == 0x8011_2233
+    assert lerp_xrgb(0xFF00_0000, 0xFFFF_FFFF, 0) == 0xFF00_0000
+    assert lerp_xrgb(0xFF00_0000, 0xFFFF_FFFF, 256) == 0xFFFF_FFFF
+    assert lerp_argb(0x0000_0000, 0xFFFF_FFFF, 256) == 0xFFFF_FFFF
+}

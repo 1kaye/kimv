@@ -1,0 +1,285 @@
+namespace image
+
+/// Hard ceiling for a single filtered/inflated PNG scanline stream (256 MiB).
+priv const PNG_MAX_RAW_BYTES: u64 = 268_435_456
+/// Signature, 13-byte IHDR, one IDAT and IEND, including chunk framing.
+priv const PNG_CONTAINER_BYTES: u64 = 8 + 13 + 3 * 12
+
+@derive(Copy)
+priv enum PngKey16 {
+    Absent,
+    Gray(u16),
+    Rgb([u16; 3]),
+}
+
+priv fn png_decode_frame_16(data: [u8], header: Header, frame: PngFrame, caps: Caps) -> Image16 fails { Error } {
+    if header.w == 0 || header.h == 0 || header.w > 0x7fff_ffff || header.h > 0x7fff_ffff {
+        fail .Malformed
+    }
+    if frame.interlace > 1 { fail .Malformed }
+    if frame.depth != 16 { fail .Unsupported }
+    let in_color: ColorType = match frame.color {
+        0 => .Gray,
+        2 => .Rgb,
+        4 => .GrayAlpha,
+        6 => .Rgba,
+        _ => fail .Unsupported,
+    }
+    if header.channels != in_color.channels() { fail .Malformed }
+    if frame.palette is .Some(palette) {
+        if !png_chunk_in_bounds(palette, data) { fail .Malformed }
+        if !data[palette.payload - 4..palette.payload].eq(b"PLTE") { fail .Malformed }
+        if png_plte_entries(frame.color, frame.depth, palette.len) is .None { fail .Malformed }
+    }
+    let out_color = in_color
+    let key: PngKey16 = .Absent
+    if frame.transparency is .Some(trns) {
+        if !png_trns_len_ok(frame.color, trns.len, .None) || !png_chunk_in_bounds(trns, data) {
+            fail .Malformed
+        }
+        if !data[trns.payload - 4..trns.payload].eq(b"tRNS") { fail .Malformed }
+        match in_color {
+            .Gray => {
+                key = .Gray(std.bytes.load_u16_be(data, trns.payload))
+                out_color = .GrayAlpha
+            },
+            .Rgb => {
+                key = .Rgb([
+                    std.bytes.load_u16_be(data, trns.payload),
+                    std.bytes.load_u16_be(data, trns.payload + 2),
+                    std.bytes.load_u16_be(data, trns.payload + 4),
+                ])
+                out_color = .Rgba
+            },
+            .GrayAlpha | .Rgba => fail .Malformed,
+        }
+    }
+    let total = pixel_samples16(header.w, header.h, out_color, caps.max_pixels)?
+    let expected = png_raw_size(header.w, header.h, in_color.channels().to_u32(), 16, frame.interlace)?
+    if expected > PNG_MAX_RAW_BYTES { fail .PixelLimit { w: header.w, h: header.h } }
+
+    let first = frame.idat
+    let idat_spill: Vec<u8> = []
+    let spilled = png_collect_idat(data, first, frame.chunks, caps.max_chunks, mut idat_spill)?
+    let zbytes: [u8] = if spilled { idat_spill.view_of() } else { data[first.payload..first.payload + first.len] }
+    let inflated = png.inflate_rows(zbytes, expected, caps.max_chunks)?
+    let samples: Vec<u16> = Vec.filled(total, 0)
+    {
+        let raw_len = inflated.len()
+        let raw_slice = inflated.view_of_mut()
+        let out = samples.view_of_mut()
+        let raw_at: u64 = 0
+        if frame.interlace == 0 {
+            let full = PngPass { x0: 0, y0: 0, dx: 1, dy: 1, w: header.w, h: header.h }
+            png_decode_pass_16(mut raw_slice, mut raw_at, full, header.w, in_color, key, mut out)?
+        } else {
+            for base in ADAM7 {
+                let (w, h) = pass_size(header.w, header.h, base.x0, base.y0, base.dx, base.dy)
+                let pass = PngPass { w, h, ..base }
+                png_decode_pass_16(mut raw_slice, mut raw_at, pass, header.w, in_color, key, mut out)?
+            }
+        }
+        if raw_at != raw_len { fail .Malformed }
+    }
+    Image16 { width: header.w, height: header.h, color: out_color, samples: move samples }
+}
+
+priv fn png_decode_pass_16(
+    mut raw: [u8],
+    mut at: u64,
+    pass: PngPass,
+    image_width: u32,
+    in_color: ColorType,
+    key: PngKey16,
+    mut out: [u16],
+) fails { Error } {
+    if pass.w == 0 || pass.h == 0 { return }
+    let in_channels = in_color.channels().to_u64()
+    let out_channels = in_channels + (if key is .Absent { 0 } else { 1 })
+    let bpp = in_channels * 2
+    let row_bytes = pass.w.to_u64() * bpp
+    let stride = row_bytes + 1
+    let row_at = at
+    let step = pass.dx.to_u64() * out_channels
+    let pw = pass.w.to_u64()
+    let width64 = image_width.to_u64()
+    for y in 0..pass.h.to_u64() {
+        if row_at > raw.len() || stride > raw.len() - row_at { fail .Malformed }
+        let src = row_at + 1
+        let has_up = y > 0
+        png_unfilter_row(mut raw, raw[row_at], src, src,
+            if has_up { src - stride } else { 0 }, row_bytes, bpp, has_up)?
+        let row: [u8] = raw[src..src + row_bytes]
+        let oy = pass.y0 + y.to_u32() * pass.dy
+        let out_at = (oy.to_u64() * width64 + pass.x0.to_u64()) * out_channels
+        match in_color {
+            .Gray => {
+                for x in 0..pw {
+                    let g = std.bytes.load_u16_be(row, x * 2)
+                    out[out_at] = g
+                    if key is .Gray(kg) {
+                        out[out_at + 1] = if g == kg { 0 } else { 0xffff }
+                    }
+                    out_at += step
+                }
+            },
+            .GrayAlpha => {
+                for x in 0..pw {
+                    let rb = x * 4
+                    out[out_at] = std.bytes.load_u16_be(row, rb)
+                    out[out_at + 1] = std.bytes.load_u16_be(row, rb + 2)
+                    out_at += step
+                }
+            },
+            .Rgb => {
+                for x in 0..pw {
+                    let rb = x * 6
+                    let r = std.bytes.load_u16_be(row, rb)
+                    let g = std.bytes.load_u16_be(row, rb + 2)
+                    let b = std.bytes.load_u16_be(row, rb + 4)
+                    out[out_at] = r
+                    out[out_at + 1] = g
+                    out[out_at + 2] = b
+                    if key is .Rgb(krgb) {
+                        let hidden = r == krgb[0] && g == krgb[1] && b == krgb[2]
+                        out[out_at + 3] = if hidden { 0 } else { 0xffff }
+                    }
+                    out_at += step
+                }
+            },
+            .Rgba => {
+                for x in 0..pw {
+                    let rb = x * 8
+                    out[out_at] = std.bytes.load_u16_be(row, rb)
+                    out[out_at + 1] = std.bytes.load_u16_be(row, rb + 2)
+                    out[out_at + 2] = std.bytes.load_u16_be(row, rb + 4)
+                    out[out_at + 3] = std.bytes.load_u16_be(row, rb + 6)
+                    out_at += step
+                }
+            },
+        }
+        row_at += stride
+    }
+    at = row_at
+}
+
+priv fn png_encode_raster_16(source: view Image16) -> Vec<u8> fails { Error } {
+    let _ = source.validate(MAX_RASTER_PIXELS)?
+    let w = source.width
+    let h = source.height
+    let color = source.color
+    let color_type: u8 = match color {
+        .Gray => 0,
+        .GrayAlpha => 4,
+        .Rgb => 2,
+        .Rgba => 6,
+    }
+    let channels = color.channels().to_u64()
+    let bpp = channels * 2
+    let row_samples = w.to_u64() * channels
+    let row_bytes = row_samples * 2
+    let stride = row_bytes + 1
+    let h64 = h.to_u64()
+    let raw_size = stride * h64
+    if raw_size > PNG_MAX_RAW_BYTES { fail .PixelLimit { w, h } }
+    let raw: Vec<u8> = Vec.filled(raw_size, 0)
+    let cur: Vec<u8> = Vec.filled(row_bytes, 0)
+    let prev: Vec<u8> = if h > 1 { Vec.filled(row_bytes, 0) } else { [] }
+    let samples = source.samples.view_of()
+    for y in 0..h64 {
+        {
+            let cur_s = cur.view_of_mut()
+            let s0 = y * row_samples
+            for i in 0..row_samples {
+                std.bytes.store_u16_be_slice(mut cur_s, i * 2, samples[s0 + i])
+            }
+        }
+        {
+            let cur_r = cur.view_of()
+            let above: [u8] = if y > 0 { prev.view_of() } else { [] }
+            let filter = png_best_filter_16(cur_r, above, bpp)
+            let base = y * stride
+            raw[base] = filter
+            let dst = raw.slice_mut(base + 1, base + stride)
+            png_emit_filter_16(filter, cur_r, above, bpp, mut dst)
+        }
+        if y + 1 < h64 {
+            let tmp = move prev
+            prev = move cur
+            cur = move tmp
+        }
+    }
+    let compressed = png.compress_rows(move raw)
+    if compressed.len() > PNG_MAX_IDAT_BYTES { fail .PixelLimit { w, h } }
+    let out: Vec<u8> = Vec.with_capacity_u8(compressed.len() + PNG_CONTAINER_BYTES)
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    let ihdr: [u8; 13] = [0; 13]
+    std.bytes.store_u32_be_slice(mut ihdr, 0, w)
+    std.bytes.store_u32_be_slice(mut ihdr, 4, h)
+    ihdr[8] = 16
+    ihdr[9] = color_type
+    png_push_chunk_16(mut out, b"IHDR", ihdr)
+    png_push_chunk_16(mut out, b"IDAT", compressed)
+    png_push_chunk_16(mut out, b"IEND", [])
+    out
+}
+
+priv fn png_push_chunk_16(mut out: Vec<u8>, name: [u8; 4], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let start = out.len()
+    out.push_bytes(name)
+    out.push_bytes(data)
+    let crc = std.hash.crc32(out.view_of()[start..out.len()])
+    out.push_u32_be(crc)
+}
+
+@inline
+priv fn png_residual_mag(x: i32, pred: i32) -> u64 {
+    let r = (x - pred + 256) & 255
+    (if r >= 128 { 256 - r } else { r }).to_u64()
+}
+
+priv fn png_best_filter_16(cur: [u8], above: [u8], bpp: u64) -> u8 {
+    let has_up = above.len() == cur.len()
+    let scores: [u64; 5] = [0; 5]
+    for i in 0..cur.len() {
+        let x = cur[i].to_i32()
+        let left = if i >= bpp { cur[i - bpp].to_i32() } else { 0 }
+        let up = if has_up { above[i].to_i32() } else { 0 }
+        let diag = if has_up && i >= bpp { above[i - bpp].to_i32() } else { 0 }
+        scores[0] += png_residual_mag(x, 0)
+        scores[1] += png_residual_mag(x, left)
+        scores[2] += png_residual_mag(x, up)
+        scores[3] += png_residual_mag(x, (left + up) >> 1)
+        scores[4] += png_residual_mag(x, paeth(left, up, diag))
+    }
+    let best: u8 = 0
+    let best_score = scores[0]
+    let f: u64 = 1
+    while f < 5 {
+        if scores[f] < best_score {
+            best_score = scores[f]
+            best = f.to_u8()
+        }
+        f += 1
+    }
+    best
+}
+
+priv fn png_emit_filter_16(filter: u8, cur: [u8], above: [u8], bpp: u64, mut dst: [u8]) {
+    let has_up = above.len() == cur.len()
+    for i in 0..cur.len() {
+        let x = cur[i].to_i32()
+        let left = if i >= bpp { cur[i - bpp].to_i32() } else { 0 }
+        let up = if has_up { above[i].to_i32() } else { 0 }
+        let diag = if has_up && i >= bpp { above[i - bpp].to_i32() } else { 0 }
+        let pred = match filter {
+            0 => 0,
+            1 => left,
+            2 => up,
+            3 => (left + up) >> 1,
+            _ => paeth(left, up, diag),
+        }
+        dst[i] = ((x - pred + 256) & 255).to_u8()
+    }
+}

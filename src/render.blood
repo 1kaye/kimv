@@ -1,0 +1,1266 @@
+namespace kimv
+
+const MIN_SCALE: f64 = 0.01
+const MAX_SCALE: f64 = 100.0
+const ZOOM_BASE: f64 = 1.25
+const D4_EPS: f64 = 1e-6
+const PAN_MIN_VISIBLE: f64 = 16.0
+const SRC_SPAN_EPS: f64 = 1.0 / 256.0
+
+const CHECKER_LIGHT: u32 = 0xFFC0_C0C0
+const CHECKER_DARK: u32 = 0xFF80_8080
+
+const CMD_BG_RGB: u32 = 0x000000
+const CMD_BG_ALPHA: u8 = 0xE0
+const CMD_FG_RGB: u32 = 0xFFFFFF
+
+const I32_MIN_I64: i64 = -2147483648
+const I32_MAX_I64: i64 = 2147483647
+
+@inline(always)
+priv fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if !x.is_finite() || x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+@inline(always)
+priv fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+@inline(always)
+priv fn clamp_i32_from_i64(x: i64) -> i32 {
+    if x < I32_MIN_I64 {
+        std.i32.MIN
+    } else if x > I32_MAX_I64 {
+        std.i32.MAX
+    } else {
+        x.to_i32()
+    }
+}
+
+@inline(always)
+priv fn sanitize_pan_pct(p: f64) -> f64 {
+    if !p.is_finite() {
+        50.0
+    } else if p < 0.0 {
+        0.0
+    } else if p > 100.0 {
+        100.0
+    } else {
+        p
+    }
+}
+
+@inline(always)
+priv fn sanitize_deg(deg: f64) -> f64 {
+    if !deg.is_finite() {
+        0.0
+    } else {
+        let r = std.f64.rem_euclid(deg, 360.0)
+        if !r.is_finite() || r < 0.0 || r >= 360.0 {
+            0.0
+        } else {
+            r
+        }
+    }
+}
+
+@inline(always)
+priv fn sanitize_view(mut v: ViewState) {
+    if !v.x.is_finite() {
+        v.x = 0.0
+    }
+    if !v.y.is_finite() {
+        v.y = 0.0
+    }
+    if !v.scale.is_finite() || v.scale <= 0.0 {
+        v.scale = 1.0
+    } else {
+        v.scale = clamp_f64(v.scale, MIN_SCALE, MAX_SCALE)
+    }
+    if !v.rotation.is_finite() {
+        v.rotation = 0.0
+    }
+    v.initial_pan_x = sanitize_pan_pct(v.initial_pan_x)
+    v.initial_pan_y = sanitize_pan_pct(v.initial_pan_y)
+}
+
+@inline(always)
+priv fn compose_transform(v: ViewState) -> (f64, bool) {
+    let eff: f64 = sanitize_deg(v.rotation) + (if v.flip_v { 180.0 } else { 0.0 })
+    let uf: bool = v.flip_h != v.flip_v
+    let erot: f64 = v.exif_rot.to_f64()
+    let deg: f64 = eff + (if uf { -erot } else { erot })
+    (sanitize_deg(deg), uf != v.exif_flip_h)
+}
+
+pub fn view_default(scaling: Scaling, upscaling: Upscaling, pan_x: f64, pan_y: f64) -> ViewState {
+    ViewState {
+        x: 0.0,
+        y: 0.0,
+        scale: 1.0,
+        rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
+        exif_rot: 0,
+        exif_flip_h: false,
+        scaling,
+        upscaling,
+        initial_pan_x: sanitize_pan_pct(pan_x),
+        initial_pan_y: sanitize_pan_pct(pan_y),
+    }
+}
+
+pub fn effective_d4(v: ViewState) -> Option<i32> {
+    let (d, fl) = compose_transform(v)
+    let q_f: f64 = std.f64.round(d / 90.0)
+    if std.f64.abs(d - q_f * 90.0) > D4_EPS {
+        return .None
+    }
+    let q: i32 = (q_f.to_i64() % 4).to_i32()
+    .Some(if fl { 4 + q } else { q })
+}
+
+pub fn effective_dims(v: ViewState, orig_w: u32, orig_h: u32) -> (f64, f64) {
+    if orig_w == 0 || orig_h == 0 {
+        return (0.0, 0.0)
+    }
+    let w: f64 = orig_w.to_f64()
+    let h: f64 = orig_h.to_f64()
+    if effective_d4(v) is .Some(d4) {
+        if (d4 & 1) != 0 {
+            return (h, w)
+        }
+        return (w, h)
+    }
+    let (deg, _) = compose_transform(v)
+    let rad: f64 = deg * (std.f64.PI / 180.0)
+    let (s_raw, c_raw) = std.f64.sin_cos(rad)
+    let c: f64 = std.f64.abs(c_raw)
+    let s: f64 = std.f64.abs(s_raw)
+    (w * c + h * s, w * s + h * c)
+}
+
+pub fn fit_view(mut v: ViewState, orig_w: u32, orig_h: u32, win_w: i32, win_h: i32) {
+    sanitize_view(mut v)
+    if orig_w == 0 || orig_h == 0 || win_w <= 0 || win_h <= 0 {
+        v.scale = 1.0
+        v.x = 0.0
+        v.y = 0.0
+        return
+    }
+    let (rw, rh) = effective_dims(v, orig_w, orig_h)
+    if !rw.is_finite() || !rh.is_finite() || rw <= 0.0 || rh <= 0.0 {
+        v.scale = 1.0
+        v.x = 0.0
+        v.y = 0.0
+        return
+    }
+    let ww: f64 = win_w.to_f64()
+    let wh: f64 = win_h.to_f64()
+    let sx: f64 = ww / rw
+    let sy: f64 = wh / rh
+    let fit: f64 = if sx < sy { sx } else { sy }
+    let sc: f64 = match v.scaling {
+        .None => 1.0,
+        .Shrink => if fit < 1.0 { fit } else { 1.0 },
+        .Full => fit,
+        .Crop => if sx > sy { sx } else { sy },
+    }
+    v.scale = clamp_f64(sc, MIN_SCALE, MAX_SCALE)
+    let dw: f64 = rw * v.scale
+    let dh: f64 = rh * v.scale
+    let ipx: f64 = v.initial_pan_x / 100.0
+    let ipy: f64 = v.initial_pan_y / 100.0
+    v.x = if dw > ww { (ww - dw) * ipx } else { (ww - dw) * 0.5 }
+    v.y = if dh > wh { (wh - dh) * ipy } else { (wh - dh) * 0.5 }
+}
+
+pub fn reset_view(mut v: ViewState, orig_w: u32, orig_h: u32, win_w: i32, win_h: i32) {
+    v.rotation = 0.0
+    v.flip_h = false
+    v.flip_v = false
+    fit_view(mut v, orig_w, orig_h, win_w, win_h)
+}
+
+pub fn center_view(mut v: ViewState, orig_w: u32, orig_h: u32, win_w: i32, win_h: i32) {
+    sanitize_view(mut v)
+    if orig_w == 0 || orig_h == 0 || win_w <= 0 || win_h <= 0 {
+        v.x = 0.0
+        v.y = 0.0
+        return
+    }
+    let (rw, rh) = effective_dims(v, orig_w, orig_h)
+    v.x = (win_w.to_f64() - rw * v.scale) * 0.5
+    v.y = (win_h.to_f64() - rh * v.scale) * 0.5
+}
+
+pub fn clamp_pan(mut v: ViewState, orig_w: u32, orig_h: u32, win_w: i32, win_h: i32) {
+    sanitize_view(mut v)
+    if orig_w == 0 || orig_h == 0 || win_w <= 0 || win_h <= 0 {
+        return
+    }
+    let (rw, rh) = effective_dims(v, orig_w, orig_h)
+    let dw: f64 = rw * v.scale
+    let dh: f64 = rh * v.scale
+    let ww: f64 = win_w.to_f64()
+    let wh: f64 = win_h.to_f64()
+    let vis_x: f64 = if dw * 0.5 < PAN_MIN_VISIBLE { dw * 0.5 } else { PAN_MIN_VISIBLE }
+    let vis_y: f64 = if dh * 0.5 < PAN_MIN_VISIBLE { dh * 0.5 } else { PAN_MIN_VISIBLE }
+    let min_x: f64 = vis_x - dw
+    let max_x: f64 = ww - vis_x
+    if min_x > max_x {
+        v.x = (ww - dw) * 0.5
+    } else {
+        v.x = clamp_f64(v.x, min_x, max_x)
+    }
+    let min_y: f64 = vis_y - dh
+    let max_y: f64 = wh - vis_y
+    if min_y > max_y {
+        v.y = (wh - dh) * 0.5
+    } else {
+        v.y = clamp_f64(v.y, min_y, max_y)
+    }
+}
+
+pub fn pan_by(mut v: ViewState, dx: f64, dy: f64, orig_w: u32, orig_h: u32, win_w: i32, win_h: i32) {
+    sanitize_view(mut v)
+    if dx.is_finite() {
+        let nx = v.x + dx
+        if nx.is_finite() {
+            v.x = nx
+        }
+    }
+    if dy.is_finite() {
+        let ny = v.y + dy
+        if ny.is_finite() {
+            v.y = ny
+        }
+    }
+    clamp_pan(mut v, orig_w, orig_h, win_w, win_h)
+}
+
+pub fn zoom_at(mut v: ViewState, steps: f64, pivot_x: f64, pivot_y: f64, orig_w: u32, orig_h: u32, win_w: i32, win_h: i32) {
+    sanitize_view(mut v)
+    if !steps.is_finite() {
+        clamp_pan(mut v, orig_w, orig_h, win_w, win_h)
+        return
+    }
+    let old_scale: f64 = v.scale
+    let factor: f64 = std.f64.pow(ZOOM_BASE, steps)
+    let new_scale: f64 = if factor.is_finite() && factor > 0.0 {
+        clamp_f64(old_scale * factor, MIN_SCALE, MAX_SCALE)
+    } else if steps > 0.0 {
+        MAX_SCALE
+    } else {
+        MIN_SCALE
+    }
+    let ratio: f64 = new_scale / old_scale
+    let px: f64 = if pivot_x.is_finite() { pivot_x } else { win_w.to_f64() * 0.5 }
+    let py: f64 = if pivot_y.is_finite() { pivot_y } else { win_h.to_f64() * 0.5 }
+    let nx: f64 = px - (px - v.x) * ratio
+    let ny: f64 = py - (py - v.y) * ratio
+    v.x = if nx.is_finite() { nx } else { 0.0 }
+    v.y = if ny.is_finite() { ny } else { 0.0 }
+    v.scale = new_scale
+    clamp_pan(mut v, orig_w, orig_h, win_w, win_h)
+}
+
+pub fn zoom_actual(mut v: ViewState, orig_w: u32, orig_h: u32, win_w: i32, win_h: i32) {
+    sanitize_view(mut v)
+    v.scale = 1.0
+    center_view(mut v, orig_w, orig_h, win_w, win_h)
+}
+
+pub fn rotate_by(mut v: ViewState, deg: f64, orig_w: u32, orig_h: u32, win_w: i32, win_h: i32) {
+    sanitize_view(mut v)
+    if deg.is_finite() {
+        v.rotation = sanitize_deg(v.rotation + deg)
+    }
+    fit_view(mut v, orig_w, orig_h, win_w, win_h)
+}
+
+pub fn rotate_to(mut v: ViewState, deg: f64, orig_w: u32, orig_h: u32, win_w: i32, win_h: i32) {
+    sanitize_view(mut v)
+    if deg.is_finite() {
+        v.rotation = sanitize_deg(deg)
+    }
+    fit_view(mut v, orig_w, orig_h, win_w, win_h)
+}
+
+pub fn flip_horizontal(mut v: ViewState) {
+    sanitize_view(mut v)
+    v.flip_h = !v.flip_h
+}
+
+pub fn flip_vertical(mut v: ViewState) {
+    sanitize_view(mut v)
+    v.flip_v = !v.flip_v
+}
+
+priv fn clamp_src_span(s0_in: f64, s1_in: f64, max_s: f64) -> (f64, f64) {
+    let s0: f64 = clamp_f64(s0_in, 0.0, max_s)
+    let s1: f64 = clamp_f64(s1_in, 0.0, max_s)
+    if s1 - s0 < SRC_SPAN_EPS {
+        if s0 + SRC_SPAN_EPS <= max_s {
+            s1 = s0 + SRC_SPAN_EPS
+        } else {
+            s1 = max_s
+            let lo = max_s - SRC_SPAN_EPS
+            s0 = if lo > 0.0 { lo } else { 0.0 }
+        }
+    }
+    (s0, s1)
+}
+
+pub fn calc_viewport(v: ViewState, orig_w: u32, orig_h: u32, img_w: u32, img_h: u32, win_w: i32, win_h: i32) -> Viewport {
+    if orig_w == 0 || orig_h == 0 || img_w == 0 || img_h == 0 || win_w <= 0 || win_h <= 0 {
+        return Viewport {}
+    }
+    if !v.scale.is_finite() || v.scale <= 0.0 || !v.x.is_finite() || !v.y.is_finite() {
+        return Viewport {}
+    }
+    let sc: f64 = clamp_f64(v.scale, MIN_SCALE, MAX_SCALE)
+    let (eff_w, eff_h) = effective_dims(v, orig_w, orig_h)
+    if !eff_w.is_finite() || !eff_h.is_finite() || eff_w <= 0.0 || eff_h <= 0.0 {
+        return Viewport {}
+    }
+    let dw: f64 = eff_w * sc
+    let dh: f64 = eff_h * sc
+    let left: f64 = v.x
+    let top: f64 = v.y
+    let ww: f64 = win_w.to_f64()
+    let wh: f64 = win_h.to_f64()
+    let left_c: f64 = if left > 0.0 { left } else { 0.0 }
+    let top_c: f64 = if top > 0.0 { top } else { 0.0 }
+    let right_c: f64 = if left + dw < ww { left + dw } else { ww }
+    let bottom_c: f64 = if top + dh < wh { top + dh } else { wh }
+    let dx0: i32 = clamp_f64(std.f64.floor(left_c), 0.0, ww).to_i32()
+    let dy0: i32 = clamp_f64(std.f64.floor(top_c), 0.0, wh).to_i32()
+    let dx1: i32 = clamp_f64(std.f64.ceil(right_c), 0.0, ww).to_i32()
+    let dy1: i32 = clamp_f64(std.f64.ceil(bottom_c), 0.0, wh).to_i32()
+    if dx1 <= dx0 || dy1 <= dy0 {
+        return Viewport {}
+    }
+    let sw_f: f64 = img_w.to_f64()
+    let sh_f: f64 = img_h.to_f64()
+    let (sx0, sx1) = clamp_src_span((dx0.to_f64() - left) * (sw_f / dw), (dx1.to_f64() - left) * (sw_f / dw), sw_f)
+    let (sy0, sy1) = clamp_src_span((dy0.to_f64() - top) * (sh_f / dh), (dy1.to_f64() - top) * (sh_f / dh), sh_f)
+    Viewport {
+        src_x: sx0,
+        src_y: sy0,
+        src_w: sx1 - sx0,
+        src_h: sy1 - sy0,
+        dst_x: dx0,
+        dst_y: dy0,
+        dst_w: dx1 - dx0,
+        dst_h: dy1 - dy0,
+        visible: true,
+    }
+}
+
+priv fn draw_background_rect(mut px: [u32], c: kbit.types.CanvasMeta, area: kbit.types.Rect, mode: BgMode, rgb: u32) {
+    if area.is_empty() {
+        return
+    }
+    match mode {
+        .Solid => {
+            if area.x == 0 && area.y == 0 && area.w == c.w && area.h == c.h {
+                kbit.draw.clear(mut px, c, rgb)
+            } else {
+                kbit.draw.rect(mut px, c, area, rgb)
+            }
+        },
+        .Checks => {
+            let stride: u64 = c.stride.to_u64()
+            let x0: u64 = area.x.to_u64()
+            let y0: u64 = area.y.to_u64()
+            let x1: u64 = x0 + area.w.to_u64()
+            let y1: u64 = y0 + area.h.to_u64()
+            let v_light = std.simd.u32x8.splat(CHECKER_LIGHT)
+            let v_dark = std.simd.u32x8.splat(CHECKER_DARK)
+            for y in y0..y1 {
+                let row_off: u64 = y * stride
+                let yb: u64 = (y >> 4) & 1
+                let x: u64 = x0
+                while x < x1 {
+                    let block_end_raw: u64 = ((x >> 4) + 1) << 4
+                    let block_end: u64 = if block_end_raw < x1 { block_end_raw } else { x1 }
+                    let is_light: bool = (((x >> 4) & 1) ^ yb) != 0
+                    let col: u32 = if is_light { CHECKER_LIGHT } else { CHECKER_DARK }
+                    let vcol = if is_light { v_light } else { v_dark }
+                    let at: u64 = row_off + x
+                    let run: u64 = block_end - x
+                    let i: u64 = 0
+                    while run - i >= 8 {
+                        std.simd.u32x8.store_slice(vcol, mut px, at + i)
+                        i += 8
+                    }
+                    while i < run {
+                        px[at + i] = col
+                        i += 1
+                    }
+                    x = block_end
+                }
+            }
+        },
+    }
+}
+
+pub fn draw_background(mut px: [u32], c: kbit.types.CanvasMeta, mode: BgMode, rgb: u32) {
+    if !c.is_valid_for(px.len()) {
+        return
+    }
+    let clip = c.effective_clip()
+    draw_background_rect(mut px, c, clip, mode, rgb)
+}
+
+pub fn draw_background_outside(mut px: [u32], c: kbit.types.CanvasMeta, mode: BgMode, rgb: u32, hole_x: i32, hole_y: i32, hole_w: i32, hole_h: i32) {
+    if !c.is_valid_for(px.len()) {
+        return
+    }
+    let clip = c.effective_clip()
+    if clip.is_empty() {
+        return
+    }
+    if hole_w <= 0 || hole_h <= 0 {
+        draw_background_rect(mut px, c, clip, mode, rgb)
+        return
+    }
+    let hole = kbit.types.Rect.new(hole_x, hole_y, hole_w, hole_h).intersect(clip)
+    if hole.is_empty() {
+        draw_background_rect(mut px, c, clip, mode, rgb)
+        return
+    }
+    if hole.x == clip.x && hole.y == clip.y && hole.w == clip.w && hole.h == clip.h {
+        return
+    }
+    let cx0: i64 = clip.x.to_i64()
+    let cy0: i64 = clip.y.to_i64()
+    let cx1: i64 = cx0 + clip.w.to_i64()
+    let cy1: i64 = cy0 + clip.h.to_i64()
+    let hx0: i64 = hole.x.to_i64()
+    let hy0: i64 = hole.y.to_i64()
+    let hx1: i64 = hx0 + hole.w.to_i64()
+    let hy1: i64 = hy0 + hole.h.to_i64()
+    if hy0 > cy0 {
+        draw_background_rect(mut px, c, kbit.types.Rect.new(clip.x, clip.y, clip.w, (hy0 - cy0).to_i32()), mode, rgb)
+    }
+    if hy1 < cy1 {
+        draw_background_rect(mut px, c, kbit.types.Rect.new(clip.x, hy1.to_i32(), clip.w, (cy1 - hy1).to_i32()), mode, rgb)
+    }
+    if hx0 > cx0 {
+        draw_background_rect(mut px, c, kbit.types.Rect.new(clip.x, hole.y, (hx0 - cx0).to_i32(), hole.h), mode, rgb)
+    }
+    if hx1 < cx1 {
+        draw_background_rect(mut px, c, kbit.types.Rect.new(hx1.to_i32(), hole.y, (cx1 - hx1).to_i32(), hole.h), mode, rgb)
+    }
+}
+
+priv fn draw_image_fast(mut px: [u32], c: kbit.types.CanvasMeta, clip: kbit.types.Rect, left: f64, top: f64, dw_f: f64, dh_f: f64, src: [u32], src_w: u32, src_h: u32, fmt: kbit.types.ImgFmt, bilinear: bool) {
+    let cx0: f64 = clip.x.to_f64()
+    let cy0: f64 = clip.y.to_f64()
+    let cx1: f64 = (clip.x.to_i64() + clip.w.to_i64()).to_f64()
+    let cy1: f64 = (clip.y.to_i64() + clip.h.to_i64()).to_f64()
+    if left >= cx1 || top >= cy1 || left + dw_f <= cx0 || top + dh_f <= cy0 {
+        return
+    }
+    let sw_i32: i32 = src_w.to_i32()
+    let sh_i32: i32 = src_h.to_i32()
+    let need_crop: bool = dw_f > 16384.0
+        || dh_f > 16384.0
+        || left < cx0 - 64.0
+        || top < cy0 - 64.0
+        || left + dw_f > cx1 + 64.0
+        || top + dh_f > cy1 + 64.0
+    if !need_crop {
+        let dx0: i64 = std.f64.round(left).to_i64()
+        let dy0: i64 = std.f64.round(top).to_i64()
+        let dx1: i64 = std.f64.round(left + dw_f).to_i64()
+        let dy1: i64 = std.f64.round(top + dh_f).to_i64()
+        let rw: i32 = clamp_i32_from_i64(if dx1 > dx0 { dx1 - dx0 } else { 1 })
+        let rh: i32 = clamp_i32_from_i64(if dy1 > dy0 { dy1 - dy0 } else { 1 })
+        let dst = kbit.types.Rect.new(clamp_i32_from_i64(dx0), clamp_i32_from_i64(dy0), rw, rh)
+        let img = kbit.types.ImageMeta.new(sw_i32, sh_i32, sw_i32, fmt)
+        kbit.draw.image_scaled(mut px, c, dst, src, img, bilinear, 255)
+        return
+    }
+    let scale_x: f64 = dw_f / src_w.to_f64()
+    let scale_y: f64 = dh_f / src_h.to_f64()
+    if !scale_x.is_finite() || !scale_y.is_finite() || scale_x <= 0.0 || scale_y <= 0.0 {
+        return
+    }
+    let sw64: i64 = src_w.to_i64()
+    let sh64: i64 = src_h.to_i64()
+    let sx0_f: f64 = clamp_f64((cx0 - left) / scale_x, 0.0, sw64.to_f64())
+    let sx1_f: f64 = clamp_f64((cx1 - left) / scale_x, 0.0, sw64.to_f64())
+    let sy0_f: f64 = clamp_f64((cy0 - top) / scale_y, 0.0, sh64.to_f64())
+    let sy1_f: f64 = clamp_f64((cy1 - top) / scale_y, 0.0, sh64.to_f64())
+    let sx0: i64 = clamp_i64(std.f64.floor(sx0_f).to_i64() - 1, 0, sw64 - 1)
+    let sx1: i64 = clamp_i64(std.f64.ceil(sx1_f).to_i64() + 1, sx0 + 1, sw64)
+    let sy0: i64 = clamp_i64(std.f64.floor(sy0_f).to_i64() - 1, 0, sh64 - 1)
+    let sy1: i64 = clamp_i64(std.f64.ceil(sy1_f).to_i64() + 1, sy0 + 1, sh64)
+    let sub_w: i64 = sx1 - sx0
+    let sub_h: i64 = sy1 - sy0
+    let sub_left: f64 = left + sx0.to_f64() * scale_x
+    let sub_top: f64 = top + sy0.to_f64() * scale_y
+    let sub_dw: f64 = sub_w.to_f64() * scale_x
+    let sub_dh: f64 = sub_h.to_f64() * scale_y
+    let dx0: i64 = std.f64.round(sub_left).to_i64()
+    let dy0: i64 = std.f64.round(sub_top).to_i64()
+    let dx1: i64 = std.f64.round(sub_left + sub_dw).to_i64()
+    let dy1: i64 = std.f64.round(sub_top + sub_dh).to_i64()
+    let rw: i32 = clamp_i32_from_i64(if dx1 > dx0 { dx1 - dx0 } else { 1 })
+    let rh: i32 = clamp_i32_from_i64(if dy1 > dy0 { dy1 - dy0 } else { 1 })
+    let off: u64 = sy0.to_u64() * src_w.to_u64() + sx0.to_u64()
+    if off >= src.len() {
+        return
+    }
+    let sub_src: [u32] = src[off..src.len()]
+    let sub_img = kbit.types.ImageMeta.new(sub_w.to_i32(), sub_h.to_i32(), sw_i32, fmt)
+    let dst = kbit.types.Rect.new(clamp_i32_from_i64(dx0), clamp_i32_from_i64(dy0), rw, rh)
+    kbit.draw.image_scaled(mut px, c, dst, sub_src, sub_img, bilinear, 255)
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn bilerp_xrgb_px(p00: u32, p10: u32, p01: u32, p11: u32, w00: u64, w10: u64, w01: u64, w11: u64) -> u32 {
+    let rb00: u64 = (p00 & 0xFF).to_u64() | (((p00 >> 16) & 0xFF).to_u64() << 32)
+    let rb10: u64 = (p10 & 0xFF).to_u64() | (((p10 >> 16) & 0xFF).to_u64() << 32)
+    let rb01: u64 = (p01 & 0xFF).to_u64() | (((p01 >> 16) & 0xFF).to_u64() << 32)
+    let rb11: u64 = (p11 & 0xFF).to_u64() | (((p11 >> 16) & 0xFF).to_u64() << 32)
+    let rb: u64 = rb00 * w00 + rb10 * w10 + rb01 * w01 + rb11 * w11 + 0x0000_8000_0000_8000
+    let g: u64 = ((p00 >> 8) & 0xFF).to_u64() * w00
+        + ((p10 >> 8) & 0xFF).to_u64() * w10
+        + ((p01 >> 8) & 0xFF).to_u64() * w01
+        + ((p11 >> 8) & 0xFF).to_u64() * w11
+        + 32768
+    let bb: u32 = ((rb >> 16) & 0xFF).to_u32()
+    let bg: u32 = ((g >> 16) & 0xFF).to_u32()
+    let br: u32 = ((rb >> 48) & 0xFF).to_u32()
+    0xFF00_0000 | (br << 16) | (bg << 8) | bb
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn bilerp_premul_px(p00: u32, p10: u32, p01: u32, p11: u32, w00: u64, w10: u64, w01: u64, w11: u64) -> u32 {
+    let rb00: u64 = (p00 & 0xFF).to_u64() | (((p00 >> 16) & 0xFF).to_u64() << 32)
+    let rb10: u64 = (p10 & 0xFF).to_u64() | (((p10 >> 16) & 0xFF).to_u64() << 32)
+    let rb01: u64 = (p01 & 0xFF).to_u64() | (((p01 >> 16) & 0xFF).to_u64() << 32)
+    let rb11: u64 = (p11 & 0xFF).to_u64() | (((p11 >> 16) & 0xFF).to_u64() << 32)
+    let rb: u64 = rb00 * w00 + rb10 * w10 + rb01 * w01 + rb11 * w11 + 0x0000_8000_0000_8000
+    let ag00: u64 = ((p00 >> 8) & 0xFF).to_u64() | ((p00 >> 24).to_u64() << 32)
+    let ag10: u64 = ((p10 >> 8) & 0xFF).to_u64() | ((p10 >> 24).to_u64() << 32)
+    let ag01: u64 = ((p01 >> 8) & 0xFF).to_u64() | ((p01 >> 24).to_u64() << 32)
+    let ag11: u64 = ((p11 >> 8) & 0xFF).to_u64() | ((p11 >> 24).to_u64() << 32)
+    let ag: u64 = ag00 * w00 + ag10 * w10 + ag01 * w01 + ag11 * w11 + 0x0000_8000_0000_8000
+    let bb: u32 = ((rb >> 16) & 0xFF).to_u32()
+    let br: u32 = ((rb >> 48) & 0xFF).to_u32()
+    let bg: u32 = ((ag >> 16) & 0xFF).to_u32()
+    let ba: u32 = ((ag >> 48) & 0xFF).to_u32()
+    (ba << 24) | (br << 16) | (bg << 8) | bb
+}
+
+priv fn clip_affine_range(val0: i64, step: i64, lo_val: i64, hi_val: i64, k_lo: i64, k_hi: i64) -> (i64, i64) {
+    if k_lo >= k_hi || lo_val >= hi_val {
+        return (k_hi, k_lo)
+    }
+    let lim: i64 = std.i64.MAX / 4
+    if val0 < -lim || val0 > lim || step < -lim || step > lim {
+        return (k_lo, k_hi)
+    }
+    let v0: i64 = val0 - lo_val
+    let span: i64 = hi_val - lo_val
+    if step == 0 {
+        if v0 < 0 || v0 >= span {
+            return (k_hi, k_lo)
+        }
+        return (k_lo, k_hi)
+    }
+    if step > 0 {
+        if v0 >= span {
+            return (k_hi, k_lo)
+        }
+        let need_lo: i64 = if v0 < 0 { (-v0 + step - 1) / step } else { 0 }
+        let max_hi: i64 = (span - 1 - v0) / step + 1
+        let r0: i64 = if need_lo > k_lo { need_lo } else { k_lo }
+        let r1: i64 = if max_hi < k_hi { max_hi } else { k_hi }
+        return (r0, r1)
+    }
+    let ns: i64 = -step
+    if v0 < 0 {
+        return (k_hi, k_lo)
+    }
+    let need_lo: i64 = if v0 >= span { (v0 - (span - 1) + ns - 1) / ns } else { 0 }
+    let max_hi: i64 = v0 / ns + 1
+    let r0: i64 = if need_lo > k_lo { need_lo } else { k_lo }
+    let r1: i64 = if max_hi < k_hi { max_hi } else { k_hi }
+    (r0, r1)
+}
+
+@overflow(wrap)
+priv fn rot_scanline_nearest_xrgb(mut dst_row: [u32], src: [u32], sw: u64, sh: u64, k0: i64, k1: i64, u_in: i64, v_in: i64, du: i64, dv: i64) {
+    let total: u64 = sw * sh
+    let max_x: u64 = sw - 1
+    let max_y: u64 = sh - 1
+    if total == 0 || src.len() < total || k0 < 0 || k1 > dst_row.len().to_i64() {
+        return
+    }
+    let s_sl: [u32] = src[0..total]
+    let base: u64 = k0.to_u64()
+    let count: u64 = (k1 - k0).to_u64()
+    let u: i64 = u_in
+    let v_pos: i64 = v_in
+    let i: u64 = 0
+    while count - i >= 4 {
+        let ux0: u64 = (u >> 16).to_u64()
+        let vy0: u64 = (v_pos >> 16).to_u64()
+        u += du
+        v_pos += dv
+        let ux1: u64 = (u >> 16).to_u64()
+        let vy1: u64 = (v_pos >> 16).to_u64()
+        u += du
+        v_pos += dv
+        let ux2: u64 = (u >> 16).to_u64()
+        let vy2: u64 = (v_pos >> 16).to_u64()
+        u += du
+        v_pos += dv
+        let ux3: u64 = (u >> 16).to_u64()
+        let vy3: u64 = (v_pos >> 16).to_u64()
+        u += du
+        v_pos += dv
+        let c0: u64 = (if vy0 < max_y { vy0 } else { max_y }) * sw + (if ux0 < max_x { ux0 } else { max_x })
+        let c1: u64 = (if vy1 < max_y { vy1 } else { max_y }) * sw + (if ux1 < max_x { ux1 } else { max_x })
+        let c2: u64 = (if vy2 < max_y { vy2 } else { max_y }) * sw + (if ux2 < max_x { ux2 } else { max_x })
+        let c3: u64 = (if vy3 < max_y { vy3 } else { max_y }) * sw + (if ux3 < max_x { ux3 } else { max_x })
+        let di: u64 = base + i
+        dst_row[di] = s_sl[c0] | 0xFF00_0000
+        dst_row[di + 1] = s_sl[c1] | 0xFF00_0000
+        dst_row[di + 2] = s_sl[c2] | 0xFF00_0000
+        dst_row[di + 3] = s_sl[c3] | 0xFF00_0000
+        i += 4
+    }
+    while i < count {
+        let ux: u64 = (u >> 16).to_u64()
+        let vy: u64 = (v_pos >> 16).to_u64()
+        let idx: u64 = (if vy < max_y { vy } else { max_y }) * sw + (if ux < max_x { ux } else { max_x })
+        dst_row[base + i] = s_sl[idx] | 0xFF00_0000
+        u += du
+        v_pos += dv
+        i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn rot_scanline_nearest_alpha(mut dst_row: [u32], src: [u32], sw: u64, sh: u64, k0: i64, k1: i64, u_in: i64, v_in: i64, du: i64, dv: i64, is_rgba: bool) {
+    let total: u64 = sw * sh
+    let max_x: u64 = sw - 1
+    let max_y: u64 = sh - 1
+    if total == 0 || src.len() < total || k0 < 0 || k1 > dst_row.len().to_i64() {
+        return
+    }
+    let s_sl: [u32] = src[0..total]
+    let base: u64 = k0.to_u64()
+    let count: u64 = (k1 - k0).to_u64()
+    let u: i64 = u_in
+    let v_pos: i64 = v_in
+    for i in 0u64..count {
+        let ux: u64 = (u >> 16).to_u64()
+        let vy: u64 = (v_pos >> 16).to_u64()
+        let idx: u64 = (if vy < max_y { vy } else { max_y }) * sw + (if ux < max_x { ux } else { max_x })
+        let sp: u32 = s_sl[idx]
+        let argb: u32 = if is_rgba { kbit.color.rgba_to_argb(sp) } else { sp }
+        let di: u64 = base + i
+        dst_row[di] = kbit.color.blend_argb_over(dst_row[di], argb, 255)
+        u += du
+        v_pos += dv
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn rot_bilinear_xrgb_edge_px(s_sl: [u32], sw: u64, sw1: i64, sh1: i64, u: i64, v_pos: i64) -> u32 {
+    let su: i64 = u - 32768
+    let sv: i64 = v_pos - 32768
+    let xi: i64 = su >> 16
+    let yi: i64 = sv >> 16
+    let fx: u64 = ((su >> 8) & 255).to_u64()
+    let fy: u64 = ((sv >> 8) & 255).to_u64()
+    if xi < 0 {
+        xi = 0
+        fx = 0
+    } else if xi >= sw1 {
+        xi = sw1
+        fx = 0
+    }
+    if yi < 0 {
+        yi = 0
+        fy = 0
+    } else if yi >= sh1 {
+        yi = sh1
+        fy = 0
+    }
+    let xi_u: u64 = xi.to_u64()
+    let xi1: u64 = if xi < sw1 { xi_u + 1 } else { sw1.to_u64() }
+    let r0: u64 = yi.to_u64() * sw
+    let r1: u64 = (if yi < sh1 { (yi + 1).to_u64() } else { sh1.to_u64() }) * sw
+    let ifx: u64 = 256 - fx
+    let ify: u64 = 256 - fy
+    bilerp_xrgb_px(s_sl[r0 + xi_u], s_sl[r0 + xi1], s_sl[r1 + xi_u], s_sl[r1 + xi1], ifx * ify, fx * ify, ifx * fy, fx * fy)
+}
+
+@overflow(wrap)
+priv fn rot_scanline_bilinear_xrgb(mut dst_row: [u32], src: [u32], sw: u64, sh: u64, k0: i64, k1: i64, u0: i64, v0: i64, du: i64, dv: i64) {
+    let total: u64 = sw * sh
+    if total == 0 || src.len() < total || k0 < 0 || k1 > dst_row.len().to_i64() {
+        return
+    }
+    let s_sl: [u32] = src[0..total]
+    let sw1: i64 = sw.to_i64() - 1
+    let sh1: i64 = sh.to_i64() - 1
+    let (ki0_a, ki1_a) = clip_affine_range(u0, du, 32768, (sw1 << 16) + 32768, k0, k1)
+    let (ki0, ki1) = clip_affine_range(v0, dv, 32768, (sh1 << 16) + 32768, ki0_a, ki1_a)
+    if ki0 >= ki1 {
+        let u: i64 = u0 + k0 * du
+        let v_pos: i64 = v0 + k0 * dv
+        for k in k0..k1 {
+            dst_row[k.to_u64()] = rot_bilinear_xrgb_edge_px(s_sl, sw, sw1, sh1, u, v_pos)
+            u += du
+            v_pos += dv
+        }
+        return
+    }
+    let u_l: i64 = u0 + k0 * du
+    let v_l: i64 = v0 + k0 * dv
+    for k in k0..ki0 {
+        dst_row[k.to_u64()] = rot_bilinear_xrgb_edge_px(s_sl, sw, sw1, sh1, u_l, v_l)
+        u_l += du
+        v_l += dv
+    }
+    let in_base: u64 = ki0.to_u64()
+    let in_count: u64 = (ki1 - ki0).to_u64()
+    let su: i64 = u0 + ki0 * du - 32768
+    let sv: i64 = v0 + ki0 * dv - 32768
+    let max_x: u64 = (sw1 - 1).to_u64()
+    let max_y: u64 = (sh1 - 1).to_u64()
+    for i in 0u64..in_count {
+        let xi_raw: u64 = (su >> 16).to_u64()
+        let yi_raw: u64 = (sv >> 16).to_u64()
+        let xi: u64 = if xi_raw < max_x { xi_raw } else { max_x }
+        let yi: u64 = if yi_raw < max_y { yi_raw } else { max_y }
+        let fx: u64 = ((su >> 8) & 255).to_u64()
+        let fy: u64 = ((sv >> 8) & 255).to_u64()
+        let r0: u64 = yi * sw + xi
+        let r1: u64 = r0 + sw
+        let ifx: u64 = 256 - fx
+        let ify: u64 = 256 - fy
+        dst_row[in_base + i] = bilerp_xrgb_px(s_sl[r0], s_sl[r0 + 1], s_sl[r1], s_sl[r1 + 1], ifx * ify, fx * ify, ifx * fy, fx * fy)
+        su += du
+        sv += dv
+    }
+    let u_r: i64 = u0 + ki1 * du
+    let v_r: i64 = v0 + ki1 * dv
+    for k in ki1..k1 {
+        dst_row[k.to_u64()] = rot_bilinear_xrgb_edge_px(s_sl, sw, sw1, sh1, u_r, v_r)
+        u_r += du
+        v_r += dv
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn rot_bilinear_alpha_edge_px(dst_px: u32, s_sl: [u32], sw: u64, sw1: i64, sh1: i64, u: i64, v_pos: i64, is_rgba: bool) -> u32 {
+    let su: i64 = u - 32768
+    let sv: i64 = v_pos - 32768
+    let xi: i64 = su >> 16
+    let yi: i64 = sv >> 16
+    let fx: u64 = ((su >> 8) & 255).to_u64()
+    let fy: u64 = ((sv >> 8) & 255).to_u64()
+    if xi < 0 {
+        xi = 0
+        fx = 0
+    } else if xi >= sw1 {
+        xi = sw1
+        fx = 0
+    }
+    if yi < 0 {
+        yi = 0
+        fy = 0
+    } else if yi >= sh1 {
+        yi = sh1
+        fy = 0
+    }
+    let xi_u: u64 = xi.to_u64()
+    let xi1: u64 = if xi < sw1 { xi_u + 1 } else { sw1.to_u64() }
+    let r0: u64 = yi.to_u64() * sw
+    let r1: u64 = (if yi < sh1 { (yi + 1).to_u64() } else { sh1.to_u64() }) * sw
+    let p00: u32 = kbit.color.premul_px(s_sl[r0 + xi_u], is_rgba)
+    let p10: u32 = kbit.color.premul_px(s_sl[r0 + xi1], is_rgba)
+    let p01: u32 = kbit.color.premul_px(s_sl[r1 + xi_u], is_rgba)
+    let p11: u32 = kbit.color.premul_px(s_sl[r1 + xi1], is_rgba)
+    let ifx: u64 = 256 - fx
+    let ify: u64 = 256 - fy
+    let premul: u32 = bilerp_premul_px(p00, p10, p01, p11, ifx * ify, fx * ify, ifx * fy, fx * fy)
+    kbit.color.blend_premul_over(dst_px, premul)
+}
+
+@overflow(wrap)
+priv fn rot_scanline_bilinear_alpha(mut dst_row: [u32], src: [u32], sw: u64, sh: u64, k0: i64, k1: i64, u0: i64, v0: i64, du: i64, dv: i64, is_rgba: bool) {
+    let total: u64 = sw * sh
+    if total == 0 || src.len() < total || k0 < 0 || k1 > dst_row.len().to_i64() {
+        return
+    }
+    let s_sl: [u32] = src[0..total]
+    let sw1: i64 = sw.to_i64() - 1
+    let sh1: i64 = sh.to_i64() - 1
+    let (ki0_a, ki1_a) = clip_affine_range(u0, du, 32768, (sw1 << 16) + 32768, k0, k1)
+    let (ki0, ki1) = clip_affine_range(v0, dv, 32768, (sh1 << 16) + 32768, ki0_a, ki1_a)
+    if ki0 >= ki1 {
+        let u: i64 = u0 + k0 * du
+        let v_pos: i64 = v0 + k0 * dv
+        for k in k0..k1 {
+            let ku: u64 = k.to_u64()
+            dst_row[ku] = rot_bilinear_alpha_edge_px(dst_row[ku], s_sl, sw, sw1, sh1, u, v_pos, is_rgba)
+            u += du
+            v_pos += dv
+        }
+        return
+    }
+    let u_l: i64 = u0 + k0 * du
+    let v_l: i64 = v0 + k0 * dv
+    for k in k0..ki0 {
+        let ku: u64 = k.to_u64()
+        dst_row[ku] = rot_bilinear_alpha_edge_px(dst_row[ku], s_sl, sw, sw1, sh1, u_l, v_l, is_rgba)
+        u_l += du
+        v_l += dv
+    }
+    let in_base: u64 = ki0.to_u64()
+    let in_count: u64 = (ki1 - ki0).to_u64()
+    let su: i64 = u0 + ki0 * du - 32768
+    let sv: i64 = v0 + ki0 * dv - 32768
+    let max_x: u64 = (sw1 - 1).to_u64()
+    let max_y: u64 = (sh1 - 1).to_u64()
+    for i in 0u64..in_count {
+        let xi_raw: u64 = (su >> 16).to_u64()
+        let yi_raw: u64 = (sv >> 16).to_u64()
+        let xi: u64 = if xi_raw < max_x { xi_raw } else { max_x }
+        let yi: u64 = if yi_raw < max_y { yi_raw } else { max_y }
+        let fx: u64 = ((su >> 8) & 255).to_u64()
+        let fy: u64 = ((sv >> 8) & 255).to_u64()
+        let r0: u64 = yi * sw + xi
+        let r1: u64 = r0 + sw
+        let p00: u32 = kbit.color.premul_px(s_sl[r0], is_rgba)
+        let p10: u32 = kbit.color.premul_px(s_sl[r0 + 1], is_rgba)
+        let p01: u32 = kbit.color.premul_px(s_sl[r1], is_rgba)
+        let p11: u32 = kbit.color.premul_px(s_sl[r1 + 1], is_rgba)
+        let ifx: u64 = 256 - fx
+        let ify: u64 = 256 - fy
+        let premul: u32 = bilerp_premul_px(p00, p10, p01, p11, ifx * ify, fx * ify, ifx * fy, fx * fy)
+        let di: u64 = in_base + i
+        dst_row[di] = kbit.color.blend_premul_over(dst_row[di], premul)
+        su += du
+        sv += dv
+    }
+    let u_r: i64 = u0 + ki1 * du
+    let v_r: i64 = v0 + ki1 * dv
+    for k in ki1..k1 {
+        let ku: u64 = k.to_u64()
+        dst_row[ku] = rot_bilinear_alpha_edge_px(dst_row[ku], s_sl, sw, sw1, sh1, u_r, v_r, is_rgba)
+        u_r += du
+        v_r += dv
+    }
+}
+
+priv fn draw_image_rotated(mut px: [u32], c: kbit.types.CanvasMeta, clip: kbit.types.Rect, v: ViewState, orig_w: u32, orig_h: u32, sc: f64, eff_w: f64, eff_h: f64, src: [u32], src_w: u32, src_h: u32, fmt: kbit.types.ImgFmt, near: bool) {
+    let (deg, flip_h) = compose_transform(v)
+    let rad: f64 = deg * (std.f64.PI / 180.0)
+    let (sa_raw, ca_raw) = std.f64.sin_cos(rad)
+    let ca: f64 = if std.f64.abs(ca_raw) < 1e-9 { 0.0 } else { ca_raw }
+    let sa: f64 = if std.f64.abs(sa_raw) < 1e-9 { 0.0 } else { sa_raw }
+    let dw_f: f64 = eff_w * sc
+    let dh_f: f64 = eff_h * sc
+    let cx: f64 = v.x + dw_f * 0.5
+    let cy: f64 = v.y + dh_f * 0.5
+    let clip_x0: i64 = clip.x.to_i64()
+    let clip_y0: i64 = clip.y.to_i64()
+    let clip_x1: i64 = clip_x0 + clip.w.to_i64()
+    let clip_y1: i64 = clip_y0 + clip.h.to_i64()
+    let x0: i64 = clamp_i64(std.f64.floor(clamp_f64(v.x, clip_x0.to_f64(), clip_x1.to_f64())).to_i64(), clip_x0, clip_x1)
+    let y0: i64 = clamp_i64(std.f64.floor(clamp_f64(v.y, clip_y0.to_f64(), clip_y1.to_f64())).to_i64(), clip_y0, clip_y1)
+    let x1: i64 = clamp_i64(std.f64.ceil(clamp_f64(v.x + dw_f, clip_x0.to_f64(), clip_x1.to_f64())).to_i64(), clip_x0, clip_x1)
+    let y1: i64 = clamp_i64(std.f64.ceil(clamp_f64(v.y + dh_f, clip_y0.to_f64(), clip_y1.to_f64())).to_i64(), clip_y0, clip_y1)
+    if x0 >= x1 || y0 >= y1 {
+        return
+    }
+    let sw: u64 = src_w.to_u64()
+    let sh: u64 = src_h.to_u64()
+    let isx: f64 = ((sw.to_f64() / orig_w.to_f64()) / sc) * (if flip_h { -1.0 } else { 1.0 })
+    let isy: f64 = (sh.to_f64() / orig_h.to_f64()) / sc
+    let a11: f64 = ca * isx
+    let a12: f64 = sa * isx
+    let a21: f64 = -sa * isy
+    let a22: f64 = ca * isy
+    let du_f: f64 = std.f64.round(a11 * 65536.0)
+    let dv_f: f64 = std.f64.round(a21 * 65536.0)
+    if !du_f.is_finite() || !dv_f.is_finite() {
+        return
+    }
+    let du: i64 = du_f.to_i64()
+    let dv: i64 = dv_f.to_i64()
+    let mu: i64 = src_w.to_i64() << 16
+    let mv: i64 = src_h.to_i64() << 16
+    let dst_stride: u64 = c.stride.to_u64()
+    let has_alpha: bool = fmt != .Xrgb8888
+    let is_rgba: bool = fmt == .Rgba8888
+    let half_sw: f64 = sw.to_f64() * 0.5
+    let half_sh: f64 = sh.to_f64() * 0.5
+    let dx0: f64 = x0.to_f64() + 0.5 - cx
+    let span_x: i64 = x1 - x0
+    let x0_u: u64 = x0.to_u64()
+    let x1_u: u64 = x1.to_u64()
+    for sy in y0..y1 {
+        let dy: f64 = sy.to_f64() + 0.5 - cy
+        let u0_f: f64 = std.f64.round((dx0 * a11 + dy * a12 + half_sw) * 65536.0)
+        let v0_f: f64 = std.f64.round((dx0 * a21 + dy * a22 + half_sh) * 65536.0)
+        if !u0_f.is_finite() || !v0_f.is_finite() {
+            continue
+        }
+        let u0: i64 = u0_f.to_i64()
+        let v0: i64 = v0_f.to_i64()
+        let (k0_a, k1_a) = clip_affine_range(u0, du, 0, mu, 0, span_x)
+        let (k0, k1) = clip_affine_range(v0, dv, 0, mv, k0_a, k1_a)
+        while k0 < k1 {
+            let uk: i64 = u0 + k0 * du
+            let vk: i64 = v0 + k0 * dv
+            if uk >= 0 && uk < mu && vk >= 0 && vk < mv {
+                break
+            }
+            k0 += 1
+        }
+        while k1 > k0 {
+            let uk: i64 = u0 + (k1 - 1) * du
+            let vk: i64 = v0 + (k1 - 1) * dv
+            if uk >= 0 && uk < mu && vk >= 0 && vk < mv {
+                break
+            }
+            k1 -= 1
+        }
+        if k0 >= k1 {
+            continue
+        }
+        let row_at: u64 = sy.to_u64() * dst_stride
+        let row_s: u64 = row_at + x0_u
+        let row_e: u64 = row_at + x1_u
+        if near {
+            let uk0: i64 = u0 + k0 * du
+            let vk0: i64 = v0 + k0 * dv
+            if has_alpha {
+                rot_scanline_nearest_alpha(mut px[row_s..row_e], src, sw, sh, k0, k1, uk0, vk0, du, dv, is_rgba)
+            } else {
+                rot_scanline_nearest_xrgb(mut px[row_s..row_e], src, sw, sh, k0, k1, uk0, vk0, du, dv)
+            }
+        } else if has_alpha {
+            rot_scanline_bilinear_alpha(mut px[row_s..row_e], src, sw, sh, k0, k1, u0, v0, du, dv, is_rgba)
+        } else {
+            rot_scanline_bilinear_xrgb(mut px[row_s..row_e], src, sw, sh, k0, k1, u0, v0, du, dv)
+        }
+    }
+}
+
+pub fn draw_image_view(mut px: [u32], c: kbit.types.CanvasMeta, v: ViewState, orig_w: u32, orig_h: u32, src: [u32], src_w: u32, src_h: u32, fmt: kbit.types.ImgFmt, is_d4_oriented: bool) {
+    if !c.is_valid_for(px.len()) || orig_w == 0 || orig_h == 0 || src_w == 0 || src_h == 0 {
+        return
+    }
+    if src_w > MAX_IMAGE_DIM || src_h > MAX_IMAGE_DIM {
+        return
+    }
+    if src.len() < src_w.to_u64() * src_h.to_u64() {
+        return
+    }
+    if !v.scale.is_finite() || v.scale <= 0.0 || !v.x.is_finite() || !v.y.is_finite() {
+        return
+    }
+    let clip = c.effective_clip()
+    if clip.is_empty() {
+        return
+    }
+    let sc: f64 = clamp_f64(v.scale, MIN_SCALE, MAX_SCALE)
+    let (eff_w, eff_h) = effective_dims(v, orig_w, orig_h)
+    if !eff_w.is_finite() || !eff_h.is_finite() || eff_w <= 0.0 || eff_h <= 0.0 {
+        return
+    }
+    if is_d4_oriented {
+        let near: bool = v.upscaling == .Nearest && sc * (eff_w / src_w.to_f64()) >= 1.0
+        draw_image_fast(mut px, c, clip, v.x, v.y, eff_w * sc, eff_h * sc, src, src_w, src_h, fmt, !near)
+    } else {
+        let near: bool = v.upscaling == .Nearest && sc * (orig_w.to_f64() / src_w.to_f64()) >= 1.0
+        draw_image_rotated(mut px, c, clip, v, orig_w, orig_h, sc, eff_w, eff_h, src, src_w, src_h, fmt, near)
+    }
+}
+
+pub fn bar_height(font_scale: i32, ui_scale: i32) -> i32 {
+    let raw: i32 = if font_scale > ui_scale { font_scale } else { ui_scale }
+    let eff: i32 = kbit.types.clamp_font_scale(raw)
+    kbit.types.FONT_H * eff + 8 * eff
+}
+
+@overflow(wrap)
+priv fn fill_rect_alpha(mut px: [u32], c: kbit.types.CanvasMeta, r: kbit.types.Rect, rgb: u32, alpha: u8) {
+    if alpha == 0 || !c.is_valid_for(px.len()) {
+        return
+    }
+    if alpha == 255 {
+        kbit.draw.rect(mut px, c, r, rgb)
+        return
+    }
+    let cl = r.intersect(c.effective_clip())
+    if cl.is_empty() {
+        return
+    }
+    let a: u32 = alpha.to_u32()
+    let inv: u32 = 255 - a
+    let sr_a: u32 = ((rgb >> 16) & 0xFF) * a
+    let sg_a: u32 = ((rgb >> 8) & 0xFF) * a
+    let sb_a: u32 = (rgb & 0xFF) * a
+    let v_inv = std.simd.u32x8.splat(inv)
+    let v_srb = std.simd.u32x8.splat((sr_a << 16) | sb_a)
+    let v_sg = std.simd.u32x8.splat(sg_a)
+    let m_rb = std.simd.u32x8.splat(0x00FF_00FF)
+    let m_ff = std.simd.u32x8.splat(0xFF)
+    let m_a = std.simd.u32x8.splat(0xFF00_0000)
+    let one_rb = std.simd.u32x8.splat(0x0001_0001)
+    let one = std.simd.u32x8.splat(1)
+    let stride: u64 = c.stride.to_u64()
+    let x0: u64 = cl.x.to_u64()
+    let y0: u64 = cl.y.to_u64()
+    let w: u64 = cl.w.to_u64()
+    let y1: u64 = y0 + cl.h.to_u64()
+    for y in y0..y1 {
+        let base: u64 = y * stride + x0
+        let i: u64 = 0
+        while w - i >= 8 {
+            let d = std.simd.u32x8.load_slice(px, base + i)
+            let rb = (d & m_rb) * v_inv + v_srb
+            let rb_o = ((rb + one_rb + ((rb >> 8) & m_rb)) >> 8) & m_rb
+            let g = ((d >> 8) & m_ff) * v_inv + v_sg
+            let g_o = ((g + one + (g >> 8)) >> 8) << 8
+            std.simd.u32x8.store_slice(m_a | rb_o | g_o, mut px, base + i)
+            i += 8
+        }
+        while i < w {
+            let idx: u64 = base + i
+            let d: u32 = px[idx]
+            let dr: u32 = ((d >> 16) & 0xFF) * inv + sr_a
+            let dg: u32 = ((d >> 8) & 0xFF) * inv + sg_a
+            let db: u32 = (d & 0xFF) * inv + sb_a
+            let or: u32 = kbit.color.div255(dr)
+            let og: u32 = kbit.color.div255(dg)
+            let ob: u32 = kbit.color.div255(db)
+            px[idx] = 0xFF00_0000 | (or << 16) | (og << 8) | ob
+            i += 1
+        }
+    }
+}
+
+priv fn draw_glyph_alpha(mut px: [u32], clip: kbit.types.Rect, stride: u64, x: i32, y: i32, cp: u32, rgb: u32, alpha: u8, sc: i32) {
+    let g: [u8; 16] = kbit.font.glyph_bitmap(cp)
+    let sc64: i64 = sc.to_i64()
+    let cx0: i64 = clip.x.to_i64()
+    let cy0: i64 = clip.y.to_i64()
+    let cx1: i64 = cx0 + clip.w.to_i64()
+    let cy1: i64 = cy0 + clip.h.to_i64()
+    for row in 0u64..16 {
+        let bits: u8 = g[row]
+        if bits == 0 {
+            continue
+        }
+        let py0: i64 = y.to_i64() + row.to_i64() * sc64
+        let py1: i64 = py0 + sc64
+        if py1 <= cy0 || py0 >= cy1 {
+            continue
+        }
+        let ry0: i64 = if py0 > cy0 { py0 } else { cy0 }
+        let ry1: i64 = if py1 < cy1 { py1 } else { cy1 }
+        for col in 0u64..8 {
+            if (bits & (0x80 >> col.to_u8())) == 0 {
+                continue
+            }
+            let px0: i64 = x.to_i64() + col.to_i64() * sc64
+            let px1: i64 = px0 + sc64
+            if px1 <= cx0 || px0 >= cx1 {
+                continue
+            }
+            let rx0: i64 = if px0 > cx0 { px0 } else { cx0 }
+            let rx1: i64 = if px1 < cx1 { px1 } else { cx1 }
+            for ry in ry0.to_u64()..ry1.to_u64() {
+                let row_at: u64 = ry * stride
+                for rx in rx0.to_u64()..rx1.to_u64() {
+                    let idx: u64 = row_at + rx
+                    px[idx] = kbit.color.blend_rgb_alpha(px[idx], rgb, alpha)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_text_clipped_alpha(mut px: [u32], c: kbit.types.CanvasMeta, x: i32, y: i32, max_w: i32, text: str, rgb: u32, alpha: u8) {
+    if alpha == 0 || text.is_empty() || max_w <= 0 || !c.is_valid_for(px.len()) {
+        return
+    }
+    if alpha == 255 {
+        let _ = kbit.draw.text_clipped(mut px, c, x, y, max_w, text, rgb)
+        return
+    }
+    let clip = c.effective_clip()
+    if clip.is_empty() {
+        return
+    }
+    let sc: i32 = kbit.types.clamp_font_scale(c.scale)
+    let adv: i32 = kbit.types.FONT_W * sc
+    let cc_raw: i32 = kbit.font.char_count(text)
+    let total_chars: u64 = if cc_raw > 0 { cc_raw.to_u64() } else { 0 }
+    let fits: bool = total_chars <= (max_w / adv).to_u64()
+    let max_chars: u64 = total_chars
+    let dots: i32 = 0
+    if !fits {
+        if adv.to_i64() * 3 > max_w.to_i64() {
+            max_chars = 0
+            let d: i32 = max_w / adv
+            dots = if d > 3 { 3 } else { d }
+        } else {
+            max_chars = ((max_w - adv * 3) / adv).to_u64()
+            dots = 3
+        }
+    }
+    let bytes: [u8] = text
+    let stride: u64 = c.stride.to_u64()
+    let cx: i32 = x
+    let pos: u64 = 0
+    let count: u64 = 0
+    while pos < bytes.len() && count < max_chars {
+        let .Some((cp0, step)) = kbit.font.utf8_next(bytes, pos) else {
+            break
+        }
+        pos += step
+        count += 1
+        let cp: u32 = if cp0 == 10 || cp0 == 13 || cp0 == 9 { 32 } else { cp0 }
+        draw_glyph_alpha(mut px, clip, stride, cx, y, cp, rgb, alpha, sc)
+        if cx > std.i32.MAX - adv {
+            return
+        }
+        cx += adv
+    }
+    for _ in 0..dots {
+        draw_glyph_alpha(mut px, clip, stride, cx, y, 46, rgb, alpha, sc)
+        if cx > std.i32.MAX - adv {
+            break
+        }
+        cx += adv
+    }
+}
+
+pub fn draw_overlay_bar(mut px: [u32], c: kbit.types.CanvasMeta, style: OverlayStyle, text: str, shift_up: i32) {
+    if !c.is_valid_for(px.len()) || text.is_empty() {
+        return
+    }
+    let raw_scale: i32 = if style.font_scale > c.scale { style.font_scale } else { c.scale }
+    let eff: i32 = kbit.types.clamp_font_scale(raw_scale)
+    let bh: i32 = bar_height(style.font_scale, c.scale)
+    let y_top64: i64 = if style.bottom {
+        let su: i64 = if shift_up > 0 { shift_up.to_i64() } else { 0 }
+        c.h.to_i64() - bh.to_i64() - su
+    } else {
+        0
+    }
+    if y_top64 + bh.to_i64() <= 0 || y_top64 >= c.h.to_i64() {
+        return
+    }
+    let y_top: i32 = clamp_i32_from_i64(y_top64)
+    let bar_rect = kbit.types.Rect.new(0, y_top, c.w, bh)
+    let bar_clip = c.effective_clip().intersect(bar_rect)
+    if bar_clip.is_empty() {
+        return
+    }
+    fill_rect_alpha(mut px, c, bar_rect, style.bg_color, style.bg_alpha)
+    let pad_x: i32 = 8 * eff
+    let pad_y: i32 = 4 * eff
+    let max_w: i32 = c.w - pad_x * 2
+    if max_w > 0 {
+        let bar_c = kbit.types.CanvasMeta {
+            w: c.w,
+            h: c.h,
+            stride: c.stride,
+            scale: eff,
+            clip: bar_clip,
+        }
+        draw_text_clipped_alpha(mut px, bar_c, pad_x, clamp_i32_from_i64(y_top64 + pad_y.to_i64()), max_w, text, style.text_color, style.text_alpha)
+    }
+}
+
+pub fn draw_cmd_bar(mut px: [u32], c: kbit.types.CanvasMeta, font_scale: i32, text: str, cursor_col: u64) {
+    if !c.is_valid_for(px.len()) {
+        return
+    }
+    let raw_scale: i32 = if font_scale > c.scale { font_scale } else { c.scale }
+    let eff: i32 = kbit.types.clamp_font_scale(raw_scale)
+    let bh: i32 = bar_height(font_scale, c.scale)
+    let y_top64: i64 = c.h.to_i64() - bh.to_i64()
+    if y_top64 + bh.to_i64() <= 0 || y_top64 >= c.h.to_i64() {
+        return
+    }
+    let y_top: i32 = clamp_i32_from_i64(y_top64)
+    let bar_rect = kbit.types.Rect.new(0, y_top, c.w, bh)
+    let bar_clip = c.effective_clip().intersect(bar_rect)
+    if bar_clip.is_empty() {
+        return
+    }
+    fill_rect_alpha(mut px, c, bar_rect, CMD_BG_RGB, CMD_BG_ALPHA)
+    let bar_c = kbit.types.CanvasMeta {
+        w: c.w,
+        h: c.h,
+        stride: c.stride,
+        scale: eff,
+        clip: bar_clip,
+    }
+    let pad_x: i32 = 8 * eff
+    let pad_y: i32 = 4 * eff
+    let adv: i32 = kbit.types.FONT_W * eff
+    let text_y: i32 = clamp_i32_from_i64(y_top64 + pad_y.to_i64())
+    let avail_w: i32 = c.w - pad_x * 2
+    if avail_w <= 0 {
+        return
+    }
+    let has_colon: bool = text.starts_with(":")
+    let col_offset: u64 = if has_colon { 0 } else { 1 }
+    if !has_colon {
+        let _ = kbit.draw.text_clipped(mut px, bar_c, pad_x, text_y, avail_w, ":", CMD_FG_RGB)
+        if !text.is_empty() && avail_w > adv {
+            let _ = kbit.draw.text_clipped(mut px, bar_c, pad_x + adv, text_y, avail_w - adv, text, CMD_FG_RGB)
+        }
+    } else {
+        let _ = kbit.draw.text_clipped(mut px, bar_c, pad_x, text_y, avail_w, text, CMD_FG_RGB)
+    }
+    let cc_raw: i32 = kbit.font.char_count(text)
+    let char_len: u64 = if cc_raw > 0 { cc_raw.to_u64() } else { 0 }
+    let clamped_col: u64 = if cursor_col > char_len { char_len } else { cursor_col }
+    let vis_col: u64 = clamped_col + col_offset
+    let max_cols: u64 = (avail_w / adv).to_u64()
+    let draw_col: u64 = if vis_col > max_cols { max_cols } else { vis_col }
+    let cx64: i64 = pad_x.to_i64() + draw_col.to_i64() * adv.to_i64()
+    let cw: i32 = 2 * eff
+    let ch: i32 = kbit.types.FONT_H * eff
+    let cursor_rect = kbit.types.Rect.new(clamp_i32_from_i64(cx64), text_y, cw, ch)
+    kbit.draw.rect(mut px, bar_c, cursor_rect, CMD_FG_RGB)
+}

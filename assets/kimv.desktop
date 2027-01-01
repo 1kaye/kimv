@@ -9,4 +9,4 @@ Terminal=false
 StartupNotify=false
 StartupWMClass=kimv
 Categories=Graphics;2DGraphics;Viewer;
-MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/x-qoi;image/x-portable-pixmap;image/x-portable-graymap;image/x-portable-anymap;
+MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/qoi;image/x-qoi;image/x-portable-pixmap;image/x-portable-graymap;image/x-portable-anymap;image/tiff;image/x-tga;

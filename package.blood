@@ -1,0 +1,16 @@
+Package {
+    name: "kimv",
+    version: "0.2.0",
+    entry: "kimv.main",
+    deps: [
+        Dep {
+            name: "kbit",
+            source: .Path { path: "deps/kbit" },
+            allow_ffi: true,
+        },
+        Dep {
+            name: "image",
+            source: .Path { path: "deps/image" },
+        },
+    ],
+}

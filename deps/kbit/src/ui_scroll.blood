@@ -1,0 +1,1053 @@
+namespace kbit.ui
+
+priv fn node_id_span_at(ui: Ui, idx: i32) -> kbit.types.StrSpan {
+    if idx >= 0 && idx.to_u64() < ui.nodes.len() {
+        ui.nodes[idx.to_u64()].id
+    } else {
+        kbit.types.StrSpan {}
+    }
+}
+
+priv fn str_eq_span_suffix(target: str, arena: str, base: kbit.types.StrSpan, suf: str) -> bool {
+    if target.len() == 0 || base.len == 0 {
+        return false
+    }
+    let max_prefix = if kbit.types.UI_ID_MAX > suf.len() { kbit.types.UI_ID_MAX - suf.len() } else { 0 }
+    let bv: view str = span_view_of(arena, base)
+    let take = if bv.len() <= max_prefix { bv.len() } else { bv.floor_char_boundary(max_prefix) }
+    if target.len() != take + suf.len() {
+        return false
+    }
+    let p0: view str = target[0..take]
+    let p1: view str = bv[0..take]
+    let s0: view str = target[take..target.len()]
+    p0 == p1 && s0 == suf
+}
+
+priv fn set_str_span_suffix(mut dst: str, arena: str, base: kbit.types.StrSpan, suf: str) {
+    dst.clear()
+    if base.len == 0 {
+        return
+    }
+    let max_prefix = if kbit.types.UI_ID_MAX > suf.len() { kbit.types.UI_ID_MAX - suf.len() } else { 0 }
+    let bv: view str = span_view_of(arena, base)
+    let take = if bv.len() <= max_prefix { bv.len() } else { bv.floor_char_boundary(max_prefix) }
+    let pv: view str = bv[0..take]
+    dst.push(pv)
+    dst.push(suf)
+}
+
+priv fn format_col_suf(col_idx: u64) -> str {
+    let suf: str = "#c"
+    std.text.push_u64(mut suf, col_idx)
+    suf
+}
+
+priv fn scroll_sel_into_view(sel: u64, ih: i32, vh: i32, max_s: i64, mut sp: i64) {
+    let top = std.i64.saturating_mul(min_u64(sel, std.i64.MAX.to_u64()).to_i64(), ih.to_i64())
+    let bot = std.i64.saturating_add(top, ih.to_i64())
+    if top < sp { sp = top }
+    if bot > sp + vh.to_i64() { sp = bot - vh.to_i64() }
+    sp = clamp_i64(sp, 0, max_s)
+}
+
+priv fn sb_rects(outer: kbit.types.Rect, scale: i32, need_v: bool, need_h: bool) -> SbLayout {
+    let sc = if scale > 0 { scale } else { 1 }
+    let t = clamp_i64(8 * sc.to_i64(), 1, (std.i32.MAX / 2).to_i64()).to_i32()
+    let show_v = need_v && outer.w > 0 && outer.h > 0
+    let show_h = need_h && outer.w > 0 && outer.h > 0
+    let vt = if show_v { t } else { 0 }
+    let ht = if show_h { t } else { 0 }
+    let vw = if outer.w > vt { outer.w - vt } else { 0 }
+    let vh = if outer.h > ht { outer.h - ht } else { 0 }
+    let vtrack = if show_v {
+        let vx = if outer.w > t {
+            clamp_i64_to_i32(outer.x.to_i64() + outer.w.to_i64() - t.to_i64())
+        } else {
+            outer.x
+        }
+        kbit.types.Rect.new(vx, outer.y, if outer.w > t { t } else { outer.w }, if show_h { vh } else { outer.h })
+    } else {
+        kbit.types.RECT_ZERO
+    }
+    let htrack = if show_h {
+        let hy = if outer.h > t {
+            clamp_i64_to_i32(outer.y.to_i64() + outer.h.to_i64() - t.to_i64())
+        } else {
+            outer.y
+        }
+        kbit.types.Rect.new(outer.x, hy, if show_v { vw } else { outer.w }, if outer.h > t { t } else { outer.h })
+    } else {
+        kbit.types.RECT_ZERO
+    }
+    SbLayout { sb_thick: t, view: kbit.types.Rect.new(outer.x, outer.y, vw, vh), vtrack, htrack, show_v, show_h }
+}
+
+priv fn sb_visual_track(t: kbit.types.Rect, horiz: bool, sc: i32) -> kbit.types.Rect {
+    let dt = std.i32.saturating_mul(3, sc)
+    let ins = std.i32.saturating_mul(2, sc)
+    if horiz {
+        let h = min_i32(t.h, dt)
+        let w = if t.w > ins * 2 { t.w - ins * 2 } else { t.w }
+        let x = if t.w > ins * 2 { std.i32.saturating_add(t.x, ins) } else { t.x }
+        let y = if t.h > dt + sc { std.i32.saturating_sub(std.i32.saturating_add(t.y, t.h), dt + sc) } else { t.y }
+        kbit.types.Rect.new(x, y, max_i32(w, 0), max_i32(h, 0))
+    } else {
+        let w = min_i32(t.w, dt)
+        let h = if t.h > ins * 2 { t.h - ins * 2 } else { t.h }
+        let x = if t.w > dt + sc { std.i32.saturating_sub(std.i32.saturating_add(t.x, t.w), dt + sc) } else { t.x }
+        let y = if t.h > ins * 2 { std.i32.saturating_add(t.y, ins) } else { t.y }
+        kbit.types.Rect.new(x, y, max_i32(w, 0), max_i32(h, 0))
+    }
+}
+
+priv fn sb_scale_i64(mut tot: i64, mut vw: i64, mut scr: i64) {
+    let imax = std.i32.MAX.to_i64()
+    while tot > imax {
+        tot >>= 1
+        vw = if vw > 1 { vw >> 1 } else { 1 }
+        scr >>= 1
+    }
+}
+
+priv fn sb_thumb_geom(dtrk: kbit.types.Rect, horiz: bool, tot_in: i64, vw_in: i64, scr_in: i64, sc: i32) -> (i32, i32) {
+    let span = if horiz { dtrk.w } else { dtrk.h }
+    let base = if horiz { dtrk.x } else { dtrk.y }
+    if span <= 0 {
+        return (base, 0)
+    }
+    let min_thm = clamp_i64(16 * sc.to_i64(), 1, span.to_i64()).to_i32()
+    let tot = tot_in
+    let vw = if vw_in > 0 { vw_in } else { 1 }
+    let scr = max_i64(scr_in, 0)
+    sb_scale_i64(mut tot, mut vw, mut scr)
+    let raw_thm = if tot > 0 {
+        clamp_i64((span.to_i64() * vw) / tot, 0, span.to_i64()).to_i32()
+    } else {
+        span
+    }
+    let thm = clamp_i32(raw_thm, min_thm, span)
+    let max_scr = if tot > vw { tot - vw } else { 0 }
+    if scr > max_scr { scr = max_scr }
+    let avail = span - thm
+    let off: i64 = if max_scr > 0 && avail > 0 { (avail.to_i64() * scr) / max_scr } else { 0 }
+    let pos = clamp_i64(base.to_i64() + off, (std.i32.MIN / 2).to_i64(), (std.i32.MAX / 2).to_i64()).to_i32()
+    (pos, thm)
+}
+
+priv fn clamp_f_px(v: f64, lo: i32) -> i32 {
+    if !is_finite_f64(v) || v < lo.to_f64() {
+        lo
+    } else if v > (std.i32.MAX / 4).to_f64() {
+        std.i32.MAX / 4
+    } else {
+        v.to_i32()
+    }
+}
+
+priv fn sb_is_dragging(ui: Ui, nid: kbit.types.StrSpan, suf: str) -> bool {
+    str_eq_span_suffix(ui.scroll_drag_id, ui.str_arena, nid, suf)
+}
+
+priv fn scrollbar_interact(
+    mut ui: Ui,
+    nid: kbit.types.StrSpan,
+    suf: str,
+    track: kbit.types.Rect,
+    horiz: bool,
+    total_px: i64,
+    view_px: i64,
+    mut scroll_io: i64,
+    layer: i32,
+) -> bool {
+    let is_drag = str_eq_span_suffix(ui.scroll_drag_id, ui.str_arena, nid, suf)
+    if total_px <= view_px || view_px <= 0 || track.w <= 0 || track.h <= 0 {
+        if is_drag { ui.scroll_drag_id.clear() }
+        scroll_io = 0
+        return false
+    }
+    let sc = ui.scale()
+    let max_scroll = total_px - view_px
+    scroll_io = clamp_i64(scroll_io, 0, max_scroll)
+    let dtrk = sb_visual_track(track, horiz, sc)
+    let (tpos, tlen) = sb_thumb_geom(dtrk, horiz, total_px, view_px, scroll_io, sc)
+    let mc = if horiz { ui.mouse_x } else { ui.mouse_y }
+    let tbase = if horiz { dtrk.x } else { dtrk.y }
+    let tspan = if horiz { dtrk.w } else { dtrk.h }
+    let changed = false
+
+    if is_drag {
+        if left_drag_held(ui) {
+            let avail = tspan - tlen
+            if avail > 0 {
+                let rel = clamp_i64(mc.to_i64() - ui.scroll_drag_offset.to_i64() - tbase.to_i64(), 0, avail.to_i64())
+                let avail64 = avail.to_i64()
+                let ns = clamp_i64((rel * max_scroll + avail64 / 2) / avail64, 0, max_scroll)
+                if ns != scroll_io {
+                    scroll_io = ns
+                    changed = true
+                }
+            }
+            ui.cursor_val = .Grabbing
+            ui.wants_redraw_flag = true
+        } else {
+            ui.scroll_drag_id.clear()
+        }
+    } else if hit_visible_layer(ui, track, layer) && ui.mouse_pressed_l {
+        if mc >= tpos && mc < std.i32.saturating_add(tpos, tlen) {
+            if nid.len > 0 {
+                set_str_span_suffix(mut ui.scroll_drag_id, ui.str_arena, nid, suf)
+            }
+            ui.scroll_drag_offset = std.i32.saturating_sub(mc, tpos)
+            ui.scroll_drag_start_off = i64_to_int_pos(scroll_io)
+            ui.cursor_val = .Grabbing
+        } else {
+            let pg = max_i64(if view_px > sc.to_i64() * 16 { (view_px / 8) * 7 + ((view_px % 8) * 7) / 8 } else { view_px }, 1)
+            let ns = if mc < tpos {
+                if scroll_io > pg { scroll_io - pg } else { 0 }
+            } else if scroll_io < max_scroll - pg {
+                scroll_io + pg
+            } else {
+                max_scroll
+            }
+            if ns != scroll_io {
+                scroll_io = ns
+                changed = true
+            }
+        }
+        ui.wants_redraw_flag = true
+    }
+    changed
+}
+
+priv fn scrollbar_draw(
+    mut ui: Ui,
+    mut px: [u32],
+    nid: kbit.types.StrSpan,
+    suf: str,
+    track: kbit.types.Rect,
+    horiz: bool,
+    total_px: i64,
+    view_px: i64,
+    scroll_px: i64,
+    layer: i32,
+) {
+    if total_px <= view_px || view_px <= 0 || track.w <= 0 || track.h <= 0 {
+        return
+    }
+    let sc = ui.scale()
+    let dtrk = sb_visual_track(track, horiz, sc)
+    let drag = str_eq_span_suffix(ui.scroll_drag_id, ui.str_arena, nid, suf)
+    let hov = hit_visible_layer(ui, track, layer)
+    let col = if drag { ui.theme.text_sec } else if hov { ui.theme.text_dim } else { ui.theme.scroll_thm }
+    let trk_col = ui.theme.scroll_trk
+    let tot = total_px
+    let vw = view_px
+    let scr = max_i64(scroll_px, 0)
+    sb_scale_i64(mut tot, mut vw, mut scr)
+    if scr > tot - vw { scr = tot - vw }
+    if horiz {
+        u_scrollbar_h(mut ui, mut px, dtrk, scr.to_i32(), tot.to_i32(), trk_col, col)
+    } else {
+        u_scrollbar(mut ui, mut px, dtrk, scr.to_i32(), tot.to_i32(), trk_col, col)
+    }
+}
+
+priv fn apply_wheel(
+    mut ui: Ui,
+    area: kbit.types.Rect,
+    horiz: bool,
+    step_px: f64,
+    max_scroll: i64,
+    mut scroll_io: i64,
+    layer: i32,
+) -> bool {
+    if max_scroll <= 0 {
+        return false
+    }
+    let delta = if horiz { ui.scroll_delta_x } else { ui.scroll_delta }
+    if delta == 0.0 || !is_finite_f64(delta) || !is_finite_f64(step_px) || step_px <= 0.0 {
+        return false
+    }
+    if !hit_visible_layer(ui, area, layer) {
+        return false
+    }
+    delta = clamp_f64(delta, -1000000.0, 1000000.0)
+    let prod = clamp_f64(delta * step_px, -1000000000000.0, 1000000000000.0)
+    let step = prod.to_i64()
+    if step == 0 {
+        step = if delta > 0.0 { 1 } else { -1 }
+    }
+    let sp = clamp_i64(scroll_io, 0, max_scroll)
+    let ns = if step > 0 {
+        if sp > max_scroll - step { max_scroll } else { sp + step }
+    } else if sp < 0 - step {
+        0
+    } else {
+        sp + step
+    }
+    scroll_io = ns
+    ui.wants_redraw_flag = true
+    if ns != sp {
+        if horiz { ui.scroll_delta_x = 0.0 } else { ui.scroll_delta = 0.0 }
+        true
+    } else {
+        false
+    }
+}
+
+priv fn list_nav(mut ui: Ui, count: u64, page_in: u64, mut sel_io: u64) -> bool {
+    if count == 0 || !ui.has_key || ui.key_consumed {
+        return false
+    }
+    let page = max_u64(page_in, 1)
+    let max_idx = count - 1
+    let sel = min_u64(sel_io, max_idx)
+    let moved = false
+    let sym = ui.key_sym
+    if sym == kbit.types.KEY_DOWN {
+        sel = min_u64(sel + 1, max_idx)
+        moved = true
+    } else if sym == kbit.types.KEY_UP {
+        sel = if sel > 0 { sel - 1 } else { 0 }
+        moved = true
+    } else if sym == kbit.types.KEY_HOME {
+        sel = 0
+        moved = true
+    } else if sym == kbit.types.KEY_END {
+        sel = max_idx
+        moved = true
+    } else if sym == kbit.types.KEY_PAGE_DOWN {
+        sel = min_u64(sel + page, max_idx)
+        moved = true
+    } else if sym == kbit.types.KEY_PAGE_UP {
+        sel = if sel > page { sel - page } else { 0 }
+        moved = true
+    }
+    if moved {
+        sel_io = sel
+        ui.has_key = false
+        ui.key_consumed = true
+        ui.wants_redraw_flag = true
+    }
+    moved
+}
+
+priv fn sb_drive(
+    mut ui: Ui,
+    nid: kbit.types.StrSpan,
+    suf: str,
+    trk: kbit.types.Rect,
+    horiz: bool,
+    active: bool,
+    total: i64,
+    view: i64,
+    mut scroll_io: i64,
+    layer: i32,
+) -> (bool, bool) {
+    if !active && ui.scroll_drag_id.len() == 0 {
+        return (false, false)
+    }
+    let _ = scrollbar_interact(mut ui, nid, suf, trk, horiz, if active { total } else { 0 }, view, mut scroll_io, layer)
+    let drag = str_eq_span_suffix(ui.scroll_drag_id, ui.str_arena, nid, suf)
+    let hov = active && hit_visible_layer(ui, trk, layer)
+    (hov, drag)
+}
+
+priv fn sb_draw_pair(
+    mut ui: Ui,
+    mut px: [u32],
+    nid: kbit.types.StrSpan,
+    vsuf: str,
+    hsuf: str,
+    outer: kbit.types.Rect,
+    sbl: SbLayout,
+    tv: i64,
+    vv: i64,
+    sv: i64,
+    th: i64,
+    vh: i64,
+    sh: i64,
+    layer: i32,
+) {
+    if sbl.show_v {
+        scrollbar_draw(mut ui, mut px, nid, vsuf, sbl.vtrack, false, tv, vv, sv, layer)
+    }
+    if sbl.show_h {
+        scrollbar_draw(mut ui, mut px, nid, hsuf, sbl.htrack, true, th, vh, sh, layer)
+    }
+    if sbl.show_v && sbl.show_h {
+        let corner = kbit.types.Rect.new(
+            std.i32.saturating_sub(std.i32.saturating_add(outer.x, outer.w), sbl.sb_thick),
+            std.i32.saturating_sub(std.i32.saturating_add(outer.y, outer.h), sbl.sb_thick),
+            sbl.sb_thick,
+            sbl.sb_thick,
+        )
+        u_rect(mut ui, mut px, corner, ui.theme.scroll_trk)
+    }
+}
+
+pub fn Ui.scroll_section(mut ui: Ui, mut px: [u32], title: str) {
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(8)
+    let r = alloc_rect_px(mut ui, 0, kbit.types.FONT_H * sc + ui.sc_px(8))
+    let max_w = max_i32(r.w - pad_x * 2, 0)
+    if title.len() > 0 {
+        let _ = u_text_clipped(mut ui, mut px, std.i32.saturating_add(r.x, pad_x), std.i32.saturating_add(r.y, ui.sc_px(4)), max_w, title, ui.theme.text_sec)
+    }
+    u_hline(mut ui, mut px, r.x, std.i32.saturating_sub(std.i32.saturating_add(r.y, r.h), sc), r.w, ui.theme.hairline, sc)
+    let _ = add_node(mut ui, "", title, .Label, r, false)
+}
+
+pub fn Ui.scroll_list(
+    mut ui: Ui,
+    mut px: [u32],
+    id: str,
+    st_in: kbit.types.ScrollState,
+    count: u64,
+    item_h: i32,
+    h: i32,
+    draw_item: (mut Ui, mut [u32], u64, kbit.types.ListItem) -> () from {},
+) -> kbit.types.ScrollState {
+    let st = st_in.clone()
+    let layer = ui.layer()
+    let ih = ui.sc_px(if item_h > 0 { item_h } else { 28 })
+    let h_px = if h > 0 { ui.sc_px(h) } else { 0 }
+    let r = alloc_rect_px(mut ui, 0, h_px)
+    let count_i64 = min_u64(count, std.i64.MAX.to_u64()).to_i64()
+    st.item_count = count
+    st.item_h = ih
+    st.view_h = r.h
+    st.list_rect = r
+
+    let tot = if count_i64 > 0 && ih > 0 { std.i64.saturating_mul(count_i64, ih.to_i64()) } else { 0 }
+    let sp_cap = if tot > r.h.to_i64() { clamp_i64(tot - r.h.to_i64(), 0, std.i32.MAX.to_i64()) } else { 0 }
+    let has_sb = tot > r.h.to_i64() && r.h > 0
+    let idx = add_node(mut ui, id, "", .ScrollList, r, true)
+    st.list_node_idx = idx
+    let nid = if idx >= 0 { ui.nodes[idx.to_u64()].id } else { kbit.types.StrSpan {} }
+
+    let sbl = sb_rects(r, ui.scale(), has_sb, false)
+    let sp64 = clamp_i64(st.scroll_px.to_i64(), 0, sp_cap)
+    let (sb_hov, sb_drag) = sb_drive(mut ui, nid, "#sb", sbl.vtrack, false, has_sb, tot, r.h.to_i64(), mut sp64, layer)
+    if !sb_drag && has_sb {
+        let _ = apply_wheel(mut ui, r, false, ih.to_f64() * 1.5, sp_cap, mut sp64, layer)
+    }
+    let hov = hit_visible_layer(ui, r, layer)
+    let focused = is_focused_span(ui, nid)
+    if (hov || sb_drag) && ui.mouse_pressed_l && nid.len > 0 {
+        set_focus_span(mut ui, nid)
+        focused = true
+    }
+    let page: u64 = if ih > 0 && r.h > 0 { max_i32(r.h / ih, 1).to_u64() } else { 1 }
+    if focused && st.item_count > 0 && list_nav(mut ui, st.item_count, page, mut st.selected_idx) {
+        scroll_sel_into_view(st.selected_idx, ih, r.h, sp_cap, mut sp64)
+    }
+    st.scroll_px = i64_to_int_pos(clamp_i64(sp64, 0, sp_cap))
+    if st.item_count == 0 {
+        st.selected_idx = 0
+    } else if st.selected_idx >= st.item_count {
+        st.selected_idx = st.item_count - 1
+    }
+    let vf = if ih > 0 { clamp_i64(st.scroll_px.to_i64() / ih.to_i64(), 0, count_i64) } else { 0 }
+    let vl = if ih > 0 { clamp_i64((st.scroll_px.to_i64() + r.h.to_i64() + ih.to_i64() - 1) / ih.to_i64(), vf, count_i64) } else { 0 }
+    st.visible_first = vf.to_u64()
+    st.visible_last = vl.to_u64()
+    if idx >= 0 {
+        let ni = idx.to_u64()
+        ui.nodes[ni].hovered = hov || sb_hov
+        ui.nodes[ni].focused = focused
+    }
+    st.prev_clip = ui.clip(r)
+
+    let sc = ui.scale()
+    let base: str = if id.len() > 0 { id } else { "li" }
+    let sb_w = if has_sb { ui.sc_px(8) } else { 0 }
+
+    for item_i in st.visible_first..st.visible_last {
+        let iid = intern_id_u64(mut ui, base, 42, "_", item_i)
+        let y = clamp_i64(
+            st.list_rect.y.to_i64() + item_i.to_i64() * st.item_h.to_i64() - st.scroll_px.to_i64(),
+            (std.i32.MIN / 2).to_i64(),
+            (std.i32.MAX / 2).to_i64(),
+        ).to_i32()
+        let ir = kbit.types.Rect.new(st.list_rect.x, y, max_i32(st.list_rect.w - sb_w, 0), st.item_h)
+        let sel = st.selected_idx == item_i
+        let clicked = false
+        let ihov = !sb_is_dragging(ui, nid, "#sb") && hit_visible_layer(ui, ir, ui.layer())
+        if ihov {
+            ui.cursor_val = .Pointer
+            if ui.mouse_pressed_l {
+                st.selected_idx = item_i
+                sel = true
+                clicked = true
+                if st.list_node_idx >= 0 {
+                    set_focus_span(mut ui, nid)
+                }
+            }
+        }
+        if sel {
+            u_rect(mut ui, mut px, ir, ui.theme.row_sel)
+            u_vline(mut ui, mut px, ir.x, ir.y, ir.h, ui.theme.accent, sc * 2)
+        } else if ihov {
+            u_rect(mut ui, mut px, ir, ui.theme.row_hover)
+        }
+        u_hline(mut ui, mut px, ir.x, std.i32.saturating_sub(std.i32.saturating_add(ir.y, ir.h), sc), ir.w, ui.theme.row_sep, sc)
+        let nidx = add_node_spans(mut ui, iid, kbit.types.StrSpan {}, .ListItem, ir.intersect(st.list_rect), true)
+        if nidx >= 0 {
+            let ni = nidx.to_u64()
+            ui.nodes[ni].hovered = ihov
+            ui.nodes[ni].active = sel
+            ui.nodes[ni].parent_idx = st.list_node_idx
+        }
+        let item = kbit.types.ListItem { idx: item_i, rect: ir, clicked, hovered: ihov, selected: sel, node_idx: nidx }
+        let px_n = px.len()
+        draw_item(mut ui, mut px[0..px_n], item_i, item)
+    }
+
+    if has_sb {
+        scrollbar_draw(mut ui, mut px, nid, "#sb", sbl.vtrack, false, tot, st.view_h.to_i64(), st.scroll_px.to_i64(), ui.layer())
+    }
+    ui.unclip(st.prev_clip)
+    st
+}
+
+pub fn Ui.list_item_text(mut ui: Ui, mut px: [u32], item: kbit.types.ListItem, text: str, color: u32) {
+    if item.node_idx >= 0 && item.node_idx.to_u64() < ui.nodes.len() {
+        let lsp = intern_str(mut ui, text, kbit.types.UI_LABEL_MAX)
+        ui.nodes[item.node_idx.to_u64()].label = lsp
+    }
+    let pad = ui.sc_px(8)
+    let r = kbit.types.Rect.new(std.i32.saturating_add(item.rect.x, pad), item.rect.y, max_i32(std.i32.saturating_sub(item.rect.w, pad * 2), 0), item.rect.h)
+    ui.cell_text(mut px, r, text, color)
+}
+
+pub fn Ui.scroll_area(
+    mut ui: Ui,
+    mut px: [u32],
+    id: str,
+    st_in: kbit.types.ScrollAreaState,
+    w: i32,
+    h: i32,
+    content_w: i32,
+    content_h: i32,
+    body: (mut Ui, mut [u32]) -> () from {},
+) -> kbit.types.ScrollAreaState {
+    let st = st_in.clone()
+    let sc = ui.scale()
+    let layer = ui.layer()
+    let w_px = if w > 0 { ui.sc_px(w) } else { 0 }
+    let h_px = if h > 0 { ui.sc_px(h) } else { 0 }
+    let cw_px = if content_w > 0 { ui.sc_px(content_w) } else { 0 }
+    let ch_px = if content_h > 0 { ui.sc_px(content_h) } else { 0 }
+    let r = alloc_rect_px(mut ui, w_px, h_px)
+    st.rect = r
+    st.prev_clip = ui.canvas_meta().clip
+    st.start_node = -1
+    st.show_vbar = false
+    st.show_hbar = false
+    st.pushed = false
+    st.view_rect = kbit.types.Rect.new(r.x, r.y, 0, 0)
+    if r.w <= 0 || r.h <= 0 || ui.stack.len() >= kbit.types.UI_MAX_STACK {
+        return st
+    }
+    let eff_w = max_i32(cw_px, 0)
+    let eff_h = if ch_px > 0 { ch_px } else { max_i32(st.content_h, 0) }
+    st.content_w = eff_w
+    if ch_px > 0 {
+        st.content_h = ch_px
+        st.max_y = ch_px
+    } else {
+        st.max_y = -1
+    }
+    let sbs = ui.sc_px(8)
+    let sv = eff_h > r.h && r.h > 0
+    let sh = eff_w > r.w - (if sv { sbs } else { 0 }) && r.w > 0
+    if sh && !sv && eff_h > r.h - sbs && r.h > sbs { sv = true }
+    let sbl = sb_rects(r, sc, sv, sh)
+    st.show_vbar = sbl.show_v
+    st.show_hbar = sbl.show_h
+    st.view_rect = sbl.view
+
+    let idx = add_node(mut ui, id, "", .ScrollArea, r, true)
+    st.start_node = idx
+    let nid = if idx >= 0 { ui.nodes[idx.to_u64()].id } else { kbit.types.StrSpan {} }
+    if sbl.view.w <= 0 || sbl.view.h <= 0 {
+        if sb_is_dragging(ui, nid, "#vsb") || sb_is_dragging(ui, nid, "#hsb") {
+            ui.scroll_drag_id.clear()
+        }
+        return st
+    }
+    let mx = if eff_w > sbl.view.w { eff_w.to_i64() - sbl.view.w.to_i64() } else { 0 }
+    let my = if eff_h > sbl.view.h { eff_h.to_i64() - sbl.view.h.to_i64() } else { 0 }
+    let sx64 = clamp_i64(st.scroll_x.to_i64(), 0, mx)
+    let sy64 = clamp_i64(st.scroll_y.to_i64(), 0, my)
+    let (vh, _vd) = sb_drive(mut ui, nid, "#vsb", sbl.vtrack, false, sbl.show_v, eff_h.to_i64(), sbl.view.h.to_i64(), mut sy64, layer)
+    let (hh, _hd) = sb_drive(mut ui, nid, "#hsb", sbl.htrack, true, sbl.show_h, eff_w.to_i64(), sbl.view.w.to_i64(), mut sx64, layer)
+    st.scroll_x = i64_to_int_pos(clamp_i64(sx64, 0, mx))
+    st.scroll_y = i64_to_int_pos(clamp_i64(sy64, 0, my))
+    if idx >= 0 {
+        ui.nodes[idx.to_u64()].hovered = hit_visible_layer(ui, r, layer) || vh || hh
+    }
+    st.prev_clip = ui.clip(sbl.view)
+    let b = kbit.types.Rect.new(
+        std.i32.saturating_sub(sbl.view.x, st.scroll_x),
+        std.i32.saturating_sub(sbl.view.y, st.scroll_y),
+        max_i32(eff_w, sbl.view.w),
+        max_i32(eff_h, sbl.view.h),
+    )
+    if !push_layout(mut ui, b, 0, 0, .VBox, st.start_node) {
+        ui.unclip(st.prev_clip)
+        return st
+    }
+    let li = ui.stack.len() - 1
+    st.saved_cx = ui.stack[li].cur_x
+    st.saved_cy = ui.stack[li].cur_y
+    st.pushed = true
+
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n])
+
+    st.pushed = false
+    let mh: i32 = if ui.stack.len() > 0 && ui.stack[ui.stack.len() - 1].cur_y > st.saved_cy {
+        std.i32.saturating_sub(ui.stack[ui.stack.len() - 1].cur_y, st.saved_cy)
+    } else {
+        0
+    }
+    if st.start_node >= 0 && st.start_node.to_u64() < ui.nodes.len() {
+        let start = st.start_node.to_u64() + 1
+        for i in start..ui.nodes.len() {
+            if ui.nodes[i].parent_idx == st.start_node {
+                let bot = std.i32.saturating_sub(std.i32.saturating_add(ui.nodes[i].rect.y, ui.nodes[i].rect.h), st.saved_cy)
+                if bot > mh { mh = bot }
+            }
+        }
+    }
+    if st.max_y < 0 {
+        let prev = st.content_h
+        st.content_h = mh
+        st.max_y = mh
+        if prev != mh && ((prev <= st.view_rect.h) != (mh <= st.view_rect.h)) {
+            ui.wants_redraw_flag = true
+        }
+    } else {
+        st.max_y = mh
+    }
+    pop_layout(mut ui)
+    ui.unclip(st.prev_clip)
+    let sbl2 = sb_rects(st.rect, ui.scale(), st.show_vbar, st.show_hbar)
+    if !sb_is_dragging(ui, nid, "#vsb") && !sb_is_dragging(ui, nid, "#hsb") {
+        let step = ui.sc_px(28).to_f64() * 1.5
+        let my2 = if st.content_h > st.view_rect.h { st.content_h.to_i64() - st.view_rect.h.to_i64() } else { 0 }
+        let mx2 = if st.content_w > st.view_rect.w { st.content_w.to_i64() - st.view_rect.w.to_i64() } else { 0 }
+        if sbl2.show_v && my2 > 0 {
+            let syw = clamp_i64(st.scroll_y.to_i64(), 0, my2)
+            if apply_wheel(mut ui, st.rect, false, step, my2, mut syw, ui.layer()) {
+                st.scroll_y = i64_to_int_pos(clamp_i64(syw, 0, my2))
+            }
+        }
+        if sbl2.show_h && mx2 > 0 {
+            let sxw = clamp_i64(st.scroll_x.to_i64(), 0, mx2)
+            if apply_wheel(mut ui, st.rect, true, step, mx2, mut sxw, ui.layer()) {
+                st.scroll_x = i64_to_int_pos(clamp_i64(sxw, 0, mx2))
+            }
+        }
+    }
+    sb_draw_pair(mut ui, mut px, nid, "#vsb", "#hsb", st.rect, sbl2, st.content_h.to_i64(), st.view_rect.h.to_i64(), st.scroll_y.to_i64(), st.content_w.to_i64(), st.view_rect.w.to_i64(), st.scroll_x.to_i64(), ui.layer())
+    st
+}
+
+priv fn table_total_col_w(st: kbit.types.TableState) -> i32 {
+    let tot: i64 = 0
+    let n = min_u64(st.ncols, kbit.types.TABLE_MAX_COLS)
+    for i in 0..n {
+        if st.col_w[i] > 0 { tot += st.col_w[i].to_i64() }
+    }
+    if tot > (std.i32.MAX / 2).to_i64() { std.i32.MAX / 2 } else { tot.to_i32() }
+}
+
+priv fn table_compute_cols(mut st: kbit.types.TableState, cols: [kbit.types.TableCol], avail_w: i32, sc: i32, ov_col: i32, ov_w: f32) {
+    let n = min_u64(min_u64(st.ncols, cols.len()), kbit.types.TABLE_MAX_COLS)
+    let used: i64 = 0
+    let flex: i32 = 0
+    let min_px: [i32; 16] = [0; 16]
+    let def_min = if sc > std.i32.MAX / 48 { std.i32.MAX / 2 } else { 24 * sc }
+    for i in 0..n {
+        let mw = cols[i].min_width
+        let mp = if is_finite_f32(mw) && mw > 0.0 {
+            clamp_f_px(mw.to_f64() * sc.to_f64() + 0.5, 1)
+        } else {
+            def_min
+        }
+        min_px[i] = mp
+        let cw = if ov_col >= 0 && i == ov_col.to_u64() { ov_w } else { cols[i].width }
+        if is_finite_f32(cw) && cw > 1.0 {
+            st.col_w[i] = clamp_f_px(cw.to_f64() * sc.to_f64() + 0.5, mp)
+            used += st.col_w[i].to_i64()
+        } else if is_finite_f32(cw) && cw > 0.0 && cw <= 1.0 {
+            let aw = max_i32(avail_w, 0)
+            st.col_w[i] = clamp_f_px(cw.to_f64() * aw.to_f64() + 0.5, mp)
+            used += st.col_w[i].to_i64()
+        } else {
+            st.col_w[i] = 0
+            flex += 1
+        }
+    }
+    if flex > 0 {
+        let rem = if avail_w.to_i64() > used { avail_w.to_i64() - used } else { 0 }
+        let each = rem / flex.to_i64()
+        let extra = rem - each * flex.to_i64()
+        for i in 0..n {
+            let cw = if ov_col >= 0 && i == ov_col.to_u64() { ov_w } else { cols[i].width }
+            if !is_finite_f32(cw) || cw <= 0.0 {
+                let bonus: i64 = if extra > 0 { extra -= 1; 1 } else { 0 }
+                st.col_w[i] = clamp_i64(each + bonus, min_px[i].to_i64(), (std.i32.MAX / 4).to_i64()).to_i32()
+            }
+        }
+    }
+    let cx: i64 = st.rect.x.to_i64()
+    for i in 0..n {
+        st.col_x[i] = clamp_i64(cx, (std.i32.MIN / 2).to_i64(), (std.i32.MAX / 2).to_i64()).to_i32()
+        cx += st.col_w[i].to_i64()
+    }
+}
+
+struct TableMetrics {
+    body_y: i32 = 0,
+    body_h: i32 = 0,
+    avail_w: i32 = 0,
+    total_col_w: i32 = 0,
+    has_vsb: bool = false,
+    has_hsb: bool = false,
+    sb: SbLayout = SbLayout {},
+}
+
+priv fn table_layout_metrics(mut st: kbit.types.TableState, sc: i32, has_cols: bool, cols: [kbit.types.TableCol], ov_col: i32, ov_w: f32) -> TableMetrics {
+    let sbs = if sc > std.i32.MAX / 16 { std.i32.MAX / 2 } else { 8 * sc }
+    let body_y = std.i32.saturating_add(st.rect.y, st.header_h)
+    let rbh = if st.rect.h > st.header_h { st.rect.h - st.header_h } else { 0 }
+    let has_vsb = st.content_h > rbh && rbh > 0
+    let avail_w = if st.rect.w > (if has_vsb { sbs } else { 0 }) { st.rect.w - (if has_vsb { sbs } else { 0 }) } else { 0 }
+    if has_cols {
+        table_compute_cols(mut st, cols, avail_w, sc, ov_col, ov_w)
+    }
+    let total_col_w = table_total_col_w(st)
+    let has_hsb = total_col_w > avail_w && avail_w > 0
+    let body_h = if has_hsb { if rbh > sbs { rbh - sbs } else { 0 } } else { rbh }
+    if has_hsb && !has_vsb && st.content_h > body_h && body_h > 0 {
+        has_vsb = true
+        avail_w = if st.rect.w > sbs { st.rect.w - sbs } else { 0 }
+        if has_cols {
+            table_compute_cols(mut st, cols, avail_w, sc, ov_col, ov_w)
+            total_col_w = table_total_col_w(st)
+        }
+    }
+    let sb = sb_rects(kbit.types.Rect.new(st.rect.x, body_y, st.rect.w, rbh), sc, has_vsb, has_hsb)
+    TableMetrics { body_y, body_h, avail_w, total_col_w, has_vsb, has_hsb, sb }
+}
+
+pub fn Ui.table(
+    mut ui: Ui,
+    mut px: [u32],
+    id: str,
+    cols: [kbit.types.TableCol],
+    scroll_px: i32,
+    scroll_x: i32,
+    content_h: i32,
+    sort_in: Option<kbit.types.TableSort>,
+    h: i32,
+    body: (mut Ui, mut [u32], mut kbit.types.TableState) -> () from {},
+) -> kbit.types.TableOutcome {
+    let sort_out = sort_in
+    let st = kbit.types.TableState {
+        prev_clip: ui.canvas_meta().clip,
+        node_idx: -1,
+        cur_row: -1,
+        scroll_x: max_i32(scroll_x, 0),
+    }
+    let h_px = if h > 0 { ui.sc_px(h) } else { 0 }
+    let r = alloc_rect_px(mut ui, 0, h_px)
+    st.rect = r
+    if cols.len() == 0 || r.w <= 0 || r.h <= 0 {
+        return kbit.types.TableOutcome { scroll_px, scroll_x, sort: sort_out }
+    }
+    let sc = ui.scale()
+    let layer = ui.layer()
+    st.ncols = min_u64(cols.len(), kbit.types.TABLE_MAX_COLS)
+    st.content_h = if content_h > 0 { ui.sc_px(content_h) } else { 0 }
+    st.header_h = min_i32(kbit.types.FONT_H * sc + ui.sc_px(8), r.h)
+
+    let idx = add_node(mut ui, id, "", .Table, r, true)
+    st.node_idx = idx
+    let nid = if idx >= 0 { ui.nodes[idx.to_u64()].id } else { kbit.types.StrSpan {} }
+    let resized_col: i32 = -1
+    let resized_width: f32 = 0.0
+    let m = table_layout_metrics(mut st, sc, true, cols, -1, 0.0)
+    let max_sx = if m.has_hsb { m.total_col_w.to_i64() - m.avail_w.to_i64() } else { 0 }
+    let sx64 = clamp_i64(st.scroll_x.to_i64(), 0, max_sx)
+    let (hsb_hov, hsb_drag) = sb_drive(mut ui, nid, "#hsb", m.sb.htrack, true, m.has_hsb, m.total_col_w.to_i64(), m.avail_w.to_i64(), mut sx64, layer)
+    st.scroll_x = i64_to_int_pos(clamp_i64(sx64, 0, max_sx))
+
+    let hdiv: i32 = -1
+    let adiv: i32 = -1
+    let hw = ui.sc_px(4)
+    let hclip = kbit.types.Rect.new(r.x, r.y, m.avail_w, st.header_h)
+    for i in 0..st.ncols {
+        if !cols[i].resizable { continue }
+        let csuf = format_col_suf(i)
+        let ex = clamp_i64(st.col_x[i].to_i64() - st.scroll_x.to_i64() + st.col_w[i].to_i64(), (std.i32.MIN / 2).to_i64(), (std.i32.MAX / 2).to_i64()).to_i32()
+        let hr = kbit.types.Rect.new(ex - hw, r.y, hw * 2, st.header_h).intersect(hclip)
+        if str_eq_span_suffix(ui.resize_id, ui.str_arena, nid, csuf) {
+            if left_drag_held(ui) {
+                let dx = ui.mouse_x.to_i64() - ui.resize_start_px.to_i64()
+                let nw = ui.resize_start_val + dx.to_f32() / sc.to_f32()
+                let mw = cols[i].min_width
+                let ml: f32 = if is_finite_f32(mw) && mw > 2.0 { mw } else if mw > 0.0 { 2.0 } else { 24.0 }
+                let clamped_w = if !is_finite_f32(nw) || nw < ml { ml } else if nw > 1000000.0 { 1000000.0 } else { nw }
+                resized_col = i.to_i32()
+                resized_width = clamped_w
+                st.resizing = true
+                adiv = i.to_i32()
+                ui.cursor_val = .ColResize
+                ui.wants_redraw_flag = true
+            } else {
+                ui.resize_id.clear()
+            }
+        } else if !st.resizing && !hsb_drag && hit_visible_layer(ui, hr, layer) {
+            hdiv = i.to_i32()
+            ui.cursor_val = .ColResize
+            if ui.mouse_pressed_l {
+                set_str_span_suffix(mut ui.resize_id, ui.str_arena, nid, csuf)
+                ui.resize_start_val = st.col_w[i].to_f32() / sc.to_f32()
+                ui.resize_start_px = ui.mouse_x
+                st.resizing = true
+                adiv = i.to_i32()
+                ui.wants_redraw_flag = true
+            }
+        }
+    }
+    if st.resizing {
+        m = table_layout_metrics(mut st, sc, true, cols, resized_col, resized_width)
+        hclip.w = m.avail_w
+        max_sx = if m.has_hsb { m.total_col_w.to_i64() - m.avail_w.to_i64() } else { 0 }
+        st.scroll_x = i64_to_int_pos(clamp_i64(st.scroll_x.to_i64(), 0, max_sx))
+    }
+
+    u_rect(mut ui, mut px, kbit.types.Rect.new(r.x, r.y, r.w, st.header_h), ui.theme.bar_bg)
+    let phc = ui.clip(hclip)
+    let pad_x = ui.sc_px(6)
+    let ly = r.y + (st.header_h - kbit.types.FONT_H * sc) / 2
+    for i in 0..st.ncols {
+        let cx = clamp_i64(st.col_x[i].to_i64() - st.scroll_x.to_i64(), (std.i32.MIN / 2).to_i64(), (std.i32.MAX / 2).to_i64()).to_i32()
+        let cw = st.col_w[i]
+        if cw <= 0 || cx + cw <= r.x || cx >= r.x + m.avail_w { continue }
+        let il = if i > 0 && cols[i - 1].resizable { hw } else { 0 }
+        let ir = if cols[i].resizable { hw } else { 0 }
+        let cr = kbit.types.Rect.new(cx + il, r.y, max_i32(cw - il - ir, 0), st.header_h).intersect(hclip)
+        if cols[i].sortable && !st.resizing && !hsb_drag && hdiv < 0 && hit_visible_layer(ui, cr, layer) {
+            ui.cursor_val = .Pointer
+            u_rect(mut ui, mut px, kbit.types.Rect.new(cx, r.y, cw, st.header_h), ui.theme.row_hover)
+            if ui.mouse_pressed_l {
+                match sort_out {
+                    .Some(sv) => {
+                        if sv.sort_col == i.to_i32() {
+                            sort_out = .Some(kbit.types.TableSort { sort_col: sv.sort_col, sort_desc: !sv.sort_desc })
+                        } else {
+                            sort_out = .Some(kbit.types.TableSort { sort_col: i.to_i32(), sort_desc: false })
+                        }
+                    },
+                    .None => {},
+                }
+                st.sort_changed = true
+                ui.wants_redraw_flag = true
+            }
+        }
+        let srt = false
+        let srt_desc = false
+        if sort_out is .Some(sv) {
+            if sv.sort_col == i.to_i32() {
+                srt = true
+                srt_desc = sv.sort_desc
+            }
+        }
+        let tw = cw - pad_x * 2 - (if srt { 10 * sc } else { 0 })
+        if cols[i].label.len() > 0 && tw > 0 {
+            let _ = u_text_clipped(mut ui, mut px, cx + pad_x, ly, tw, cols[i].label, if srt { ui.theme.text_pri } else { ui.theme.text_sec })
+        }
+        if srt && cw >= pad_x * 2 + 6 * sc {
+            let ax = cx + cw - pad_x - 3 * sc
+            let ay = r.y + (st.header_h - 3 * sc) / 2
+            for ar in 0i32..3 {
+                let half: i32 = if srt_desc { 2 - ar } else { ar }
+                u_rect(mut ui, mut px, kbit.types.Rect.new(ax - half * sc, ay + ar * sc, (half * 2 + 1) * sc, sc), ui.theme.accent)
+            }
+        }
+        if cols[i].resizable && cx + cw < r.x + r.w {
+            let dh = if st.header_h > sc * 4 { st.header_h - sc * 4 } else { st.header_h }
+            let dcol = if adiv == i.to_i32() || hdiv == i.to_i32() { ui.theme.text_dim } else { ui.theme.hairline }
+            u_vline(mut ui, mut px, cx + cw - sc, r.y + sc * 2, dh, dcol, sc)
+        }
+    }
+    ui.unclip(phc)
+    u_hline(mut ui, mut px, r.x, r.y + st.header_h - sc, r.w, ui.theme.hairline, sc)
+
+    let max_sy = if m.has_vsb { st.content_h.to_i64() - m.body_h.to_i64() } else { 0 }
+    let sy64 = clamp_i64(scroll_px.to_i64(), 0, max_sy)
+    let (sb_hov, sb_drag) = sb_drive(mut ui, nid, "#sb", m.sb.vtrack, false, m.has_vsb, st.content_h.to_i64(), m.body_h.to_i64(), mut sy64, layer)
+    let body_r = kbit.types.Rect.new(r.x, m.body_y, r.w, m.body_h)
+    let bhov = hit_visible_layer(ui, body_r, layer)
+    if bhov && !sb_drag && !hsb_drag {
+        let step = ui.sc_px(24).to_f64() * 1.5
+        if m.has_vsb {
+            let _ = apply_wheel(mut ui, body_r, false, step, max_sy, mut sy64, layer)
+        }
+        if m.has_hsb {
+            let sxw = st.scroll_x.to_i64()
+            if apply_wheel(mut ui, body_r, true, step, max_sx, mut sxw, layer) {
+                st.scroll_x = i64_to_int_pos(sxw)
+            }
+        }
+        if ui.mouse_pressed_l && nid.len > 0 {
+            set_focus_span(mut ui, nid)
+            set_str_span(mut ui.table_focus_id, ui.str_arena, nid)
+        }
+    }
+    st.scroll_px = i64_to_int_pos(clamp_i64(sy64, 0, max_sy))
+    if idx >= 0 {
+        let ni = idx.to_u64()
+        ui.nodes[ni].hovered = bhov || sb_hov || hsb_hov
+        ui.nodes[ni].focused = is_focused_span(ui, nid)
+    }
+    st.row_y = std.i32.saturating_sub(m.body_y, st.scroll_px)
+    st.prev_clip = ui.clip(m.sb.view)
+
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n], mut st)
+
+    ui.unclip(st.prev_clip)
+    let empty_cols: [kbit.types.TableCol; 0] = []
+    let fm = table_layout_metrics(mut st, ui.scale(), false, empty_cols, -1, 0.0)
+    sb_draw_pair(mut ui, mut px, nid, "#sb", "#hsb", st.rect, fm.sb, st.content_h.to_i64(), fm.body_h.to_i64(), st.scroll_px.to_i64(), fm.total_col_w.to_i64(), fm.avail_w.to_i64(), st.scroll_x.to_i64(), ui.layer())
+    kbit.types.TableOutcome {
+        scroll_px: st.scroll_px,
+        scroll_x: st.scroll_x,
+        sort: sort_out,
+        sort_changed: st.sort_changed,
+        resized_col,
+        resized_width,
+    }
+}
+
+pub fn Ui.table_nav(
+    mut ui: Ui,
+    id: str,
+    count: u64,
+    page: u64,
+    mut selected_idx: u64,
+    mut scroll_px: i32,
+    row_h_log: i32,
+    view_h_log: i32,
+) -> kbit.types.TableNavOutcome {
+    if count == 0 || id.len() == 0 || !ui.has_key || ui.key_consumed {
+        return kbit.types.TableNavOutcome {}
+    }
+    let focused = ui.table_focus_id == id || ui.focus_id == id
+    if !focused {
+        return kbit.types.TableNavOutcome {}
+    }
+    if kbit.types.is_enter_key(ui.key_sym) || ui.key_sym == kbit.types.KEY_SPACE {
+        ui.has_key = false
+        ui.key_consumed = true
+        ui.wants_redraw_flag = true
+        return kbit.types.TableNavOutcome { changed: false, activated: true }
+    }
+    let prev = selected_idx
+    if list_nav(mut ui, count, page, mut selected_idx) {
+        let rh = ui.sc_px(if row_h_log > 0 { row_h_log } else { 24 })
+        let vh = ui.sc_px(if view_h_log > 0 { view_h_log } else { 200 })
+        let tot = std.i64.saturating_mul(min_u64(count, std.i64.MAX.to_u64()).to_i64(), rh.to_i64())
+        let max_s = if tot > vh.to_i64() { clamp_i64(tot - vh.to_i64(), 0, std.i32.MAX.to_i64()) } else { 0 }
+        let sp64 = clamp_i64(scroll_px.to_i64(), 0, max_s)
+        scroll_sel_into_view(selected_idx, rh, vh, max_s, mut sp64)
+        scroll_px = i64_to_int_pos(clamp_i64(sp64, 0, max_s))
+        return kbit.types.TableNavOutcome { changed: selected_idx != prev, activated: false }
+    }
+    kbit.types.TableNavOutcome {}
+}
+
+pub fn Ui.table_row(
+    mut ui: Ui,
+    mut px: [u32],
+    mut tb: kbit.types.TableState,
+    row_idx: u64,
+    row_h: i32,
+    selected: bool,
+    draw_row: (mut Ui, mut [u32], kbit.types.TableRow) -> () from {},
+) -> bool {
+    if tb.ncols == 0 {
+        return false
+    }
+    let sc = ui.scale()
+    let rh = ui.sc_px(if row_h > 0 { row_h } else { 24 })
+    let empty_cols: [kbit.types.TableCol; 0] = []
+    let m = table_layout_metrics(mut tb, sc, false, empty_cols, -1, 0.0)
+    if m.body_h <= 0 {
+        return false
+    }
+    let y64 = std.i64.saturating_sub(std.i64.saturating_add(m.body_y.to_i64(), std.i64.saturating_mul(min_u64(row_idx, std.i64.MAX.to_u64()).to_i64(), rh.to_i64())), tb.scroll_px.to_i64())
+    let r = kbit.types.Rect.new(tb.rect.x, clamp_i64(y64, (std.i32.MIN / 2).to_i64(), (std.i32.MAX / 2).to_i64()).to_i32(), m.avail_w, rh)
+    tb.row_rect = r
+    tb.cur_row = min_u64(row_idx, std.i32.MAX.to_u64()).to_i32()
+    if std.i32.saturating_add(r.y, r.h) <= m.body_y || r.y >= std.i32.saturating_add(m.body_y, m.body_h) {
+        return false
+    }
+    let nid = node_id_span_at(ui, tb.node_idx)
+    let sb_d = sb_is_dragging(ui, nid, "#sb") || sb_is_dragging(ui, nid, "#hsb")
+    let hov = !tb.resizing && !sb_d && hit_visible_layer(ui, r, ui.layer())
+    let clicked = false
+    if hov {
+        ui.cursor_val = .Pointer
+        if ui.mouse_pressed(kbit.types.BTN_LEFT) {
+            clicked = true
+            if nid.len > 0 {
+                set_focus_span(mut ui, nid)
+                set_str_span(mut ui.table_focus_id, ui.str_arena, nid)
+            }
+        }
+    }
+    if selected {
+        u_rect(mut ui, mut px, r, ui.theme.row_sel)
+        u_vline(mut ui, mut px, r.x, r.y, r.h, ui.theme.accent, sc * 2)
+    } else if hov {
+        u_rect(mut ui, mut px, r, ui.theme.row_hover)
+    } else if (row_idx & 1) != 0 {
+        u_rect(mut ui, mut px, r, ui.theme.sub_bg)
+    }
+    u_hline(mut ui, mut px, r.x, std.i32.saturating_sub(std.i32.saturating_add(r.y, r.h), sc), r.w, ui.theme.row_sep, sc)
+    let row = kbit.types.TableRow {
+        idx: row_idx,
+        rect: r,
+        clicked,
+        hovered: hov,
+        selected,
+        ncols: tb.ncols,
+        col_x: tb.col_x,
+        col_w: tb.col_w,
+        scroll_x: tb.scroll_x,
+        pad_x: ui.sc_px(6),
+    }
+    let px_n = px.len()
+    draw_row(mut ui, mut px[0..px_n], row)
+    tb.row_y = std.i32.saturating_add(tb.row_y, tb.row_rect.h)
+    clicked
+}
+
+pub fn Ui.table_cell(ui: Ui, st: kbit.types.TableState, col_idx: u64) -> kbit.types.Rect {
+    if col_idx >= st.ncols || col_idx >= kbit.types.TABLE_MAX_COLS {
+        return kbit.types.RECT_ZERO
+    }
+    let pad = ui.sc_px(6)
+    let w = max_i32(std.i32.saturating_sub(st.col_w[col_idx], pad * 2), 0)
+    let x = clamp_i64(st.col_x[col_idx].to_i64() - st.scroll_x.to_i64() + pad.to_i64(), (std.i32.MIN / 2).to_i64(), (std.i32.MAX / 2).to_i64()).to_i32()
+    kbit.types.Rect.new(x, st.row_rect.y, w, st.row_rect.h)
+}

@@ -1,0 +1,1156 @@
+namespace kbit.ui
+
+priv fn overlay_clear_deferred(mut ui: Ui) {
+    for i in 0..ui.def_pop_count {
+        ui.def_pop[i].active = false
+    }
+    ui.def_pop_count = 0
+    ui.pop_arena_used = 0
+    ui.def_menu.active = false
+    ui.def_menu.items.clear()
+    for i in 0..ui.def_dd_count {
+        ui.def_dd[i].active = false
+    }
+    ui.def_dd_count = 0
+    ui.def_tt.active = false
+}
+
+priv fn overlay_begin_frame(mut ui: Ui) {
+    overlay_clear_deferred(mut ui)
+    ui.pop_rec_depth = 0
+    ui.pop_off_x = 0
+    ui.pop_off_y = 0
+    ui.cur_ov_count = 0
+    ui.block_below_layer = 0
+    ui.dd_seen_this_frame = false
+}
+
+priv fn overlay_record_rect(mut ui: Ui, win_r: kbit.types.Rect, anc_win_r: kbit.types.Rect, base_layer: i32, layer: i32) {
+    if ui.cur_ov_count < 4 {
+        let i = ui.cur_ov_count
+        ui.cur_ov_rects[i] = win_r
+        ui.cur_ov_base_layer[i] = base_layer
+        ui.cur_ov_layers[i] = max_i32(layer, 1)
+        ui.cur_ov_anchors[i] = anc_win_r
+        ui.cur_ov_count += 1
+    }
+}
+
+priv fn overlay_block_below(mut ui: Ui, layer: i32) {
+    if layer > ui.block_below_layer {
+        ui.block_below_layer = layer
+    }
+}
+
+priv fn dd_is_open(ui: Ui, nid: kbit.types.StrSpan) -> bool {
+    nid.len > 0 && ui.dd_open_id.len() > 0 && span_eq_str(ui.str_arena, nid, ui.dd_open_id)
+}
+
+priv fn dd_open(mut ui: Ui, nid: kbit.types.StrSpan, kb: u64, vis_rows: u64, total: u64) {
+    set_str_span(mut ui.dd_open_id, ui.str_arena, nid)
+    ui.dd_kb_idx = kb.to_i32()
+    let max_scroll = if total > vis_rows { total - vis_rows } else { 0 }
+    let half = vis_rows / 2
+    let wanted = if kb > half { kb - half } else { 0 }
+    ui.dd_scroll_idx = min_u64(wanted, max_scroll)
+}
+
+priv fn dd_close(mut ui: Ui) {
+    ui.dd_open_id.clear()
+    ui.dd_scroll_idx = 0
+    ui.dd_kb_idx = 0
+}
+
+priv fn clamp_to_viewport_geom(vw_i: i32, vh_i: i32, sc_i: i32, off_x: i32, off_y: i32, x: i32, y: i32, w_i: i32, h_i: i32) -> kbit.types.Rect {
+    let vw = vw_i.to_i64()
+    let vh = vh_i.to_i64()
+    let margin = 4 * max_i32(sc_i, 1).to_i64()
+    let w = w_i.to_i64()
+    let h = h_i.to_i64()
+    if vw > margin * 2 && w > vw - margin * 2 { w = vw - margin * 2 }
+    if vh > margin * 2 && h > vh - margin * 2 { h = vh - margin * 2 }
+    w = max_i64(w, 1)
+    h = max_i64(h, 1)
+    let wx = x.to_i64() + off_x.to_i64()
+    let wy = y.to_i64() + off_y.to_i64()
+    if wx + w > vw - margin { wx = vw - margin - w }
+    if wy + h > vh - margin { wy = vh - margin - h }
+    if wx < margin { wx = margin }
+    if wy < margin { wy = margin }
+    let rx = clamp_i64_to_i32(max_i64(wx, 0) - off_x.to_i64())
+    let ry = clamp_i64_to_i32(max_i64(wy, 0) - off_y.to_i64())
+    kbit.types.Rect.new(rx, ry, min_i64(w, std.i32.MAX.to_i64()).to_i32(), min_i64(h, std.i32.MAX.to_i64()).to_i32())
+}
+
+priv fn anchor_popup_rect_geom(vw_i: i32, vh_i: i32, sc_i: i32, off_x: i32, off_y: i32, anc: kbit.types.Rect, w_i: i32, h_i: i32) -> kbit.types.Rect {
+    let vw = vw_i.to_i64()
+    let vh = vh_i.to_i64()
+    let sc = max_i32(sc_i, 1).to_i64()
+    let gap = 2 * sc
+    let margin = 4 * sc
+    let w = w_i.to_i64()
+    let h = h_i.to_i64()
+    if vw > margin * 2 && w > vw - margin * 2 { w = vw - margin * 2 }
+    if vh > margin * 2 && h > vh - margin * 2 { h = vh - margin * 2 }
+    w = max_i64(w, 1)
+    h = max_i64(h, 1)
+    let ax = anc.x.to_i64() + off_x.to_i64()
+    let ay = anc.y.to_i64() + off_y.to_i64()
+    let x = ax
+    let y = ay + anc.h.to_i64() + gap
+    if x + w > vw - margin { x = ax + anc.w.to_i64() - w }
+    if x + w > vw - margin { x = vw - margin - w }
+    if x < margin { x = margin }
+    if y + h > vh - margin {
+        let above = ay - h - gap
+        y = if above >= margin && above + h <= vh - margin {
+            above
+        } else if ay > vh - (ay + anc.h.to_i64()) {
+            margin
+        } else {
+            vh - margin - h
+        }
+    }
+    if y + h > vh - margin { y = vh - margin - h }
+    if y < margin { y = margin }
+    let rx = clamp_i64_to_i32(max_i64(x, 0) - off_x.to_i64())
+    let ry = clamp_i64_to_i32(max_i64(y, 0) - off_y.to_i64())
+    kbit.types.Rect.new(rx, ry, min_i64(w, std.i32.MAX.to_i64()).to_i32(), min_i64(h, std.i32.MAX.to_i64()).to_i32())
+}
+
+priv fn pop_shift_coords(mut ui: Ui, dx: i32, dy: i32) {
+    ui.mouse_x = std.i32.saturating_add(ui.mouse_x, dx)
+    ui.mouse_y = std.i32.saturating_add(ui.mouse_y, dy)
+    ui.mouse_prev_x = std.i32.saturating_add(ui.mouse_prev_x, dx)
+    ui.mouse_prev_y = std.i32.saturating_add(ui.mouse_prev_y, dy)
+    ui.drag_start_x = std.i32.saturating_add(ui.drag_start_x, dx)
+    ui.drag_start_y = std.i32.saturating_add(ui.drag_start_y, dy)
+    ui.last_click_x = std.i32.saturating_add(ui.last_click_x, dx)
+    ui.last_click_y = std.i32.saturating_add(ui.last_click_y, dy)
+    ui.pop_off_x = std.i32.saturating_sub(ui.pop_off_x, dx)
+    ui.pop_off_y = std.i32.saturating_sub(ui.pop_off_y, dy)
+}
+
+priv fn overlay_set_public_span(mut ui: Ui, id: kbit.types.StrSpan, r: kbit.types.Rect) {
+    set_str_span(mut ui.overlay_id, ui.str_arena, id)
+    ui.overlay_x = r.x
+    ui.overlay_y = r.y
+    ui.overlay_w = r.w
+    ui.overlay_h = r.h
+}
+
+priv fn overlay_push_layer(mut ui: Ui, id: kbit.types.StrSpan, r: kbit.types.Rect) {
+    let d = ui.overlay_depth
+    if d < 0 || d >= 4 {
+        return
+    }
+    let idx = d.to_u64()
+    ui.overlay_stack[idx] = r
+    set_str_span(mut ui.overlay_stack_id[idx], ui.str_arena, id)
+    ui.overlay_depth = d + 1
+    overlay_set_public_span(mut ui, id, r)
+}
+
+priv fn overlay_pop_layer(mut ui: Ui) {
+    if ui.overlay_depth <= 0 {
+        return
+    }
+    ui.overlay_depth -= 1
+    if ui.overlay_depth > 0 {
+        let top = (ui.overlay_depth - 1).to_u64()
+        set_str_trunc(mut ui.overlay_id, ui.overlay_stack_id[top], kbit.types.UI_ID_MAX)
+        let tr = ui.overlay_stack[top]
+        ui.overlay_x = tr.x
+        ui.overlay_y = tr.y
+        ui.overlay_w = tr.w
+        ui.overlay_h = tr.h
+    } else {
+        ui.overlay_id.clear()
+        ui.overlay_x = 0
+        ui.overlay_y = 0
+        ui.overlay_w = 0
+        ui.overlay_h = 0
+    }
+}
+
+priv fn deferred_begin(
+    mut ui: Ui,
+    mut px: [u32],
+    r: kbit.types.Rect,
+    id: kbit.types.StrSpan,
+    lbl: kbit.types.StrSpan,
+    kind: kbit.types.WidgetKind,
+    layer: i32,
+    box_bg: bool,
+) -> kbit.types.Rect {
+    let prev = ui.cmeta.clip
+    ui.cmeta.clip = kbit.types.Rect.new(0, 0, ui.cmeta.w, ui.cmeta.h)
+    if box_bg {
+        let bg = ui.theme.panel_bg
+        let bdr = ui.theme.pill_bdr
+        draw_shadow_box(mut ui, mut px, r, bg, bdr)
+    }
+    if id.len > 0 {
+        let idx = add_node_spans(mut ui, id, lbl, kind, r, false)
+        if idx >= 0 {
+            let ni = idx.to_u64()
+            ui.nodes[ni].parent_idx = -1
+            ui.nodes[ni].layer = layer
+        }
+    }
+    prev
+}
+
+priv fn draw_deferred_popover(mut ui: Ui, mut px: [u32], p: DefPop) {
+    if !p.active || (ui.modal_active && p.base_layer == 0) {
+        return
+    }
+    if !ui.cmeta.is_valid_for(px.len()) {
+        return
+    }
+    let d = p.dst
+    let empty_sp = kbit.types.StrSpan {}
+    let prev = deferred_begin(mut ui, mut px, d, empty_sp, empty_sp, .Popover, 0, false)
+    let sc = max_i32(p.shadow_sc, 1)
+    if d.h - sc > 0 {
+        kbit.draw.rect(mut px, ui.cmeta, kbit.types.Rect.new(std.i32.saturating_add(d.x, d.w), std.i32.saturating_add(d.y, 2 * sc), 2 * sc, d.h - sc), 0x050505)
+    }
+    if d.w > 0 {
+        kbit.draw.rect(mut px, ui.cmeta, kbit.types.Rect.new(std.i32.saturating_add(d.x, 2 * sc), std.i32.saturating_add(d.y, d.h), d.w, 2 * sc), 0x050505)
+    }
+    let x0 = max_i32(d.x, 0)
+    let y0 = max_i32(d.y, 0)
+    let x1 = min_i32(std.i32.saturating_add(d.x, d.w), ui.cmeta.w)
+    let y1 = min_i32(std.i32.saturating_add(d.y, d.h), ui.cmeta.h)
+    if x1 > x0 && y1 > y0 && p.stride > 0 {
+        let row_len = (x1 - x0).to_u64()
+        let dst_stride = ui.cmeta.stride.to_u64()
+        let src_stride = p.stride.to_u64()
+        let arena_len = ui.pop_arena.len()
+        let px_len = px.len()
+        let src_sl = ui.pop_arena.view_of()
+        for y in y0..y1 {
+            let dst_start = y.to_u64() * dst_stride + x0.to_u64()
+            let src_start = p.arena_off + (y - d.y).to_u64() * src_stride + (x0 - d.x).to_u64()
+            if src_start + row_len <= arena_len && dst_start + row_len <= px_len {
+                let k: u64 = 0
+                while k + 32 <= row_len {
+                    let v0 = std.simd.u32x8.load_slice(src_sl, src_start + k)
+                    let v1 = std.simd.u32x8.load_slice(src_sl, src_start + k + 8)
+                    let v2 = std.simd.u32x8.load_slice(src_sl, src_start + k + 16)
+                    let v3 = std.simd.u32x8.load_slice(src_sl, src_start + k + 24)
+                    std.simd.u32x8.store_slice(v0, mut px, dst_start + k)
+                    std.simd.u32x8.store_slice(v1, mut px, dst_start + k + 8)
+                    std.simd.u32x8.store_slice(v2, mut px, dst_start + k + 16)
+                    std.simd.u32x8.store_slice(v3, mut px, dst_start + k + 24)
+                    k += 32
+                }
+                while k + 8 <= row_len {
+                    let v = std.simd.u32x8.load_slice(src_sl, src_start + k)
+                    std.simd.u32x8.store_slice(v, mut px, dst_start + k)
+                    k += 8
+                }
+                while k < row_len {
+                    px[dst_start + k] = src_sl[src_start + k]
+                    k += 1
+                }
+            }
+        }
+    }
+    ui.cmeta.clip = prev
+}
+
+priv fn draw_deferred_menu(mut ui: Ui, mut px: [u32]) {
+    if !ui.def_menu.active || (ui.modal_active && ui.def_menu.base_layer == 0) {
+        return
+    }
+    let sc = max_i32(ui.cmeta.scale, 1)
+    let r = ui.def_menu.rect
+    let mid = ui.def_menu.id
+    let mlayer = ui.def_menu.layer
+    let prev = deferred_begin(mut ui, mut px, r, mid, kbit.types.StrSpan {}, .Menu, mlayer, true)
+    let pad_x = ui.def_menu.pad_x
+    let pad_y = ui.def_menu.pad_y
+    let kb_idx = ui.def_menu.kb_idx
+    let gap12 = ui.sc_px(12)
+    let nitems = ui.def_menu.items.len()
+    let cm = ui.cmeta
+    let can_draw = px.len() > 0 && cm.is_valid_for(px.len())
+    for i in 0..nitems {
+        let y_off = ui.def_menu.items[i].y_off
+        let h = ui.def_menu.items[i].h
+        let is_sep = ui.def_menu.items[i].is_sep
+        let disabled = ui.def_menu.items[i].disabled
+        let iy = std.i32.saturating_add(std.i32.saturating_add(r.y, pad_y), y_off)
+        if is_sep {
+            u_hline(mut ui, mut px, r.x + sc * 2, iy + h / 2, r.w - sc * 4, ui.theme.hairline, sc)
+            continue
+        }
+        let ir = kbit.types.Rect.new(r.x + sc, iy, r.w - sc * 2, h)
+        let hov = !disabled && ui.mouse_in && ir.contains(ui.mouse_x, ui.mouse_y)
+        let sel = !disabled && i.to_i32() == kb_idx
+        if hov || sel {
+            u_rect(mut ui, mut px, ir, if sel { ui.theme.row_sel } else { ui.theme.row_hover })
+        }
+        let ty = ir.y + (ir.h - kbit.types.FONT_H * sc) / 2
+        let sc_w: i32 = 0
+        let sc_sp = ui.def_menu.items[i].shortcut
+        if sc_sp.len > 0 {
+            let sc_v: view str = span_view_of(ui.str_arena, sc_sp)
+            sc_w = kbit.font.text_width(sc_v, sc)
+            if can_draw {
+                let sfg = if disabled { ui.theme.btn_dis_fg } else { ui.theme.text_dim }
+                let _ = text_fast_to(mut px, cm, r.x + r.w - pad_x - sc_w, ty, sc_w, sc_v, sfg)
+            }
+        }
+        let mlw = (r.w - pad_x * 2) - sc_w - (if sc_w > 0 { gap12 } else { 0 })
+        let lbl_sp = ui.def_menu.items[i].label
+        if mlw > 0 && lbl_sp.len > 0 && can_draw {
+            let fg = if disabled { ui.theme.btn_dis_fg } else if hov || sel { ui.theme.accent } else { ui.theme.text_pri }
+            let _ = text_fast_to(mut px, cm, r.x + pad_x, ty, mlw, span_view_of(ui.str_arena, lbl_sp), fg)
+        }
+    }
+    ui.cmeta.clip = prev
+}
+
+priv fn draw_deferred_dd(mut ui: Ui, mut px: [u32], idx: u64) {
+    if !ui.def_dd[idx].active || (ui.modal_active && ui.def_dd[idx].base_layer == 0) {
+        return
+    }
+    let sc = max_i32(ui.cmeta.scale, 1)
+    let pop = ui.def_dd[idx].pop
+    let mid = ui.def_dd[idx].menu_id
+    let dlayer = ui.def_dd[idx].layer
+    let prev = deferred_begin(mut ui, mut px, pop, mid, kbit.types.StrSpan {}, .Dropdown, dlayer, true)
+    let pad_x = ui.def_dd[idx].pad_x
+    let item_pad_y = ui.def_dd[idx].item_pad_y
+    let item_h = ui.def_dd[idx].item_h
+    let cur_idx = ui.def_dd[idx].cur_idx
+    let kb_idx = ui.def_dd[idx].kb_idx
+    let scroll_idx = ui.def_dd[idx].scroll_idx
+    let total_count = ui.def_dd[idx].total_count
+    let vis_count = ui.def_dd[idx].vis_count
+    let scrollable = total_count > vis_count && vis_count > 0
+    let sb_w = if scrollable { 6 * sc } else { 0 }
+    let item_w = max_i32(pop.w - sc * 2 - sb_w, 0)
+    let cm = ui.cmeta
+    let can_draw = px.len() > 0 && cm.is_valid_for(px.len())
+
+    for i in 0..vis_count {
+        let abs_i = scroll_idx + i
+        let ir = kbit.types.Rect.new(pop.x + sc, pop.y + item_pad_y + i.to_i32() * item_h, item_w, item_h)
+        if ir.y + ir.h > pop.y + pop.h - sc {
+            break
+        }
+        let ih = ui.mouse_in && ir.contains(ui.mouse_x, ui.mouse_y)
+        let cur = abs_i.to_i32() == cur_idx
+        let kb = abs_i.to_i32() == kb_idx
+        if ih || kb {
+            u_rect(mut ui, mut px, ir, if kb { ui.theme.row_sel } else { ui.theme.row_hover })
+        }
+        if cur {
+            u_vline(mut ui, mut px, ir.x, ir.y, ir.h, ui.theme.accent, sc * 2)
+        }
+        if can_draw {
+            let fg = if cur { ui.theme.accent } else if ih || kb { ui.theme.text_pri } else { ui.theme.text_sec }
+            let opt_sp = ui.def_dd[idx].opts[i]
+            let _ = text_fast_to(mut px, cm, ir.x + pad_x, ir.y + (ir.h - kbit.types.FONT_H * sc) / 2, max_i32(ir.w - pad_x * 2, 0), span_view_of(ui.str_arena, opt_sp), fg)
+        }
+    }
+    if scrollable {
+        let sb_r = kbit.types.Rect.new(pop.x + pop.w - sc - 4 * sc, pop.y + item_pad_y, 3 * sc, vis_count.to_i32() * item_h)
+        u_scrollbar(mut ui, mut px, sb_r, scroll_idx.to_i32() * item_h, total_count.to_i32() * item_h, ui.theme.scroll_trk, ui.theme.scroll_thm)
+    }
+    ui.cmeta.clip = prev
+}
+
+priv fn popover_end_internal(mut ui: Ui) {
+    pop_layout(mut ui)
+    if ui.pop_rec_depth > 0 {
+        ui.pop_rec_depth -= 1
+        let ri = ui.pop_rec_depth
+        let redirected = ui.pop_rec[ri].redirected
+        if redirected {
+            let start_node = ui.pop_rec[ri].start_node
+            let off_x = ui.pop_rec[ri].off_x
+            let off_y = ui.pop_rec[ri].off_y
+            let saved_ime_want = ui.pop_rec[ri].saved_ime_want
+            let rr = ui.pop_rec[ri].saved_ime_rect
+            for i in start_node..ui.nodes.len() {
+                ui.nodes[i].rect.x = std.i32.saturating_add(ui.nodes[i].rect.x, off_x)
+                ui.nodes[i].rect.y = std.i32.saturating_add(ui.nodes[i].rect.y, off_y)
+                ui.nodes[i].clip.x = std.i32.saturating_add(ui.nodes[i].clip.x, off_x)
+                ui.nodes[i].clip.y = std.i32.saturating_add(ui.nodes[i].clip.y, off_y)
+            }
+            if ui.ime_want_active {
+                if ui.ime_want_active != saved_ime_want || ui.ime_rect.x != rr.x || ui.ime_rect.y != rr.y || ui.ime_rect.w != rr.w || ui.ime_rect.h != rr.h {
+                    ui.ime_rect.x = std.i32.saturating_add(ui.ime_rect.x, off_x)
+                    ui.ime_rect.y = std.i32.saturating_add(ui.ime_rect.y, off_y)
+                }
+            }
+            pop_shift_coords(mut ui, off_x, off_y)
+        }
+    }
+    overlay_pop_layer(mut ui)
+}
+
+priv fn overlay_draw_deferred(mut ui: Ui, mut px: [u32]) {
+    while ui.pop_rec_depth > 0 {
+        popover_end_internal(mut ui)
+    }
+    for i in 0..ui.def_pop_count {
+        let p = ui.def_pop[i]
+        draw_deferred_popover(mut ui, mut px, p)
+    }
+    draw_deferred_menu(mut ui, mut px)
+    for i in 0..ui.def_dd_count {
+        draw_deferred_dd(mut ui, mut px, i)
+    }
+    if ui.def_tt.active && !(ui.modal_active && ui.def_tt.base_layer == 0) {
+        let tr = ui.def_tt.rect
+        let tid = ui.def_tt.tid
+        let txt = ui.def_tt.text
+        let tlayer = ui.def_tt.layer
+        let px_off = ui.def_tt.pad_x
+        let py_off = ui.def_tt.pad_y
+        let prev = deferred_begin(mut ui, mut px, tr, tid, txt, .Tooltip, tlayer, true)
+        if px.len() > 0 && ui.cmeta.is_valid_for(px.len()) {
+            let _ = text_fast_to(mut px, ui.cmeta, tr.x + px_off, tr.y + py_off, tr.w - px_off * 2, span_view_of(ui.str_arena, txt), ui.theme.text_pri)
+        }
+        ui.cmeta.clip = prev
+    }
+
+    ui.prev_overlay_count = 0
+    for i in 0..ui.cur_ov_count {
+        if ui.prev_overlay_count >= 4 {
+            break
+        }
+        if ui.modal_active && ui.cur_ov_base_layer[i] == 0 {
+            continue
+        }
+        let oi = ui.prev_overlay_count
+        ui.prev_overlay_rects[oi] = ui.cur_ov_rects[i]
+        ui.prev_ov_layers[oi] = ui.cur_ov_layers[i]
+        ui.prev_ov_anchors[oi] = ui.cur_ov_anchors[i]
+        ui.prev_overlay_count += 1
+    }
+    if !ui.dd_seen_this_frame {
+        dd_close(mut ui)
+    }
+    overlay_clear_deferred(mut ui)
+}
+
+pub fn Ui.modal(mut ui: Ui, mut px: [u32], id: str, title: str, w: i32, h: i32, open: bool, body: (mut Ui, mut [u32]) -> () from {}) -> kbit.types.ModalOutcome {
+    if !open {
+        return kbit.types.ModalOutcome {}
+    }
+    if ui.stack.len() >= kbit.types.UI_MAX_STACK {
+        return kbit.types.ModalOutcome { open: true, dismissed: false }
+    }
+    ui.modal_active = true
+    ui.modal_depth += 1
+    ui.overlay_hit_block = false
+    ui.block_below_layer = 0
+    if ui.modal_input_stashed {
+        ui.mouse_pressed_l = ui.stash_mouse_pressed
+        ui.mouse_pressed_mask = ui.stash_mouse_pressed_mask
+        ui.mouse_released_mask = ui.stash_mouse_released_mask
+        ui.has_key = ui.stash_has_key
+        ui.scroll_delta = ui.stash_scroll_delta
+        ui.scroll_delta_x = ui.stash_scroll_delta_x
+        set_str_trunc(mut ui.ime_commit_str, ui.stash_ime_commit, 128)
+        ui.stash_ime_commit.clear()
+        ui.modal_input_stashed = false
+    }
+    let meta = ui.canvas_meta()
+    let cw = meta.w
+    let ch = meta.h
+    let sc = max_i32(meta.scale, 1)
+    if ui.cmeta.is_valid_for(px.len()) {
+        let rw = ui.cmeta.w.to_u64()
+        let rh = ui.cmeta.h.to_u64()
+        let st = ui.cmeta.stride.to_u64()
+        for y in 0..rh {
+            let base = y * st
+            for x in 0..rw {
+                let p = px[base + x]
+                px[base + x] = 0xFF00_0000 | ((p >> 1) & 0x007F_7F7F)
+            }
+        }
+    }
+    let mw = ui.sc_px(if w > 0 { w } else { 380 })
+    let mh = ui.sc_px(if h > 0 { h } else { 220 })
+    let max_w = std.i32.saturating_sub(cw, ui.sc_px(24))
+    let max_h = std.i32.saturating_sub(ch, ui.sc_px(24))
+    if max_w > 0 && mw > max_w { mw = max_w }
+    if max_h > 0 && mh > max_h { mh = max_h }
+    mw = max_i32(mw, 1)
+    mh = max_i32(mh, 1)
+    let r = kbit.types.Rect.new(if cw > mw { (cw - mw) / 2 } else { 0 }, if ch > mh { (ch - mh) / 2 } else { 0 }, mw, mh)
+    let prev_clip = meta.clip
+    ui.cmeta.clip = kbit.types.Rect.new(0, 0, cw, ch)
+    u_rect(mut ui, mut px, r, ui.theme.panel_bg)
+    u_rect_outline(mut ui, mut px, r, ui.theme.accent, sc)
+    let nidx = add_node(mut ui, id, title, .Modal, r, false)
+    if nidx >= 0 {
+        let ni = nidx.to_u64()
+        ui.nodes[ni].parent_idx = -1
+        ui.nodes[ni].layer = ui.modal_depth
+    }
+    let pad = ui.sc_px(12)
+    let gap = ui.sc_px(10)
+    let top_y = std.i32.saturating_add(r.y, pad)
+    if title.len() > 0 {
+        let hh = std.i32.saturating_add(std.i32.saturating_mul(kbit.types.FONT_H, sc), ui.sc_px(12))
+        let hdr = kbit.types.Rect.new(std.i32.saturating_add(r.x, sc), std.i32.saturating_add(r.y, sc), max_i32(std.i32.saturating_sub(r.w, sc * 2), 0), hh)
+        u_rect(mut ui, mut px, hdr, ui.theme.bar_bg)
+        u_hline(mut ui, mut px, hdr.x, std.i32.saturating_add(hdr.y, hh), hdr.w, ui.theme.hairline, sc)
+        let _ = u_text_clipped(mut ui, mut px, std.i32.saturating_add(r.x, pad), std.i32.saturating_add(hdr.y, (hh - kbit.types.FONT_H * sc) / 2), max_i32(std.i32.saturating_sub(r.w, pad * 2), 0), title, ui.theme.accent)
+        top_y = std.i32.saturating_add(std.i32.saturating_add(hdr.y, hh), gap)
+    }
+    if push_layout(mut ui, r, pad, gap, .VBox, nidx) {
+        let li = ui.stack.len() - 1
+        ui.stack[li].prev_clip = prev_clip
+        ui.stack[li].cur_y = top_y
+    }
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n])
+    let dismissed = false
+    if ui.has_key && !ui.key_consumed && ui.key_sym == kbit.types.KEY_ESCAPE {
+        ui.has_key = false
+        ui.key_consumed = true
+        ui.wants_redraw_flag = true
+        if ui.modal_depth == 1 {
+            ui.modal_active = false
+        }
+        dismissed = true
+    }
+    pop_layout(mut ui)
+    if ui.modal_depth > 0 {
+        ui.modal_depth -= 1
+    }
+    kbit.types.ModalOutcome { open: !dismissed, dismissed }
+}
+
+pub fn Ui.popover(mut ui: Ui, mut px: [u32], id: str, anchor: kbit.types.Rect, w_log: i32, h_log: i32, open: bool, body: (mut Ui, mut [u32]) -> () from {}) -> kbit.types.PopoverOutcome {
+    if !open || ui.stack.len() >= kbit.types.UI_MAX_STACK || ui.pop_rec_depth >= POP_STACK_MAX || ui.overlay_depth < 0 || ui.overlay_depth >= 4 {
+        return kbit.types.PopoverOutcome { open, dismissed: false }
+    }
+    let sc = ui.scale()
+    let w = ui.sc_px(if w_log > 0 { w_log } else { 220 })
+    let h = ui.sc_px(if h_log > 0 { h_log } else { 140 })
+    let r = anchor_popup_rect_geom(ui.cmeta.w, ui.cmeta.h, sc, ui.pop_off_x, ui.pop_off_y, anchor, w, h)
+    let off_x = ui.pop_off_x
+    let off_y = ui.pop_off_y
+    let win_r = kbit.types.Rect.new(std.i32.saturating_add(r.x, off_x), std.i32.saturating_add(r.y, off_y), r.w, r.h)
+    let anc_win_r = kbit.types.Rect.new(std.i32.saturating_add(anchor.x, off_x), std.i32.saturating_add(anchor.y, off_y), anchor.w, anchor.h)
+    let my_layer = ui.layer() + 1
+    let n_prev_ov = min_u64(ui.prev_overlay_count, 4)
+    let child_ov = false
+    let in_child_ov = false
+    let wmx = std.i32.saturating_add(ui.mouse_x, off_x)
+    let wmy = std.i32.saturating_add(ui.mouse_y, off_y)
+    for i in 0..n_prev_ov {
+        if max_i32(ui.prev_ov_layers[i], 1) > my_layer {
+            child_ov = true
+            if ui.mouse_in && ui.prev_overlay_rects[i].contains(wmx, wmy) {
+                in_child_ov = true
+            }
+        }
+    }
+    if ui.has_key && ui.key_sym == kbit.types.KEY_ESCAPE && !child_ov {
+        ui.has_key = false
+        ui.key_consumed = true
+        ui.wants_redraw_flag = true
+        return kbit.types.PopoverOutcome { open: false, dismissed: true }
+    }
+    let press = ui.mouse_pressed(kbit.types.BTN_LEFT) || ui.mouse_pressed(kbit.types.BTN_RIGHT)
+    let in_pop = ui.mouse_in && r.contains(ui.mouse_x, ui.mouse_y)
+    let in_anc = ui.mouse_in && anchor.contains(ui.mouse_x, ui.mouse_y)
+    if press && !in_pop && !in_anc && !in_child_ov {
+        ui.overlay_hit_block = true
+        overlay_block_below(mut ui, my_layer)
+        ui.wants_redraw_flag = true
+        return kbit.types.PopoverOutcome { open: false, dismissed: true }
+    }
+
+    let nid = make_id_span(mut ui, id)
+    overlay_push_layer(mut ui, nid, r)
+    let modal_d = ui.modal_depth
+    let cur_layer = ui.layer()
+    overlay_record_rect(mut ui, win_r, anc_win_r, modal_d, cur_layer)
+    if in_pop {
+        ui.overlay_hit_block = true
+        overlay_block_below(mut ui, cur_layer)
+    }
+
+    let px_valid = ui.cmeta.is_valid_for(px.len())
+    let need_px: u64 = if r.w > 0 && r.h > 0 { r.w.to_u64() * r.h.to_u64() } else { 0 }
+    let redir = px_valid
+        && need_px > 0
+        && need_px <= POP_SCRATCH_MAX_PX
+        && ui.pop_arena_used + need_px <= POP_SCRATCH_MAX_PX
+        && ui.def_pop_count < POP_MAX_DEFERRED
+
+    let draw_r = r
+    let prev_clip = ui.canvas_meta().clip
+    let rec_idx = ui.pop_rec_depth
+    ui.pop_rec_depth += 1
+    ui.pop_rec[rec_idx] = PopRec {}
+
+    if redir {
+        let off = ui.pop_arena_used
+        let end = off + need_px
+        ui.pop_arena_used = end
+        ensure_u32_len(mut ui.pop_arena, end)
+        let dp_idx = ui.def_pop_count
+        ui.def_pop_count += 1
+        ui.def_pop[dp_idx] = DefPop {
+            active: true,
+            base_layer: ui.modal_depth,
+            stride: r.w,
+            shadow_sc: sc,
+            dst: win_r,
+            arena_off: off,
+        }
+        ui.pop_rec[rec_idx] = PopRec {
+            redirected: true,
+            saved_ime_want: ui.ime_want_active,
+            off_x: r.x,
+            off_y: r.y,
+            start_node: ui.nodes.len(),
+            arena_off: off,
+            canvas_meta: kbit.types.CanvasMeta {
+                w: r.w,
+                h: r.h,
+                stride: r.w,
+                scale: sc,
+                clip: kbit.types.Rect.new(0, 0, r.w, r.h),
+            },
+            saved_ime_rect: ui.ime_rect,
+        }
+        pop_shift_coords(mut ui, 0 - r.x, 0 - r.y)
+        draw_r = kbit.types.Rect.new(0, 0, r.w, r.h)
+        prev_clip = draw_r
+        if ui.overlay_depth > 0 {
+            ui.overlay_stack[(ui.overlay_depth - 1).to_u64()] = draw_r
+        }
+        overlay_set_public_span(mut ui, nid, win_r)
+        u_rect(mut ui, mut px, draw_r, ui.theme.panel_bg)
+        u_rect_outline(mut ui, mut px, draw_r, ui.theme.pill_bdr, sc)
+    } else if px_valid {
+        ui.cmeta.clip = kbit.types.Rect.new(0, 0, ui.cmeta.w, ui.cmeta.h)
+        draw_shadow_box(mut ui, mut px, draw_r, ui.theme.panel_bg, ui.theme.pill_bdr)
+    }
+
+    let nidx = add_node_spans(mut ui, nid, kbit.types.StrSpan {}, .Popover, draw_r, false)
+    if nidx >= 0 {
+        let ni = nidx.to_u64()
+        ui.nodes[ni].parent_idx = -1
+        ui.nodes[ni].layer = ui.layer()
+    }
+    let pad = ui.sc_px(8)
+    let gap = ui.sc_px(6)
+    if push_layout(mut ui, draw_r, pad, gap, .VBox, nidx) {
+        let inner = kbit.types.Rect.new(draw_r.x + sc, draw_r.y + sc, max_i32(draw_r.w - sc * 2, 0), max_i32(draw_r.h - sc * 2, 0))
+        let _ = ui.clip(inner)
+        let cur_clip = ui.canvas_meta().clip
+        let li = ui.stack.len() - 1
+        ui.stack[li].clip = cur_clip
+        ui.stack[li].prev_clip = prev_clip
+    }
+    let px_n = px.len()
+    body(mut ui, mut px[0..px_n])
+    popover_end_internal(mut ui)
+    kbit.types.PopoverOutcome { open: true, dismissed: false }
+}
+
+priv fn popup_poll_list_key(mut ui: Ui, allow_act: bool) -> i32 {
+    if !ui.has_key {
+        return 0
+    }
+    let sym = ui.key_sym
+    let a: i32 = if sym == kbit.types.KEY_ESCAPE {
+        3
+    } else if sym == kbit.types.KEY_DOWN {
+        1
+    } else if sym == kbit.types.KEY_UP {
+        -1
+    } else if allow_act && (kbit.types.is_enter_key(sym) || sym == kbit.types.KEY_SPACE) {
+        2
+    } else {
+        0
+    }
+    if a != 0 {
+        ui.has_key = false
+        ui.key_consumed = true
+        ui.wants_redraw_flag = true
+    }
+    a
+}
+
+pub fn Ui.context_menu_item(mut ui: Ui, label: str, shortcut: str, disabled: bool) -> bool {
+    if !ui.ctx_active || ui.ctx_dismissed_by_item || ui.ctx_items.len() >= MENU_MAX_ITEMS {
+        return false
+    }
+    let sc = ui.scale()
+    let pad_y = ui.sc_px(4)
+    let ih = kbit.types.FONT_H * sc + ui.sc_px(8)
+    let idx = ui.ctx_items.len()
+    let y_off = ui.ctx_cur_y
+    let lbl_sp = intern_str(mut ui, label, kbit.types.UI_LABEL_MAX)
+    let sc_sp = intern_str(mut ui, shortcut, 32)
+    ui.ctx_items.push(MenuItemBuf {
+        label: lbl_sp,
+        shortcut: sc_sp,
+        y_off,
+        h: ih,
+        disabled,
+        is_sep: false,
+    })
+    ui.ctx_cur_y = std.i32.saturating_add(ui.ctx_cur_y, ih)
+    let last_r = ui.ctx_last_rect
+    let ir = kbit.types.Rect.new(last_r.x + sc, last_r.y + pad_y + y_off, last_r.w - sc * 2, ih)
+    let hov = !ui.ctx_fresh && !disabled && ui.mouse_in && ir.contains(ui.mouse_x, ui.mouse_y)
+    if hov {
+        ui.cursor_val = .Pointer
+        ui.ctx_kb_idx = idx.to_i32()
+    }
+    if !disabled && ((hov && ui.mouse_pressed(kbit.types.BTN_LEFT)) || (ui.ctx_kb_activate && ui.ctx_kb_idx == idx.to_i32())) {
+        ui.ctx_has_state = false
+        ui.ctx_kb_idx = -1
+        ui.ctx_dismissed_by_item = true
+        ui.overlay_hit_block = true
+        overlay_block_below(mut ui, ui.layer())
+        ui.wants_redraw_flag = true
+        return true
+    }
+    false
+}
+
+pub fn Ui.context_menu_sep(mut ui: Ui) {
+    if !ui.ctx_active || ui.ctx_dismissed_by_item || ui.ctx_items.len() >= MENU_MAX_ITEMS {
+        return
+    }
+    let sh = ui.sc_px(9)
+    let y_off = ui.ctx_cur_y
+    ui.ctx_items.push(MenuItemBuf { y_off, h: sh, disabled: true, is_sep: true })
+    ui.ctx_cur_y = std.i32.saturating_add(ui.ctx_cur_y, sh)
+}
+
+pub fn Ui.context_menu(mut ui: Ui, id: str, state: kbit.types.MenuState, w_log: i32, body: (mut Ui) -> ()) -> kbit.types.MenuState {
+    let out = state
+    let nid = make_id_span(mut ui, id)
+    let same = ui.ctx_has_state && span_eq_str(ui.str_arena, nid, ui.ctx_state_id)
+    if !out.open {
+        if same {
+            ui.ctx_has_state = false
+            ui.ctx_kb_idx = -1
+        }
+        return out
+    }
+    if ui.overlay_depth < 0 || ui.overlay_depth >= 4 {
+        return out
+    }
+    let fresh = !same
+    let w = ui.sc_px(if w_log > 0 { w_log } else { 180 })
+    if ui.has_key && ui.key_sym == kbit.types.KEY_ESCAPE {
+        out.open = false
+        ui.ctx_has_state = false
+        ui.ctx_kb_idx = -1
+        ui.has_key = false
+        ui.key_consumed = true
+        ui.wants_redraw_flag = true
+        return out
+    }
+    let in_last = !fresh && ui.mouse_in && ui.ctx_last_rect.contains(ui.mouse_x, ui.mouse_y)
+    let lp = ui.mouse_pressed(kbit.types.BTN_LEFT)
+    let rp = ui.mouse_pressed(kbit.types.BTN_RIGHT)
+    if !fresh && (lp || rp) && !in_last {
+        if !(rp && (out.ax != ui.ctx_orig_ax || out.ay != ui.ctx_orig_ay)) {
+            out.open = false
+            ui.ctx_has_state = false
+            ui.ctx_kb_idx = -1
+            ui.overlay_hit_block = true
+            overlay_block_below(mut ui, ui.layer() + 1)
+            ui.wants_redraw_flag = true
+            return out
+        }
+        fresh = true
+    }
+    if fresh {
+        ui.focus_id.clear()
+        ui.ctx_kb_idx = -1
+        ui.ctx_last_item_count = 0
+        ui.ctx_last_rect = kbit.types.Rect.new(out.ax, out.ay, w, 0)
+    }
+    let allow_act = ui.ctx_kb_idx >= 0 && ui.ctx_kb_idx.to_u64() < ui.ctx_last_item_count
+    let ka = if !fresh { popup_poll_list_key(mut ui, allow_act) } else { 0 }
+    ui.ctx_kb_move = if ka == 1 || ka == -1 { ka } else { 0 }
+    ui.ctx_kb_activate = ka == 2
+    ui.ctx_active = true
+    ui.ctx_fresh = fresh
+    ui.ctx_dismissed_by_item = false
+    ui.ctx_orig_ax = out.ax
+    ui.ctx_orig_ay = out.ay
+    ui.ctx_w = w
+    ui.ctx_cur_y = 0
+    ui.ctx_items.clear()
+    set_str_span(mut ui.ctx_cur_id, ui.str_arena, nid)
+
+    let ov_r = if fresh { kbit.types.Rect.new(out.ax, out.ay, w, 0) } else { ui.ctx_last_rect }
+    overlay_push_layer(mut ui, nid, ov_r)
+    if in_last || fresh {
+        ui.overlay_hit_block = true
+        overlay_block_below(mut ui, ui.layer())
+    }
+
+    body(mut ui)
+
+    ui.ctx_active = false
+    if ui.ctx_dismissed_by_item {
+        out.open = false
+        overlay_pop_layer(mut ui)
+        return out
+    }
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(10)
+    let pad_y = ui.sc_px(4)
+    let n = ui.ctx_items.len()
+    if ui.ctx_kb_move != 0 && n > 0 {
+        let ni = n.to_i32()
+        let cur = if ui.ctx_kb_idx < 0 || ui.ctx_kb_idx >= ni {
+            if ui.ctx_kb_move > 0 { -1 } else { ni }
+        } else {
+            ui.ctx_kb_idx
+        }
+        let next: i32 = -1
+        for _ in 0..n {
+            cur = (cur + ui.ctx_kb_move + ni) % ni
+            if !ui.ctx_items[cur.to_u64()].is_sep && !ui.ctx_items[cur.to_u64()].disabled {
+                next = cur
+                break
+            }
+        }
+        ui.ctx_kb_idx = next
+    }
+    let r = clamp_to_viewport_geom(ui.cmeta.w, ui.cmeta.h, sc, ui.pop_off_x, ui.pop_off_y, ui.ctx_orig_ax, ui.ctx_orig_ay, ui.ctx_w, std.i32.saturating_add(pad_y * 2, ui.ctx_cur_y))
+    let win_r = kbit.types.Rect.new(std.i32.saturating_add(r.x, ui.pop_off_x), std.i32.saturating_add(r.y, ui.pop_off_y), r.w, r.h)
+    ui.ctx_last_rect = r
+    ui.ctx_last_item_count = n
+    ui.ctx_has_state = true
+    set_str_span(mut ui.ctx_state_id, ui.str_arena, nid)
+    if ui.overlay_depth > 0 && ui.overlay_depth <= 4 {
+        ui.overlay_stack[(ui.overlay_depth - 1).to_u64()] = r
+    }
+    overlay_set_public_span(mut ui, nid, r)
+    let layer = ui.layer()
+    overlay_record_rect(mut ui, win_r, kbit.types.RECT_ZERO, ui.modal_depth, layer)
+    if ui.mouse_in && r.contains(ui.mouse_x, ui.mouse_y) {
+        ui.overlay_hit_block = true
+        overlay_block_below(mut ui, layer)
+    }
+
+    ui.def_menu.active = true
+    ui.def_menu.id = nid
+    ui.def_menu.rect = win_r
+    ui.def_menu.base_layer = ui.modal_depth
+    ui.def_menu.layer = layer
+    ui.def_menu.pad_x = pad_x
+    ui.def_menu.pad_y = pad_y
+    ui.def_menu.kb_idx = ui.ctx_kb_idx
+    ui.def_menu.items.clear()
+    for i in 0..n {
+        ui.def_menu.items.push(MenuItemBuf {
+            label: ui.ctx_items[i].label,
+            shortcut: ui.ctx_items[i].shortcut,
+            y_off: ui.ctx_items[i].y_off,
+            h: ui.ctx_items[i].h,
+            disabled: ui.ctx_items[i].disabled,
+            is_sep: ui.ctx_items[i].is_sep,
+        })
+    }
+    overlay_pop_layer(mut ui)
+    out
+}
+
+pub fn Ui.dropdown(mut ui: Ui, mut px: [u32], id: str, label: str, options: [str], mut idx: u64) -> bool {
+    if options.len() == 0 {
+        return false
+    }
+    let count = options.len()
+    if idx >= count {
+        idx = count - 1
+    }
+    let old_idx = idx
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(10)
+    let max_ow: i32 = 0
+    for i in 0..count {
+        let ow = kbit.font.text_width(options[i], sc)
+        if ow > max_ow { max_ow = ow }
+    }
+    let (_, box_r) = alloc_labeled_ctrl(mut ui, mut px, label, max_ow + kbit.types.FONT_W * sc * 3 + pad_x * 2, kbit.types.FONT_H * sc + ui.sc_px(8))
+    let nidx = add_node(mut ui, id, label, .Dropdown, box_r, true)
+    let nid = if nidx >= 0 { ui.nodes[nidx.to_u64()].id } else { kbit.types.StrSpan {} }
+    let clip_vis = !box_r.intersect(ui.canvas_meta().clip).is_empty()
+    let is_open = dd_is_open(ui, nid)
+    if is_open && !clip_vis {
+        dd_close(mut ui)
+        is_open = false
+    }
+
+    let ipy = ui.sc_px(4)
+    let ih = kbit.types.FONT_H * sc + ui.sc_px(8)
+    let avail_h = max_i32(ui.cmeta.h - ui.sc_px(8), ih + ipy * 2)
+    let max_fit = max_i32(max_i32(avail_h - ipy * 2, ih) / ih, 1).to_u64()
+    let vis_rows = min_u64(min_u64(min_u64(count, DD_MAX_ROWS), DD_VISIBLE_MAX), max_fit)
+
+    let hov = hit_visible(ui, box_r)
+    let foc = is_focused_span(ui, nid)
+    let just_opened = false
+    let parent_layer = ui.layer()
+
+    if hov {
+        ui.cursor_val = .Pointer
+        if ui.mouse_pressed(kbit.types.BTN_LEFT) {
+            set_focus_span(mut ui, nid)
+            foc = true
+            ui.wants_redraw_flag = true
+            if is_open {
+                dd_close(mut ui)
+                is_open = false
+                ui.overlay_hit_block = true
+                overlay_block_below(mut ui, parent_layer + 1)
+            } else {
+                dd_open(mut ui, nid, idx, vis_rows, count)
+                is_open = true
+                just_opened = true
+            }
+        }
+    }
+    if foc && !is_open && clip_vis && ui.has_key && (kbit.types.is_enter_key(ui.key_sym) || ui.key_sym == kbit.types.KEY_SPACE || ui.key_sym == kbit.types.KEY_DOWN || ui.key_sym == kbit.types.KEY_UP) {
+        dd_open(mut ui, nid, idx, vis_rows, count)
+        is_open = true
+        just_opened = true
+        ui.has_key = false
+        ui.key_consumed = true
+        ui.wants_redraw_flag = true
+    }
+
+    let cur = options[idx]
+    let bty = box_r.y + (box_r.h - kbit.types.FONT_H * sc) / 2
+    let cx = box_r.x + box_r.w - pad_x - kbit.types.FONT_W * sc
+    let ow = cx - (box_r.x + pad_x) - kbit.types.FONT_W * sc
+    let cur_tw = kbit.font.text_width(cur, sc)
+    u_rect(mut ui, mut px, box_r, if hov || is_open { ui.theme.pill_hover } else { ui.theme.pill_bg })
+    u_rect_outline(mut ui, mut px, box_r, if foc || is_open { ui.theme.accent } else { ui.theme.pill_bdr }, sc)
+    let _ = u_text(mut ui, mut px, cx, bty, if is_open { "^" } else { "v" }, ui.theme.text_sec)
+    if ow > 0 {
+        let _ = u_text_clipped(mut ui, mut px, box_r.x + pad_x, bty, ow, cur, ui.theme.text_pri)
+    }
+
+    if is_open {
+        let ph = min_i64(ipy.to_i64() * 2 + vis_rows.to_i64() * ih.to_i64(), (std.i32.MAX / 2).to_i64()).to_i32()
+        let pop = anchor_popup_rect_geom(ui.cmeta.w, ui.cmeta.h, sc, ui.pop_off_x, ui.pop_off_y, box_r, box_r.w, ph)
+        let actual_vis = min_u64(min_u64(max_i32(max_i32(pop.h - ipy * 2, ih) / ih, 1).to_u64(), vis_rows), count)
+        let max_scroll = if count > actual_vis { count - actual_vis } else { 0 }
+        let scroll_idx = min_u64(ui.dd_scroll_idx, max_scroll)
+        let kb_idx = clamp_i32(ui.dd_kb_idx, 0, (count - 1).to_i32())
+
+        let in_pop = ui.mouse_in && pop.contains(ui.mouse_x, ui.mouse_y)
+        let in_box = ui.mouse_in && box_r.contains(ui.mouse_x, ui.mouse_y)
+        let win_pop = kbit.types.Rect.new(std.i32.saturating_add(pop.x, ui.pop_off_x), std.i32.saturating_add(pop.y, ui.pop_off_y), pop.w, pop.h)
+        let win_box = kbit.types.Rect.new(std.i32.saturating_add(box_r.x, ui.pop_off_x), std.i32.saturating_add(box_r.y, ui.pop_off_y), box_r.w, box_r.h)
+
+        let closed = false
+        if !just_opened {
+            if (ui.mouse_pressed(kbit.types.BTN_LEFT) || ui.mouse_pressed(kbit.types.BTN_RIGHT)) && !in_pop && !in_box {
+                dd_close(mut ui)
+                ui.overlay_hit_block = true
+                overlay_block_below(mut ui, parent_layer + 1)
+                ui.wants_redraw_flag = true
+                closed = true
+            } else if in_pop && max_scroll > 0 && ui.scroll_delta != 0.0 && is_finite_f64(ui.scroll_delta) {
+                let step = (ui.scroll_delta * 2.0).to_i64()
+                if step == 0 {
+                    step = if ui.scroll_delta > 0.0 { 1 } else { -1 }
+                }
+                let next_s = clamp_i64(scroll_idx.to_i64() + step, 0, max_scroll.to_i64()).to_u64()
+                scroll_idx = next_s
+                ui.scroll_delta = 0.0
+                ui.wants_redraw_flag = true
+            } else if in_pop && ui.mouse_pressed(kbit.types.BTN_LEFT) {
+                let row = ((ui.mouse_y - pop.y - ipy) / ih).to_i64()
+                if row >= 0 && row.to_u64() < actual_vis {
+                    let pick = scroll_idx + row.to_u64()
+                    if pick < count {
+                        idx = pick
+                    }
+                    dd_close(mut ui)
+                    ui.overlay_hit_block = true
+                    overlay_block_below(mut ui, parent_layer + 1)
+                    ui.wants_redraw_flag = true
+                    closed = true
+                }
+            } else if ui.has_key {
+                let sym = ui.key_sym
+                if sym == kbit.types.KEY_ESCAPE {
+                    dd_close(mut ui)
+                    ui.has_key = false
+                    ui.key_consumed = true
+                    ui.wants_redraw_flag = true
+                    closed = true
+                } else if sym == kbit.types.KEY_DOWN || sym == kbit.types.KEY_UP {
+                    kb_idx = clamp_i32(kb_idx + if sym == kbit.types.KEY_DOWN { 1 } else { -1 }, 0, (count - 1).to_i32())
+                    if kb_idx.to_u64() < scroll_idx { scroll_idx = kb_idx.to_u64() }
+                    if kb_idx.to_u64() >= scroll_idx + actual_vis { scroll_idx = kb_idx.to_u64() + 1 - actual_vis }
+                    ui.has_key = false
+                    ui.key_consumed = true
+                    ui.wants_redraw_flag = true
+                } else if sym == kbit.types.KEY_HOME {
+                    kb_idx = 0
+                    scroll_idx = 0
+                    ui.has_key = false
+                    ui.key_consumed = true
+                    ui.wants_redraw_flag = true
+                } else if sym == kbit.types.KEY_END {
+                    kb_idx = (count - 1).to_i32()
+                    scroll_idx = max_scroll
+                    ui.has_key = false
+                    ui.key_consumed = true
+                    ui.wants_redraw_flag = true
+                } else if sym == kbit.types.KEY_PAGE_DOWN {
+                    kb_idx = min_i32(kb_idx + actual_vis.to_i32(), (count - 1).to_i32())
+                    scroll_idx = min_u64(scroll_idx + actual_vis, max_scroll)
+                    ui.has_key = false
+                    ui.key_consumed = true
+                    ui.wants_redraw_flag = true
+                } else if sym == kbit.types.KEY_PAGE_UP {
+                    kb_idx = max_i32(kb_idx - actual_vis.to_i32(), 0)
+                    scroll_idx = if scroll_idx > actual_vis { scroll_idx - actual_vis } else { 0 }
+                    ui.has_key = false
+                    ui.key_consumed = true
+                    ui.wants_redraw_flag = true
+                } else if kbit.types.is_enter_key(sym) || sym == kbit.types.KEY_SPACE {
+                    idx = kb_idx.to_u64()
+                    dd_close(mut ui)
+                    ui.has_key = false
+                    ui.key_consumed = true
+                    ui.wants_redraw_flag = true
+                    closed = true
+                }
+            }
+        }
+        if !closed {
+            ui.dd_scroll_idx = scroll_idx
+            ui.dd_kb_idx = kb_idx
+            ui.dd_seen_this_frame = true
+            let dd_layer = parent_layer + 1
+            overlay_record_rect(mut ui, win_pop, win_box, ui.modal_depth, dd_layer)
+            if in_pop {
+                ui.overlay_hit_block = true
+                overlay_block_below(mut ui, dd_layer)
+            }
+            if ui.def_dd_count < DD_MAX_DEFERRED {
+                let di = ui.def_dd_count
+                ui.def_dd_count += 1
+                let menu_id = intern_span_suffix(mut ui, nid, 58, "#pop")
+                ui.def_dd[di].active = true
+                ui.def_dd[di].menu_id = menu_id
+                ui.def_dd[di].pop = win_pop
+                ui.def_dd[di].base_layer = ui.modal_depth
+                ui.def_dd[di].layer = dd_layer
+                ui.def_dd[di].pad_x = pad_x
+                ui.def_dd[di].item_pad_y = ipy
+                ui.def_dd[di].item_h = ih
+                ui.def_dd[di].cur_idx = idx.to_i32()
+                ui.def_dd[di].kb_idx = kb_idx
+                ui.def_dd[di].scroll_idx = scroll_idx
+                ui.def_dd[di].total_count = count
+                ui.def_dd[di].vis_count = actual_vis
+                ui.def_dd[di].opts.clear()
+                for i in 0..actual_vis {
+                    let osp = intern_str(mut ui, options[scroll_idx + i], kbit.types.UI_LABEL_MAX)
+                    ui.def_dd[di].opts.push(osp)
+                }
+            }
+        }
+    }
+
+    if nidx >= 0 {
+        let ni = nidx.to_u64()
+        let vsp = intern_str(mut ui, options[idx], kbit.types.UI_LABEL_MAX)
+        ui.nodes[ni].hovered = hov
+        ui.nodes[ni].focused = foc
+        ui.nodes[ni].active = is_open
+        ui.nodes[ni].clipped_label = ow > 0 && cur_tw > ow
+        ui.nodes[ni].value = vsp
+    }
+    idx != old_idx
+}
+
+pub fn Ui.tooltip(mut ui: Ui, target: kbit.types.Rect, text: str) {
+    if text.len() == 0 || !ui.mouse_in || ui.modal_active {
+        return
+    }
+    let hov = hit_visible(ui, target)
+    if !hov {
+        if ui.tt_last_valid && ui.tt_last_target.x == target.x && ui.tt_last_target.y == target.y && ui.tt_last_target.w == target.w && ui.tt_last_target.h == target.h {
+            ui.tt_last_valid = false
+            ui.tt_shown = false
+            ui.tooltip_id.clear()
+        }
+        return
+    }
+    let tid = intern_id_u64(mut ui, "_tt", 3, "_", kbit.types.fnv1a(text).to_u64())
+    if !span_eq_str(ui.str_arena, tid, ui.tooltip_id) {
+        set_str_span(mut ui.tooltip_id, ui.str_arena, tid)
+        ui.tooltip_hover_ms = ui.now_ms
+        ui.tooltip_x = ui.mouse_x
+        ui.tooltip_y = ui.mouse_y
+        ui.tt_last_valid = true
+        ui.tt_shown = false
+        ui.tt_last_target = target
+        schedule_timer(mut ui, TOOLTIP_DELAY_MS.to_i32())
+        return
+    }
+    let elapsed = std.i64.saturating_sub(ui.now_ms, ui.tooltip_hover_ms)
+    if elapsed < TOOLTIP_DELAY_MS {
+        schedule_timer(mut ui, max_i64(TOOLTIP_DELAY_MS - elapsed, 1).to_i32())
+        return
+    }
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(8)
+    let pad_y = ui.sc_px(4)
+    let tw = kbit.font.text_width(text, sc)
+    let w = std.i32.saturating_add(tw, pad_x * 2)
+    let h = std.i32.saturating_add(kbit.types.FONT_H * sc, pad_y * 2)
+    let r = clamp_to_viewport_geom(
+        ui.cmeta.w,
+        ui.cmeta.h,
+        sc,
+        ui.pop_off_x,
+        ui.pop_off_y,
+        std.i32.saturating_add(ui.tooltip_x, ui.sc_px(10)),
+        std.i32.saturating_add(ui.tooltip_y, ui.sc_px(18)),
+        w,
+        h,
+    )
+    let win_r = kbit.types.Rect.new(
+        std.i32.saturating_add(r.x, ui.pop_off_x),
+        std.i32.saturating_add(r.y, ui.pop_off_y),
+        r.w,
+        r.h,
+    )
+    let txt_sp = intern_str(mut ui, text, 256)
+    ui.tt_shown = true
+    ui.def_tt.active = true
+    ui.def_tt.tid = tid
+    ui.def_tt.text = txt_sp
+    ui.def_tt.rect = win_r
+    ui.def_tt.pad_x = pad_x
+    ui.def_tt.pad_y = pad_y
+    ui.def_tt.base_layer = ui.modal_depth
+    ui.def_tt.layer = ui.layer() + 1
+}

@@ -1,0 +1,241 @@
+namespace kimv
+
+test "has_supported_ext all formats and edge cases" {
+    assert has_supported_ext("a.jpg")
+    assert has_supported_ext("a.JPEG")
+    assert has_supported_ext("a.jpe")
+    assert has_supported_ext("a.jfif")
+    assert has_supported_ext("a.png")
+    assert has_supported_ext("a.WebP")
+    assert has_supported_ext("a.gif")
+    assert has_supported_ext("a.qoi")
+    assert has_supported_ext("a.bmp")
+    assert has_supported_ext("a.ff")
+    assert has_supported_ext("a.ppm")
+    assert has_supported_ext("a.pgm")
+    assert has_supported_ext("a.pnm")
+    assert has_supported_ext("a.tga")
+    assert has_supported_ext("a.tif")
+    assert has_supported_ext("a.TIFF")
+    assert has_supported_ext("/dir/sub/photo.PNG")
+
+    assert !has_supported_ext("a.txt")
+    assert !has_supported_ext("a.")
+    assert !has_supported_ext("noext")
+    assert !has_supported_ext("/dir.png/noext")
+    assert !has_supported_ext("")
+}
+
+test "FileList navigation wrap clamp goto select and remove" {
+    let l = FileList.new(true)
+    assert l.is_empty()
+    assert l.len() == 0
+    assert l.current() == .None
+    assert !l.move_by(1)
+    assert !l.goto_index(1)
+
+    l.add_file("/dir/a.png")
+    l.add_file("/dir/b.png")
+    l.add_file("/dir/c.png")
+    assert l.len() == 3
+    assert l.current() == .Some("/dir/a.png")
+
+    assert l.goto_index(-1)
+    assert l.idx == 2
+    assert l.move_by(1)
+    assert l.idx == 0
+    assert l.move_by(-1)
+    assert l.idx == 2
+    assert !l.move_by(0)
+    assert !l.goto_index(0)
+
+    l.loop_input = false
+    assert !l.move_by(1)
+    assert l.move_by(-10)
+    assert l.idx == 0
+    assert !l.move_by(-1)
+    assert l.move_by(10)
+    assert l.idx == 2
+
+    assert l.select_by_str("1")
+    assert l.idx == 0
+    assert l.select_by_str("-1")
+    assert l.idx == 2
+    assert l.select_by_str("/dir/b.png")
+    assert l.idx == 1
+    assert l.select_by_str("a.png")
+    assert l.idx == 0
+    assert !l.select_by_str("0")
+    assert !l.select_by_str("missing.png")
+
+    assert l.goto_index(2)
+    assert l.remove_at(0)
+    assert l.len() == 2
+    assert l.current() == .Some("/dir/b.png")
+    assert l.remove_current()
+    assert l.current() == .Some("/dir/c.png")
+    l.clear()
+    assert l.is_empty()
+}
+
+test "FileList move_by and goto_index i64 MIN MAX overflow safety" {
+    let l = FileList.new(false)
+    l.add_file("f0.png")
+    l.add_file("f1.png")
+    l.idx = 1
+
+    let _ = l.move_by(std.i64.MAX)
+    assert l.idx == 1
+    let _ = l.move_by(std.i64.MIN)
+    assert l.idx == 0
+    let _ = l.goto_index(std.i64.MAX)
+    assert l.idx == 1
+    let _ = l.goto_index(std.i64.MIN)
+    assert l.idx == 0
+
+    l.loop_input = true
+    let _ = l.move_by(std.i64.MIN)
+    assert l.idx < l.len()
+    let _ = l.move_by(std.i64.MAX)
+    assert l.idx < l.len()
+}
+
+test "FileList add_path directory recursion and symlink cycle termination" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/img/sub") catch { _ => assert false }
+        std.sys.write_text("/img/b.png", "x") catch { _ => assert false }
+        std.sys.write_text("/img/a.jpg", "x") catch { _ => assert false }
+        std.sys.write_text("/img/ignore.txt", "x") catch { _ => assert false }
+        std.sys.write_text("/img/sub/c.webp", "x") catch { _ => assert false }
+        std.sys.Fs.symlink("/img", "/img/self_loop") catch { _ => assert false }
+        std.sys.Fs.symlink("/img", "/img/sub/parent_loop") catch { _ => assert false }
+
+        let l1 = FileList.new(true)
+        l1.add_path("/img", false)
+        assert l1.len() == 2
+        assert l1.items[0] == "/img/a.jpg"
+        assert l1.items[1] == "/img/b.png"
+
+        let l2 = FileList.new(true)
+        l2.add_path("/img", true)
+        assert l2.len() == 3
+        assert l2.items[0] == "/img/a.jpg"
+        assert l2.items[1] == "/img/b.png"
+        assert l2.items[2] == "/img/sub/c.webp"
+    }
+}
+
+test "FileList add_with_siblings exact basename priority over symlink" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/sib") catch { _ => assert false }
+        std.sys.write_text("/sib/b.png", "1") catch { _ => assert false }
+        std.sys.write_text("/sib/z_real.png", "2") catch { _ => assert false }
+        std.sys.Fs.symlink("/sib/z_real.png", "/sib/a_link.png") catch { _ => assert false }
+
+        let l = FileList.new(true)
+        l.add_with_siblings("/sib/z_real.png", false)
+        assert l.len() == 3
+        assert l.current() == .Some("/sib/z_real.png")
+
+        std.sys.write_text("/sib/weird.raw", "3") catch { _ => assert false }
+        let l2 = FileList.new(true)
+        l2.add_with_siblings("/sib/weird.raw", false)
+        assert l2.current() == .Some("/sib/weird.raw")
+    }
+}
+
+test "FileList add_with_siblings honors recursive flag for directories" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/tree/nested/deep") catch { _ => assert false }
+        std.sys.write_text("/tree/top.png", "1") catch { _ => assert false }
+        std.sys.write_text("/tree/nested/mid.jpg", "2") catch { _ => assert false }
+        std.sys.write_text("/tree/nested/deep/leaf.webp", "3") catch { _ => assert false }
+
+        let l_flat = FileList.new(true)
+        l_flat.add_with_siblings("/tree", false)
+        assert l_flat.len() == 1
+        assert l_flat.items[0] == "/tree/top.png"
+
+        let l_rec = FileList.new(true)
+        l_rec.add_with_siblings("/tree", true)
+        assert l_rec.len() == 3
+        assert l_rec.items[0] == "/tree/nested/deep/leaf.webp"
+        assert l_rec.items[1] == "/tree/nested/mid.jpg"
+        assert l_rec.items[2] == "/tree/top.png"
+    }
+}
+
+test "add_stdin_text and parse_uri_list invariants" {
+    let l = FileList.new(true)
+    l.add_stdin_text("a.png\r\n\n-\nb.jpg\r\n")
+    assert l.len() == 2
+    assert l.items[0] == "a.png"
+    assert l.items[1] == "b.jpg"
+
+    let raw = "# comment\r\n\r\nfile:///tmp/my%20photo.png\r\nfile://localhost/tmp/img%23hash.jpg\nfile://mybox.local/tmp/100%25real%2bpic%281%29.bmp\n/raw/path.qoi\n-\nfile://justhost\nfile:///tmp/nul%00bad.png\n/tmp/bad\0nul.png\n"
+    let uris = parse_uri_list(raw)
+    assert uris.len() == 4
+    assert uris[0] == "/tmp/my photo.png"
+    assert uris[1] == "/tmp/img#hash.jpg"
+    assert uris[2] == "/tmp/100%real+pic(1).bmp"
+    assert uris[3] == "/raw/path.qoi"
+
+    let dash = parse_uri_list("-\nfile:///a%00b\n")
+    assert dash.is_empty()
+
+    let pool = b"file:/%09afAF# -\r\nxyz"
+    let rng = kbit.rng.Rng.new(0xD0D1)
+    let buf = std.bytes.Bytes.with_capacity(256)
+    for _ in 0u64..200 {
+        buf.clear()
+        let n = (rng.next() % 128).to_u64()
+        for _ in 0u64..n {
+            buf.push_byte(pool[(rng.next().to_u64()) % pool.len()])
+        }
+        let s = buf.to_str() ?? ""
+        let res = parse_uri_list(s)
+        for j in 0..res.len() {
+            assert !res[j].is_empty()
+            assert res[j] != "-"
+        }
+    }
+}
+
+test "glob_match and expand_glob" {
+    assert glob_match("*.png", "photo.png")
+    assert !glob_match("*.png", "photo.jpg")
+    assert glob_match("img_?.jpg", "img_1.jpg")
+    assert !glob_match("img_?.jpg", "img_12.jpg")
+    assert glob_match("a[0-9]b.png", "a7b.png")
+    assert !glob_match("a[0-9]b.png", "axb.png")
+    assert glob_match("a[!0-9]b.png", "axb.png")
+    assert !glob_match("a[!0-9]b.png", "a5b.png")
+    assert glob_match("a[^a-c].ff", "ad.ff")
+    assert !glob_match("a[unclosed", "a[unclosed")
+
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        std.sys.Fs.make_dir_all("/home/u/pics") catch { _ => assert false }
+        std.sys.write_text("/home/u/pics/a.png", "1") catch { _ => assert false }
+        std.sys.write_text("/home/u/pics/b.ppm", "2") catch { _ => assert false }
+        std.sys.write_text("/home/u/pics/.hidden.png", "3") catch { _ => assert false }
+        std.sys.write_text("/home/u/pics/c.jpg", "4") catch { _ => assert false }
+
+        let m = expand_glob("~/pics/*.p*")
+        assert m.len() == 2
+        assert m[0] == "/home/u/pics/a.png"
+        assert m[1] == "/home/u/pics/b.ppm"
+
+        let mh = expand_glob("~/pics/.*.png")
+        assert mh.len() == 1
+        assert mh[0] == "/home/u/pics/.hidden.png"
+
+        let miss = expand_glob("~/pics/*.nope")
+        assert miss.len() == 1
+        assert miss[0] == "/home/u/pics/*.nope"
+
+        let lit = expand_glob("~/pics/a.png")
+        assert lit.len() == 1
+        assert lit[0] == "/home/u/pics/a.png"
+    }
+}

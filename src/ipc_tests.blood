@@ -1,0 +1,532 @@
+namespace kimv
+
+priv layer FakeRuntimeEnv(val: Option<str>): std.sys.Env {
+    fn var(name: str) -> Option<str> {
+        if name == "XDG_RUNTIME_DIR" {
+            val.clone()
+        } else {
+            .None
+        }
+    }
+    fn var_bytes(_name: str) -> Option<std.bytes.Bytes> { .None }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(_i: u64) -> Option<str> { .None }
+    fn arg0_bytes() -> Option<std.bytes.Bytes> { .None }
+    fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str fails { std.sys.IoError } { "localhost" }
+}
+
+test "ipc_socket_path resolves XDG_RUNTIME_DIR and /tmp fallback" {
+    provide { FakeRuntimeEnv(.Some("/run/user/1000")) } {
+        assert ipc_socket_path(4242) == .Some("/run/user/1000/kimv-4242.sock")
+    }
+    provide { FakeRuntimeEnv(.Some("/run/user/1000/")) } {
+        assert ipc_socket_path(99) == .Some("/run/user/1000/kimv-99.sock")
+    }
+    provide { FakeRuntimeEnv(.Some("")) } {
+        assert ipc_socket_path(7) == .Some("/tmp/kimv-7.sock")
+    }
+    provide { FakeRuntimeEnv(.None) } {
+        assert ipc_socket_path(123) == .Some("/tmp/kimv-123.sock")
+    }
+}
+
+test "LineReader handles partial chunks, CRLF, multi-line, and empty lines" {
+    let r = LineReader.new()
+
+    let l1 = r.push_bytes(std.bytes.of_str("ne"))
+    assert l1.is_empty()
+    assert r.buf.len() == 2
+
+    let l2 = r.push_bytes(std.bytes.of_str("xt\nprev\r"))
+    assert l2.len() == 1
+    assert l2[0] == "next"
+    assert r.buf.len() == 5
+
+    let l3 = r.push_bytes(std.bytes.of_str("\na\nb\r\nc\npart"))
+    assert l3.len() == 4
+    assert l3[0] == "prev"
+    assert l3[1] == "a"
+    assert l3[2] == "b"
+    assert l3[3] == "c"
+    assert r.buf.len() == 4
+
+    let l4 = r.push_bytes(std.bytes.of_str("ial\r\n\n\r\n"))
+    assert l4.len() == 3
+    assert l4[0] == "partial"
+    assert l4[1] == ""
+    assert l4[2] == ""
+    assert r.buf.is_empty()
+}
+
+test "LineReader caps buffered partial line at 16 KiB" {
+    let r = LineReader.new()
+    let ten_k: Vec<u8> = Vec.filled(10000, 'a')
+    let ten_k_b: Vec<u8> = Vec.filled(10000, 'b')
+    let eight_k_c: Vec<u8> = Vec.filled(8000, 'c')
+
+    assert r.push_bytes(ten_k).is_empty()
+    assert r.buf.len() == 10000
+
+    assert r.push_bytes(ten_k_b).is_empty()
+    assert r.buf.len() == IPC_MAX_LINE_BYTES
+
+    assert r.push_bytes(eight_k_c).is_empty()
+    assert r.buf.len() == IPC_MAX_LINE_BYTES
+
+    let out = r.push_bytes(std.bytes.of_str("overflow\nnext\n"))
+    assert out.len() == 2
+    assert out[0].len() == IPC_MAX_LINE_BYTES
+    assert out[0].byte(0) == 'a'
+    assert out[0].byte(9999) == 'a'
+    assert out[0].byte(10000) == 'b'
+    assert out[0].byte(IPC_MAX_LINE_BYTES - 1) == 'b'
+    assert out[1] == "next"
+    assert r.buf.is_empty()
+
+    let giant: Vec<u8> = Vec.filled(20000, 'x')
+    giant.push('\n')
+    giant.push('o')
+    giant.push('k')
+    giant.push('\n')
+    let out2 = r.push_bytes(giant)
+    assert out2.len() == 2
+    assert out2[0].len() == IPC_MAX_LINE_BYTES
+    assert out2[1] == "ok"
+    assert r.buf.is_empty()
+}
+
+test "LineReader decodes invalid UTF-8 lossily" {
+    let r = LineReader.new()
+    let bad: Vec<u8> = [0xFF, 0xFE, '\n']
+    let lines = r.push_bytes(bad)
+    assert lines.len() == 1
+    assert !lines[0].is_empty()
+    assert r.buf.is_empty()
+}
+
+test "build_exec_env overrides existing keys and appends new keys" {
+    provide { std.sys.Host } {
+        let extra: Vec<(str, str)> = [
+            ("PATH", "/kimv/test/bin"),
+            ("imv_current_file", "/tmp/first.png"),
+            ("kimv_scale", "125"),
+            ("imv_current_file", "/tmp/second.png"),
+            ("", "skip-empty-key"),
+            ("BAD=KEY", "skip-eq-key"),
+        ]
+        let env = build_exec_env(extra)
+        let path_count: u64 = 0
+        let file_count: u64 = 0
+        let scale_count: u64 = 0
+        let has_bad = false
+        let i: u64 = 0
+        while i < env.len() {
+            let entry = env[i]
+            if entry == "PATH=/kimv/test/bin" {
+                path_count += 1
+            } else if entry.starts_with("PATH=") {
+                has_bad = true
+            }
+            if entry == "imv_current_file=/tmp/second.png" {
+                file_count += 1
+            } else if entry.starts_with("imv_current_file=") {
+                has_bad = true
+            }
+            if entry == "kimv_scale=125" {
+                scale_count += 1
+            }
+            if entry.starts_with("=") || entry.starts_with("BAD=KEY") {
+                has_bad = true
+            }
+            i += 1
+        }
+        assert !has_bad
+        assert path_count == 1
+        assert file_count == 1
+        assert scale_count == 1
+    }
+}
+
+priv fn write_all_fd(fd: i32, data: [u8]) -> bool needs { kbit.wl.WlSys } {
+    let off: u64 = 0
+    while off < data.len {
+        let n = kbit.wl.WlSys.write_fd(fd, data[off..data.len])
+        if n <= 0 {
+            return false
+        }
+        off += n.to_u64()
+    }
+    true
+}
+
+test "live Unix IPC server accept, read, close, and shutdown" {
+    provide { std.sys.Host, kbit.wl.WlSys } {
+        let tmp = std.r#test.TempDir.with_prefix("kimv-ipc-") catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            }
+        }
+        let sock_path = tmp.join("test.sock") catch {
+            std.sys.IoError { .. } => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+
+        try {
+            std.sys.Fs.write(sock_path, std.bytes.of_str("stale"))?
+        } catch {
+            std.sys.IoError { .. } => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+
+        let srv = ipc_start_at(sock_path)
+        assert srv.listen_fd >= 0
+        assert srv.path == sock_path
+        let exists_after_start = std.sys.Fs.exists(sock_path) catch {
+            std.sys.IoError { .. } => false,
+        }
+        assert exists_after_start
+
+        assert ipc_accept(mut srv).is_empty()
+
+        let c1_raw = try {
+            let c1 = std.sys.Unix.connect(sock_path)?
+            std.os.into_raw(move c1)
+        } catch {
+            std.sys.IoError { .. } => -1,
+        }
+        assert c1_raw >= 0
+
+        let accepted = ipc_accept(mut srv)
+        assert accepted.len() == 1
+        let sfd = accepted[0]
+        assert srv.clients.len() == 1
+
+        assert ipc_accept(mut srv).is_empty()
+
+        assert write_all_fd(c1_raw, std.bytes.of_str("next\npan 10 "))
+        let r1 = ipc_read_client(mut srv, sfd)
+        assert r1.0.len() == 1
+        assert r1.0[0] == "next"
+        assert !r1.1
+        assert srv.clients.len() == 1
+
+        assert write_all_fd(c1_raw, std.bytes.of_str("-5\r\nquit\n"))
+        let _ = kbit.wl.WlSys.close_fd(c1_raw)
+
+        let r2 = ipc_read_client(mut srv, sfd)
+        assert r2.0.len() == 2
+        assert r2.0[0] == "pan 10 -5"
+        assert r2.0[1] == "quit"
+        assert r2.1
+        assert srv.clients.is_empty()
+
+        let c2_raw = try {
+            let c2 = std.sys.Unix.connect(sock_path)?
+            std.os.into_raw(move c2)
+        } catch {
+            std.sys.IoError { .. } => -1,
+        }
+        assert c2_raw >= 0
+        let accepted2 = ipc_accept(mut srv)
+        assert accepted2.len() == 1
+        assert srv.clients.len() == 1
+
+        ipc_shutdown(mut srv)
+        let _ = kbit.wl.WlSys.close_fd(c2_raw)
+        assert srv.listen_fd == -1
+        assert srv.clients.is_empty()
+        assert srv.path.is_empty()
+
+        let exists_after_shutdown = std.sys.Fs.exists(sock_path) catch {
+            std.sys.IoError { .. } => true,
+        }
+        assert !exists_after_shutdown
+
+        ipc_shutdown(mut srv)
+        assert ipc_accept(mut srv).is_empty()
+        let unknown = ipc_read_client(mut srv, 99999)
+        assert unknown.0.is_empty()
+        assert unknown.1
+
+        tmp.close_quiet()
+    }
+}
+
+test "ipc_start uses XDG_RUNTIME_DIR and ipc_accept enforces 16-client cap" {
+    provide { std.sys.Host, kbit.wl.WlSys } {
+        let tmp = std.r#test.TempDir.with_prefix("kimv-cap-") catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            }
+        }
+        let dir = tmp.path()
+        let srv = provide { FakeRuntimeEnv(.Some(dir.clone())) } {
+            ipc_start(54321)
+        }
+        assert srv.listen_fd >= 0
+        assert srv.path == "$dir/kimv-54321.sock"
+
+        let peers: Vec<i32> = []
+        let i: u64 = 0
+        while i < 10 {
+            let pfd = try {
+                let c = std.sys.Unix.connect(srv.path)?
+                std.os.into_raw(move c)
+            } catch {
+                std.sys.IoError { .. } => -1,
+            }
+            assert pfd >= 0
+            peers.push(pfd)
+            i += 1
+        }
+
+        let accepted1 = ipc_accept(mut srv)
+        assert accepted1.len() == 10
+        assert srv.clients.len() == 10
+
+        let j: u64 = 0
+        while j < 8 {
+            let pfd = try {
+                let c = std.sys.Unix.connect(srv.path)?
+                std.os.into_raw(move c)
+            } catch {
+                std.sys.IoError { .. } => -1,
+            }
+            assert pfd >= 0
+            peers.push(pfd)
+            j += 1
+        }
+
+        let accepted2 = ipc_accept(mut srv)
+        assert accepted2.len() == IPC_MAX_CLIENTS - 10
+        assert srv.clients.len() == IPC_MAX_CLIENTS
+
+        ipc_shutdown(mut srv)
+        let pi: u64 = 0
+        while pi < peers.len() {
+            let _ = kbit.wl.WlSys.close_fd(peers[pi])
+            pi += 1
+        }
+        tmp.close_quiet()
+    }
+}
+
+test "ipc_read_client preserves multi-client order on non-closing reads" {
+    provide { std.sys.Host, kbit.wl.WlSys } {
+        let tmp = std.r#test.TempDir.with_prefix("kimv-order-") catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            }
+        }
+        let sock_path = tmp.join("order.sock") catch {
+            std.sys.IoError { .. } => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+        let srv = ipc_start_at(sock_path)
+        assert srv.listen_fd >= 0
+
+        let c1 = try {
+            let f = std.sys.Unix.connect(sock_path)?
+            std.os.into_raw(move f)
+        } catch {
+            std.sys.IoError { .. } => -1,
+        }
+        let c2 = try {
+            let f = std.sys.Unix.connect(sock_path)?
+            std.os.into_raw(move f)
+        } catch {
+            std.sys.IoError { .. } => -1,
+        }
+        let c3 = try {
+            let f = std.sys.Unix.connect(sock_path)?
+            std.os.into_raw(move f)
+        } catch {
+            std.sys.IoError { .. } => -1,
+        }
+        assert c1 >= 0 && c2 >= 0 && c3 >= 0
+
+        let accepted = ipc_accept(mut srv)
+        assert accepted.len() == 3
+        let s1 = accepted[0]
+        let s2 = accepted[1]
+        let s3 = accepted[2]
+        assert srv.clients[0].fd == s1
+        assert srv.clients[1].fd == s2
+        assert srv.clients[2].fd == s3
+
+        assert write_all_fd(c1, std.bytes.of_str("cmd1\n"))
+        assert write_all_fd(c2, std.bytes.of_str("part"))
+        assert write_all_fd(c3, std.bytes.of_str("cmd3\n"))
+
+        let r1 = ipc_read_client(mut srv, s1)
+        assert r1.0.len() == 1 && r1.0[0] == "cmd1" && !r1.1
+        assert srv.clients.len() == 3
+        assert srv.clients[0].fd == s1 && srv.clients[1].fd == s2 && srv.clients[2].fd == s3
+
+        let r2 = ipc_read_client(mut srv, s2)
+        assert r2.0.is_empty() && !r2.1
+        assert srv.clients[0].fd == s1 && srv.clients[1].fd == s2 && srv.clients[2].fd == s3
+
+        let r3 = ipc_read_client(mut srv, s3)
+        assert r3.0.len() == 1 && r3.0[0] == "cmd3" && !r3.1
+        assert srv.clients[0].fd == s1 && srv.clients[1].fd == s2 && srv.clients[2].fd == s3
+
+        let r1_idle = ipc_read_client(mut srv, s1)
+        assert r1_idle.0.is_empty() && !r1_idle.1
+        assert srv.clients[0].fd == s1 && srv.clients[1].fd == s2 && srv.clients[2].fd == s3
+
+        assert write_all_fd(c1, std.bytes.of_str("quit\n"))
+        let _ = kbit.wl.WlSys.close_fd(c1)
+        let r1_close = ipc_read_client(mut srv, s1)
+        assert r1_close.0.len() == 1 && r1_close.0[0] == "quit" && r1_close.1
+        assert srv.clients.len() == 2
+
+        assert write_all_fd(c2, std.bytes.of_str("ial\n"))
+        let _ = kbit.wl.WlSys.close_fd(c2)
+        let r2_close = ipc_read_client(mut srv, s2)
+        assert r2_close.0.len() == 1 && r2_close.0[0] == "partial" && r2_close.1
+        assert srv.clients.len() == 1
+        assert srv.clients[0].fd == s3
+
+        ipc_shutdown(mut srv)
+        let _ = kbit.wl.WlSys.close_fd(c3)
+        tmp.close_quiet()
+    }
+}
+
+test "spawn_shell_exec runs detached command with imv_* environment" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("kimv-exec-") catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            }
+        }
+        let marker = tmp.join("marker.txt") catch {
+            std.sys.IoError { .. } => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+        let fifo = tmp.join("done.fifo") catch {
+            std.sys.IoError { .. } => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+        let mk = std.sys.command("mkfifo")
+        std.sys.arg(mut mk, fifo)
+        let mk_ok: bool = try {
+            let _ = std.sys.Process.run(mk)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+            std.sys.Nonzero { .. } => false,
+        }
+        assert mk_ok
+
+        let env_pairs: Vec<(str, str)> = [
+            ("imv_current_file", "/photos/sunset.png"),
+            ("kimv_scale", "200"),
+            ("kimv_marker", marker.clone()),
+            ("kimv_fifo", fifo.clone()),
+        ]
+        let ok = spawn_shell_exec(
+            "printf '%s|%s' \"$$imv_current_file\" \"$$kimv_scale\" > \"$$kimv_marker\"; printf 'ok' > \"$$kimv_fifo\"",
+            env_pairs,
+        )
+        assert ok
+
+        let signal = std.sys.Fs.read_text(fifo) catch {
+            std.sys.IoError { .. } => "io_error",
+            std.Malformed { .. } => "malformed",
+        }
+        assert signal == "ok"
+
+        let content = std.sys.Fs.read_text(marker) catch {
+            std.sys.IoError { .. } => "io_error",
+            std.Malformed { .. } => "malformed",
+        }
+        assert content == "/photos/sunset.png|200"
+        assert !spawn_shell_exec("", [])
+
+        tmp.close_quiet()
+    }
+}
+
+test "FileDialog non-blocking Unix socket spawn poll reap and cleanup" {
+    provide { std.sys.Host, kbit.wl.WlSys } {
+        let tmp = std.r#test.TempDir.with_prefix("kimv-dlg-") catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            }
+        }
+        let sock_path = tmp.join("dlg.sock") catch {
+            std.sys.IoError { .. } => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+
+        let dlg = dialog_new()
+        let cmd = std.sys.command("python3")
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(
+            mut cmd,
+            "import socket, sys; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(sys.argv[1]); s.sendall(b'file:///tmp/one%20pic.png\\nfile:///tmp/two.jpg\\n'); s.close()",
+        )
+        std.sys.arg(mut cmd, sock_path)
+
+        let lfd = dialog_start_cmd(mut dlg, sock_path, cmd, true)
+        assert lfd >= 0
+        assert dlg.active
+        assert dlg.exported
+
+        let got_output = ""
+        let finished = false
+        for _ in 0u64..200 {
+            let watch_fd = if dlg.client_fd >= 0 { dlg.client_fd } else { dlg.listen_fd }
+            if watch_fd >= 0 {
+                let _ = kbit.wl.WlSys.poll_readable(watch_fd, 50)
+            }
+            let pr = dialog_poll(mut dlg)
+            if pr.finished {
+                finished = true
+                got_output = move pr.output
+                break
+            }
+        }
+        assert finished
+        assert !dlg.active
+        assert dlg.listen_fd == -1 && dlg.client_fd == -1
+        let parsed = parse_uri_list(got_output)
+        assert parsed.len() == 2
+        assert parsed[0] == "/tmp/one pic.png"
+        assert parsed[1] == "/tmp/two.jpg"
+
+        let still_exists = std.sys.Fs.exists(sock_path) catch {
+            std.sys.IoError { .. } => true,
+        }
+        assert !still_exists
+
+        dialog_shutdown(move dlg)
+        tmp.close_quiet()
+    }
+}

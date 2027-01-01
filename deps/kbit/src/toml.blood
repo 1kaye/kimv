@@ -1,0 +1,949 @@
+namespace kbit.toml
+
+const WS_LUT: [u8; 256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+
+const HEX_LUT: [u8; 256] = [
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 10, 11, 12, 13, 14, 15, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 10, 11, 12, 13, 14, 15, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+]
+
+@inline(always)
+priv fn is_ws(b: u8) -> bool {
+    WS_LUT[b.to_u64()] != 0
+}
+
+@inline(always)
+priv fn skip_ws(bytes: [u8], start: u64, end: u64) -> u64 {
+    let i = start
+    if i >= end || !is_ws(bytes[i]) {
+        return i
+    }
+    i += 1
+    if i >= end || !is_ws(bytes[i]) {
+        return i
+    }
+    i += 1
+    while i + 32 <= end {
+        let v: simd<u8, 32> = std.simd.u8x32.load_slice(bytes, i)
+        let ws = (v == ' ') | (v == '\t') | (v == '\r') | (v == 0x0B) | (v == 0x0C)
+        let non_ws: u32 = ws.bitmask() ^ 0xFFFF_FFFF
+        if non_ws != 0 {
+            return i + non_ws.trailing_zeros().to_u64()
+        }
+        i += 32
+    }
+    while i < end && is_ws(bytes[i]) {
+        i += 1
+    }
+    i
+}
+
+@inline(always)
+priv fn trim_ws(bytes: [u8], start: u64, end_in: u64) -> u64 {
+    let end = end_in
+    while end > start && is_ws(bytes[end - 1]) {
+        end -= 1
+    }
+    end
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn find_byte(bytes: [u8], start: u64, end: u64, a: u8) -> u64 {
+    let i = start
+    while i + 32 <= end {
+        let v: simd<u8, 32> = std.simd.u8x32.load_slice(bytes, i)
+        let m: u32 = (v == a).bitmask()
+        if m != 0 {
+            return i + m.trailing_zeros().to_u64()
+        }
+        i += 32
+    }
+    while i < end {
+        if bytes[i] == a {
+            return i
+        }
+        i += 1
+    }
+    end
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn find_any2(bytes: [u8], start: u64, end: u64, a: u8, b: u8) -> u64 {
+    let i = start
+    while i + 32 <= end {
+        let v: simd<u8, 32> = std.simd.u8x32.load_slice(bytes, i)
+        let m: u32 = ((v == a) | (v == b)).bitmask()
+        if m != 0 {
+            return i + m.trailing_zeros().to_u64()
+        }
+        i += 32
+    }
+    while i < end {
+        let x = bytes[i]
+        if x == a || x == b {
+            return i
+        }
+        i += 1
+    }
+    end
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn find_any3(bytes: [u8], start: u64, end: u64, a: u8, b: u8, c: u8) -> u64 {
+    let i = start
+    while i + 32 <= end {
+        let v: simd<u8, 32> = std.simd.u8x32.load_slice(bytes, i)
+        let m: u32 = ((v == a) | (v == b) | (v == c)).bitmask()
+        if m != 0 {
+            return i + m.trailing_zeros().to_u64()
+        }
+        i += 32
+    }
+    while i < end {
+        let x = bytes[i]
+        if x == a || x == b || x == c {
+            return i
+        }
+        i += 1
+    }
+    end
+}
+
+@inline(always)
+priv fn skip_to_next_line(bytes: [u8], pos: u64, len: u64) -> u64 {
+    let nl = find_byte(bytes, pos, len, '\n')
+    if nl < len { nl + 1 } else { len }
+}
+
+@inline(always)
+priv fn push_range_bytes(mut out: std.bytes.Bytes, bytes: [u8], from: u64, to: u64) {
+    if to > from {
+        out.push_bytes(bytes[from..to])
+    }
+}
+
+priv fn unquote_slow_bytes(bytes: [u8], start: u64, end: u64, mut scratch: std.bytes.Bytes) -> u64 {
+    let inner_start = start + 1
+    let inner_end = end - 1
+    let first_bs = find_byte(bytes, inner_start, inner_end, '\\')
+    if first_bs >= inner_end {
+        return 0
+    }
+    scratch.clear()
+    let chunk_start = inner_start
+    let bs = first_bs
+    loop {
+        push_range_bytes(mut scratch, bytes, chunk_start, bs)
+        if bs + 1 >= inner_end {
+            scratch.push_byte('\\')
+            chunk_start = inner_end
+            break
+        }
+        let next = bytes[bs + 1]
+        if next == 'n' {
+            scratch.push_byte('\n')
+            chunk_start = bs + 2
+        } else if next == 'r' {
+            scratch.push_byte('\r')
+            chunk_start = bs + 2
+        } else if next == 't' {
+            scratch.push_byte('\t')
+            chunk_start = bs + 2
+        } else {
+            chunk_start = bs + 1
+        }
+        let search_from = bs + 2
+        if search_from >= inner_end {
+            break
+        }
+        let next_bs = find_byte(bytes, search_from, inner_end, '\\')
+        if next_bs >= inner_end {
+            break
+        }
+        bs = next_bs
+    }
+    push_range_bytes(mut scratch, bytes, chunk_start, inner_end)
+    1
+}
+
+priv fn unquote_into_stack(bytes: [u8], start: u64, end: u64, mut buf: [u8]) -> u64 {
+    let inner_start = start + 1
+    let inner_end = end - 1
+    let cap = buf.len()
+    let o: u64 = 0
+    let chunk_start = inner_start
+    let bs = find_byte(bytes, inner_start, inner_end, '\\')
+    loop {
+        if chunk_start < bs {
+            let n = bs - chunk_start
+            if o + n > cap {
+                return cap + 1
+            }
+            for i in 0..n {
+                buf[o + i] = bytes[chunk_start + i]
+            }
+            o += n
+        }
+        if bs + 1 >= inner_end {
+            if o + 1 > cap {
+                return cap + 1
+            }
+            buf[o] = '\\'
+            o += 1
+            chunk_start = inner_end
+            break
+        }
+        let next = bytes[bs + 1]
+        if next == 'n' {
+            if o + 1 > cap { return cap + 1 }
+            buf[o] = '\n'
+            o += 1
+            chunk_start = bs + 2
+        } else if next == 'r' {
+            if o + 1 > cap { return cap + 1 }
+            buf[o] = '\r'
+            o += 1
+            chunk_start = bs + 2
+        } else if next == 't' {
+            if o + 1 > cap { return cap + 1 }
+            buf[o] = '\t'
+            o += 1
+            chunk_start = bs + 2
+        } else {
+            chunk_start = bs + 1
+        }
+        let search_from = bs + 2
+        if search_from >= inner_end {
+            break
+        }
+        let next_bs = find_byte(bytes, search_from, inner_end, '\\')
+        if next_bs >= inner_end {
+            break
+        }
+        bs = next_bs
+    }
+    if chunk_start < inner_end {
+        let n = inner_end - chunk_start
+        if o + n > cap {
+            return cap + 1
+        }
+        for i in 0..n {
+            buf[o + i] = bytes[chunk_start + i]
+        }
+        o += n
+    }
+    o
+}
+
+priv fn scan_dq_escaped_stack(
+    bytes: [u8],
+    len: u64,
+    v0: u64,
+    m0: u64,
+    mut buf: [u8],
+) -> (u64, u64, u64) {
+    let cap = buf.len()
+    let o: u64 = 0
+    let chunk_start = v0 + 1
+    let bs = m0
+    loop {
+        if chunk_start < bs {
+            let n = bs - chunk_start
+            if o + n > cap {
+                return (0, 0, 0)
+            }
+            for i in 0..n {
+                buf[o + i] = bytes[chunk_start + i]
+            }
+            o += n
+        }
+        if bs + 1 >= len {
+            return (0, 0, 0)
+        }
+        let nb = bytes[bs + 1]
+        if nb == '\n' || (nb == '\r' && (bs + 2 >= len || bytes[bs + 2] == '\n')) {
+            return (0, 0, 0)
+        }
+        if nb == 'n' {
+            if o + 1 > cap { return (0, 0, 0) }
+            buf[o] = '\n'
+            o += 1
+            chunk_start = bs + 2
+        } else if nb == 'r' {
+            if o + 1 > cap { return (0, 0, 0) }
+            buf[o] = '\r'
+            o += 1
+            chunk_start = bs + 2
+        } else if nb == 't' {
+            if o + 1 > cap { return (0, 0, 0) }
+            buf[o] = '\t'
+            o += 1
+            chunk_start = bs + 2
+        } else {
+            chunk_start = bs + 1
+        }
+        let scan = bs + 2
+        let m = find_any3(bytes, scan, len, '"', '\\', '\n')
+        if m >= len {
+            return (0, 0, 0)
+        }
+        let mb = bytes[m]
+        if mb == '"' {
+            let after = skip_ws(bytes, m + 1, len)
+            let valid_tail = after >= len || bytes[after] == '\n' || bytes[after] == '#'
+            if !valid_tail {
+                return (0, 0, 0)
+            }
+            if chunk_start < m {
+                let n = m - chunk_start
+                if o + n > cap {
+                    return (0, 0, 0)
+                }
+                for i in 0..n {
+                    buf[o + i] = bytes[chunk_start + i]
+                }
+                o += n
+            }
+            let next_pos = if after >= len {
+                len
+            } else if bytes[after] == '\n' {
+                after + 1
+            } else {
+                skip_to_next_line(bytes, after + 1, len)
+            }
+            return (1, o, next_pos)
+        } else if mb == '\\' {
+            bs = m
+        } else {
+            return (0, 0, 0)
+        }
+    }
+    (0, 0, 0)
+}
+
+priv fn emit_with_sec(
+    sec_owned: bool,
+    sec_buf: std.bytes.Bytes,
+    bytes: [u8],
+    sec_start: u64,
+    sec_end: u64,
+    key: [u8],
+    val: [u8],
+    cb: ([u8], [u8], [u8]) -> (),
+) {
+    if sec_owned {
+        cb(sec_buf.view_of(), key, val)
+    } else {
+        cb(bytes[sec_start..sec_end], key, val)
+    }
+}
+
+pub fn parse_str(data: str, cb: ([u8], [u8], [u8]) -> ()) -> bool {
+    let bytes: [u8] = data
+    let len = bytes.len()
+    let sec_start: u64 = 0
+    let sec_end: u64 = 0
+    let sec_owned = false
+    let sec_buf = std.bytes.Bytes.new()
+    let key_buf = std.bytes.Bytes.new()
+    let val_buf = std.bytes.Bytes.new()
+    let stack_val: [u8; 256] = [0; 256]
+    let stack_key: [u8; 128] = [0; 128]
+
+    let pos: u64 = 0
+    while pos < len {
+        let p = skip_ws(bytes, pos, len)
+        if p >= len {
+            break
+        }
+        let first = bytes[p]
+        if first == '\n' {
+            pos = p + 1
+            continue
+        }
+        if first == '#' {
+            pos = skip_to_next_line(bytes, p + 1, len)
+            continue
+        }
+
+        if first != '[' && first != '"' && first != '\'' {
+            let hit = find_any3(bytes, p, len, '=', '#', '\n')
+            if hit >= len {
+                break
+            }
+            let hit_byte = bytes[hit]
+            if hit_byte == '\n' {
+                pos = hit + 1
+                continue
+            }
+            if hit_byte == '#' {
+                pos = skip_to_next_line(bytes, hit + 1, len)
+                continue
+            }
+
+            let k_end = trim_ws(bytes, p, hit)
+            if k_end == p {
+                pos = skip_to_next_line(bytes, hit + 1, len)
+                continue
+            }
+            let key: [u8] = bytes[p..k_end]
+            let v0 = skip_ws(bytes, hit + 1, len)
+
+            if v0 >= len {
+                emit_with_sec(sec_owned, sec_buf, bytes, sec_start, sec_end, key, b"", cb)
+                break
+            }
+
+            let vb = bytes[v0]
+            if vb == '\n' {
+                emit_with_sec(sec_owned, sec_buf, bytes, sec_start, sec_end, key, b"", cb)
+                pos = v0 + 1
+                continue
+            }
+            if vb == '"' {
+                let m0 = find_any3(bytes, v0 + 1, len, '"', '\\', '\n')
+                if m0 < len {
+                    let mb0 = bytes[m0]
+                    if mb0 == '"' {
+                        let after = skip_ws(bytes, m0 + 1, len)
+                        if after >= len {
+                            emit_with_sec(sec_owned, sec_buf, bytes, sec_start, sec_end, key, bytes[v0 + 1..m0], cb)
+                            break
+                        } else if bytes[after] == '\n' {
+                            emit_with_sec(sec_owned, sec_buf, bytes, sec_start, sec_end, key, bytes[v0 + 1..m0], cb)
+                            pos = after + 1
+                            continue
+                        } else if bytes[after] == '#' {
+                            emit_with_sec(sec_owned, sec_buf, bytes, sec_start, sec_end, key, bytes[v0 + 1..m0], cb)
+                            pos = skip_to_next_line(bytes, after + 1, len)
+                            continue
+                        }
+                    } else if mb0 == '\\' {
+                        let (ok, out_len, next_pos) = scan_dq_escaped_stack(bytes, len, v0, m0, mut stack_val)
+                        if ok != 0 {
+                            emit_with_sec(sec_owned, sec_buf, bytes, sec_start, sec_end, key, stack_val[0..out_len], cb)
+                            pos = next_pos
+                            continue
+                        }
+                    }
+                }
+            } else if vb == '\'' {
+                let m = find_any2(bytes, v0 + 1, len, '\'', '\n')
+                if m < len && bytes[m] == '\'' {
+                    let after = skip_ws(bytes, m + 1, len)
+                    if after >= len {
+                        emit_with_sec(sec_owned, sec_buf, bytes, sec_start, sec_end, key, bytes[v0 + 1..m], cb)
+                        break
+                    } else if bytes[after] == '\n' {
+                        emit_with_sec(sec_owned, sec_buf, bytes, sec_start, sec_end, key, bytes[v0 + 1..m], cb)
+                        pos = after + 1
+                        continue
+                    } else if bytes[after] == '#' {
+                        emit_with_sec(sec_owned, sec_buf, bytes, sec_start, sec_end, key, bytes[v0 + 1..m], cb)
+                        pos = skip_to_next_line(bytes, after + 1, len)
+                        continue
+                    }
+                }
+            } else if vb == '[' {
+                let nl = find_byte(bytes, v0, len, '\n')
+                let le: u64 = if nl < len {
+                    if nl > v0 && bytes[nl - 1] == '\r' { nl - 1 } else { nl }
+                } else {
+                    len
+                }
+                let next: u64 = if nl < len { nl + 1 } else { len }
+                let in_dq = false
+                let in_sq = false
+                let ce = le
+                let q = v0
+                while q < le {
+                    let c = bytes[q]
+                    if in_dq {
+                        if c == '\\' && q + 1 < le {
+                            q += 1
+                        } else if c == '"' {
+                            in_dq = false
+                        }
+                    } else if in_sq {
+                        if c == '\'' {
+                            in_sq = false
+                        }
+                    } else if c == '"' {
+                        in_dq = true
+                    } else if c == '\'' {
+                        in_sq = true
+                    } else if c == '#' {
+                        ce = q
+                        break
+                    }
+                    q += 1
+                }
+                let v1 = trim_ws(bytes, v0, ce)
+                emit_with_sec(sec_owned, sec_buf, bytes, sec_start, sec_end, key, bytes[v0..v1], cb)
+                pos = next
+                continue
+            } else {
+                let m = find_any2(bytes, v0, len, '#', '\n')
+                if m < len {
+                    let mb = bytes[m]
+                    let v1 = trim_ws(bytes, v0, m)
+                    emit_with_sec(sec_owned, sec_buf, bytes, sec_start, sec_end, key, bytes[v0..v1], cb)
+                    pos = if mb == '\n' { m + 1 } else { skip_to_next_line(bytes, m + 1, len) }
+                    continue
+                } else {
+                    let v1 = trim_ws(bytes, v0, len)
+                    emit_with_sec(sec_owned, sec_buf, bytes, sec_start, sec_end, key, bytes[v0..v1], cb)
+                    break
+                }
+            }
+        }
+
+        let nl = find_byte(bytes, p, len, '\n')
+        let le: u64 = if nl < len {
+            if nl > p && bytes[nl - 1] == '\r' { nl - 1 } else { nl }
+        } else {
+            len
+        }
+        let next: u64 = if nl < len { nl + 1 } else { len }
+
+        let has_eq = false
+        let eq_pos: u64 = 0
+        let ce = le
+        let in_dq = false
+        let in_sq = false
+        let q = p
+        while q < le {
+            let c = bytes[q]
+            if in_dq {
+                if c == '\\' && q + 1 < le {
+                    q += 1
+                } else if c == '"' {
+                    in_dq = false
+                }
+            } else if in_sq {
+                if c == '\'' {
+                    in_sq = false
+                }
+            } else if c == '"' {
+                in_dq = true
+            } else if c == '\'' {
+                in_sq = true
+            } else if c == '#' {
+                ce = q
+                break
+            } else if c == '=' && !has_eq {
+                has_eq = true
+                eq_pos = q
+            }
+            q += 1
+        }
+        ce = trim_ws(bytes, p, ce)
+
+        if bytes[p] == '[' {
+            let rb = ce
+            while rb > p + 1 && bytes[rb - 1] != ']' {
+                rb -= 1
+            }
+            if rb > p + 2 && bytes[rb - 1] == ']' {
+                let s0 = skip_ws(bytes, p + 1, rb - 1)
+                let s1 = trim_ws(bytes, s0, rb - 1)
+                let inner_len = s1 - s0
+                if inner_len >= 2 && bytes[s0] == '"' && bytes[s1 - 1] == '"' && find_byte(bytes, s0 + 1, s1 - 1, '\\') < s1 - 1 {
+                    let _ = unquote_slow_bytes(bytes, s0, s1, mut sec_buf)
+                    sec_owned = true
+                } else if inner_len >= 2 && (bytes[s0] == '"' || bytes[s0] == '\'') && bytes[s1 - 1] == bytes[s0] {
+                    sec_start = s0 + 1
+                    sec_end = s1 - 1
+                    sec_owned = false
+                } else {
+                    sec_start = s0
+                    sec_end = s1
+                    sec_owned = false
+                }
+            }
+        } else if has_eq {
+            let k1 = trim_ws(bytes, p, eq_pos)
+            let v0 = skip_ws(bytes, eq_pos + 1, ce)
+            if k1 > p {
+                let k_len = k1 - p
+                let k_use_buf = false
+                let k_use_stack: u64 = 0
+                let k_s = p
+                let k_e = k1
+                if k_len >= 2 && (bytes[p] == '"' || bytes[p] == '\'') && bytes[k1 - 1] == bytes[p] {
+                    if bytes[p] == '\'' || find_byte(bytes, p + 1, k1 - 1, '\\') >= k1 - 1 {
+                        k_s = p + 1
+                        k_e = k1 - 1
+                    } else {
+                        let sl = unquote_into_stack(bytes, p, k1, mut stack_key)
+                        if sl <= 128 {
+                            k_use_stack = sl + 1
+                        } else {
+                            let _ = unquote_slow_bytes(bytes, p, k1, mut key_buf)
+                            k_use_buf = true
+                        }
+                    }
+                }
+                let key_slice: [u8] = if k_use_buf {
+                    key_buf.view_of()
+                } else if k_use_stack != 0 {
+                    stack_key[0..k_use_stack - 1]
+                } else {
+                    bytes[k_s..k_e]
+                }
+                if !key_slice.is_empty() {
+                    let v_len = ce - v0
+                    let v_use_buf = false
+                    let v_use_stack: u64 = 0
+                    let v_s = v0
+                    let v_e = ce
+                    if v_len >= 2 && (bytes[v0] == '"' || bytes[v0] == '\'') && bytes[ce - 1] == bytes[v0] {
+                        if bytes[v0] == '\'' || find_byte(bytes, v0 + 1, ce - 1, '\\') >= ce - 1 {
+                            v_s = v0 + 1
+                            v_e = ce - 1
+                        } else {
+                            let sl = unquote_into_stack(bytes, v0, ce, mut stack_val)
+                            if sl <= 256 {
+                                v_use_stack = sl + 1
+                            } else {
+                                let _ = unquote_slow_bytes(bytes, v0, ce, mut val_buf)
+                                v_use_buf = true
+                            }
+                        }
+                    }
+                    let val_slice: [u8] = if v_use_buf {
+                        val_buf.view_of()
+                    } else if v_use_stack != 0 {
+                        stack_val[0..v_use_stack - 1]
+                    } else {
+                        bytes[v_s..v_e]
+                    }
+                    emit_with_sec(sec_owned, sec_buf, bytes, sec_start, sec_end, key_slice, val_slice, cb)
+                }
+            }
+        }
+
+        pos = next
+    }
+    true
+}
+
+pub fn escape(input: str, mut out: std.bytes.Bytes) {
+    let bytes: [u8] = input
+    let len = bytes.len()
+    out.reserve(len)
+    let chunk_start: u64 = 0
+    for i in 0..len {
+        let b = bytes[i]
+        let is_special = b == '\\' || b == '"' || b == '\n' || b == '\r' || b == '\t' || b < 0x20
+        if is_special {
+            if i > chunk_start {
+                out.push_bytes(bytes[chunk_start..i])
+            }
+            if b == '\\' {
+                out.push_str("\\\\")
+            } else if b == '"' {
+                out.push_str("\\\"")
+            } else if b == '\n' {
+                out.push_str("\\n")
+            } else if b == '\r' {
+                out.push_str("\\r")
+            } else if b == '\t' {
+                out.push_str("\\t")
+            }
+            chunk_start = i + 1
+        }
+    }
+    if chunk_start < len {
+        out.push_bytes(bytes[chunk_start..len])
+    }
+}
+
+pub fn parse_bool(s: str) -> Option<bool> {
+    if std.text.eq_ignore_ascii_case(s, "true") || s == "1" || std.text.eq_ignore_ascii_case(s, "yes") {
+        .Some(true)
+    } else if std.text.eq_ignore_ascii_case(s, "false") || s == "0" || std.text.eq_ignore_ascii_case(s, "no") {
+        .Some(false)
+    } else {
+        .None
+    }
+}
+
+priv fn trim_leading_ws_bytes(bytes: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0B || b == 0x0C {
+            i += 1
+        } else {
+            break
+        }
+    }
+    i
+}
+
+pub fn parse_int(s: str, min_v: i32, max_v: i32) -> Option<i32> {
+    let bytes: [u8] = s
+    let start = trim_leading_ws_bytes(bytes)
+    if start >= bytes.len() {
+        return .None
+    }
+    let trimmed = bytes[start..bytes.len()]
+    let v = (try std.num.parse_i64_bytes(trimmed)).ok()
+    match v {
+        .Some(n) => {
+            let lo = min_v.to_i64()
+            let hi = max_v.to_i64()
+            let clamped = if n < lo {
+                min_v
+            } else if n > hi {
+                max_v
+            } else {
+                n.to_i32()
+            }
+            .Some(clamped)
+        }
+        .None => .None,
+    }
+}
+
+pub fn parse_double(s: str, min_v: f64, max_v: f64) -> Option<f64> {
+    let bytes: [u8] = s
+    let start = trim_leading_ws_bytes(bytes)
+    if start >= bytes.len() {
+        return .None
+    }
+    let trimmed = bytes[start..bytes.len()]
+    let v = (try std.num.parse_f64_bytes(trimmed)).ok()
+    match v {
+        .Some(f) => {
+            if f != f || f == std.f64.INFINITY || f == std.f64.NEG_INFINITY {
+                return .None
+            }
+            let clamped = if f < min_v {
+                min_v
+            } else if f > max_v {
+                max_v
+            } else {
+                f
+            }
+            .Some(clamped)
+        }
+        .None => .None,
+    }
+}
+
+@inline(always)
+priv fn parse_hex_n(bytes: [u8], n: u64) -> Option<u32> {
+    if bytes.len() != n {
+        return .None
+    }
+    let v: u32 = 0
+    for i in 0..n {
+        let d = HEX_LUT[bytes[i].to_u64()]
+        if d == 0xFF {
+            return .None
+        }
+        v = (v << 4) | d.to_u32()
+    }
+    .Some(v)
+}
+
+pub fn parse_hex_rgb(s: str) -> Option<u32> {
+    let bytes: [u8] = s
+    if bytes.len() == 7 && bytes[0] == '#' {
+        parse_hex_n(bytes[1..7], 6)
+    } else {
+        parse_hex_n(bytes, 6)
+    }
+}
+
+pub fn parse_hex_byte(s: str) -> Option<u8> {
+    match parse_hex_n(s, 2) {
+        .Some(v) => .Some(v.to_u8()),
+        .None => .None,
+    }
+}
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+test "toml parse_str bench doc parity and zero alloc" {
+    let (doc, expected_keys) = kbit.rng.make_toml_doc()
+    assert doc.len() == 112_745
+    assert expected_keys == 1250
+    let a0 = std.perf.heap_allocs()
+    let count: u64 = 0
+    let ok = parse_str(doc, { sec, k, v =>
+        if sec.len() > 0 && k.len() > 0 && v.len() > 0 {
+            count += 1
+        }
+    })
+    let a1 = std.perf.heap_allocs()
+    assert ok
+    assert count == 1250
+    assert a1 - a0 == 0
+}
+
+test "toml sections quotes escapes comments arrays" {
+    let doc = "# comment\nwidth = 1280 # inline\r\narr = [1, 2, 3] # array comment\ncolors = [\"#FF0000\", \"#00FF00\"] # palette\n[binds]\n\"<Ctrl+o>\" = \"open_dialog\"\nj = \"pan 0 -50\"\nesc = \"line1\\nline2\\t\\\"q\\\"\\\\end\"\nlit = 'raw\\nstring'\n[]\nstill_binds = true\n[privacy]\nmode = \"tor\"\nempty_val = # comment\ninvalid line without equals\n# commented = ignored\nbad # = ignored\n"
+    let n: u64 = 0
+    let matched: u64 = 0
+    let ok = parse_str(doc, { s, k, v =>
+        if n == 0 && bytes_eq(s, b"") && bytes_eq(k, b"width") && bytes_eq(v, b"1280") { matched += 1 }
+        if n == 1 && bytes_eq(s, b"") && bytes_eq(k, b"arr") && bytes_eq(v, b"[1, 2, 3]") { matched += 1 }
+        if n == 2 && bytes_eq(s, b"") && bytes_eq(k, b"colors") && bytes_eq(v, b"[\"#FF0000\", \"#00FF00\"]") { matched += 1 }
+        if n == 3 && bytes_eq(s, b"binds") && bytes_eq(k, b"<Ctrl+o>") && bytes_eq(v, b"open_dialog") { matched += 1 }
+        if n == 4 && bytes_eq(s, b"binds") && bytes_eq(k, b"j") && bytes_eq(v, b"pan 0 -50") { matched += 1 }
+        if n == 5 && bytes_eq(s, b"binds") && bytes_eq(k, b"esc") && bytes_eq(v, b"line1\nline2\t\"q\"\\end") { matched += 1 }
+        if n == 6 && bytes_eq(s, b"binds") && bytes_eq(k, b"lit") && bytes_eq(v, b"raw\\nstring") { matched += 1 }
+        if n == 7 && bytes_eq(s, b"binds") && bytes_eq(k, b"still_binds") && bytes_eq(v, b"true") { matched += 1 }
+        if n == 8 && bytes_eq(s, b"privacy") && bytes_eq(k, b"mode") && bytes_eq(v, b"tor") { matched += 1 }
+        if n == 9 && bytes_eq(s, b"privacy") && bytes_eq(k, b"empty_val") && bytes_eq(v, b"") { matched += 1 }
+        n += 1
+    })
+    assert ok
+    assert n == 10
+    assert matched == 10
+}
+
+test "toml quoted section and escapes" {
+    let doc = "[\"sec\\\"1\"]\n\"k\\\"1\" = \"caf\\é\"\n'k=2' = 'v#2' # tail\n"
+    let n: u64 = 0
+    let matched: u64 = 0
+    let ok = parse_str(doc, { s, k, v =>
+        if n == 0 && bytes_eq(s, b"sec\"1") && bytes_eq(k, b"k\"1") && bytes_eq(v, "café") { matched += 1 }
+        if n == 1 && bytes_eq(s, b"sec\"1") && bytes_eq(k, b"k=2") && bytes_eq(v, b"v#2") { matched += 1 }
+        n += 1
+    })
+    assert ok
+    assert n == 2
+    assert matched == 2
+}
+
+test "toml escape scalar and hex parsers" {
+    let out = std.bytes.Bytes.new()
+    escape("a\"b\\c\nd\re\tf\x01g", mut out)
+    assert bytes_eq(out.view_of(), b"a\\\"b\\\\c\\nd\\re\\tfg")
+
+    assert parse_bool("true") == .Some(true)
+    assert parse_bool("TRUE") == .Some(true)
+    assert parse_bool("1") == .Some(true)
+    assert parse_bool("Yes") == .Some(true)
+    assert parse_bool("false") == .Some(false)
+    assert parse_bool("0") == .Some(false)
+    assert parse_bool("NO") == .Some(false)
+    assert parse_bool("maybe") == .None
+
+    assert parse_int("999", 1, 100) == .Some(100)
+    assert parse_int("-50", 1, 100) == .Some(1)
+    assert parse_int(" 42", 0, 100) == .Some(42)
+    assert parse_int("3000000000", 0, 100) == .Some(100)
+    assert parse_int("12abc", 0, 100) == .None
+    assert parse_int("", 0, 100) == .None
+
+    let d = parse_double("0.5", 0.0, 1.0)
+    assert d is .Some(_)
+    match d {
+        .Some(v) => assert v > 0.499999999 && v < 0.500000001,
+        .None => assert false,
+    }
+    assert parse_double("5.0", 0.0, 1.0) == .Some(1.0)
+    assert parse_double("nan", 0.0, 1.0) == .None
+    assert parse_double("inf", 0.0, 1.0) == .None
+    assert parse_double("-inf", 0.0, 1.0) == .None
+    assert parse_double("1.2x", 0.0, 1.0) == .None
+
+    assert parse_hex_rgb("#6EC87A") == .Some(0x6EC87A)
+    assert parse_hex_rgb("6ec87a") == .Some(0x6EC87A)
+    assert parse_hex_rgb("#ZZZZZZ") == .None
+    assert parse_hex_rgb("#12345") == .None
+    assert parse_hex_rgb("#1234567") == .None
+    assert parse_hex_byte("C3") == .Some(0xC3)
+    assert parse_hex_byte("0f") == .Some(0x0F)
+    assert parse_hex_byte("C") == .None
+    assert parse_hex_byte("C30") == .None
+}
+
+test "toml long escaped value fallback and fuzz" {
+    let doc_b = std.bytes.Bytes.new()
+    doc_b.push_str("long = \"")
+    for _ in 0u64..40 {
+        doc_b.push_str("abcdef\\n")
+    }
+    doc_b.push_str("\"\n")
+    let long_doc = doc_b.to_str() ?? ""
+    let got_len: u64 = 0
+    let count: u64 = 0
+    let ok = parse_str(long_doc, { _, _, v =>
+        count += 1
+        got_len = v.len()
+    })
+    assert ok
+    assert count == 1
+    assert got_len == 280
+
+    let rng = kbit.rng.Rng.new(0x1234_5678)
+    let alph = b"abc012=[]#\"'\\\n\r\t -=<>~:/._"
+    let fbuf = std.bytes.Bytes.with_capacity(256)
+    for _ in 0u64..500 {
+        fbuf.clear()
+        let flen = (rng.next() % 256).to_u64()
+        for _ in 0u64..flen {
+            let r = rng.next()
+            if r % 5 == 0 {
+                fbuf.push_byte((1 + (r % 126)).to_u8())
+            } else {
+                fbuf.push_byte(alph[(r.to_u64()) % alph.len()])
+            }
+        }
+        let s = fbuf.to_str() ?? ""
+        let calls: u64 = 0
+        assert parse_str(s, { _, _, _ =>
+            calls += 1
+        })
+    }
+}

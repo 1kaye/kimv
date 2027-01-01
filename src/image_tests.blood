@@ -1,0 +1,493 @@
+namespace kimv
+
+priv fn push_u16_ord(mut out: std.bytes.Bytes, v: u16, little_endian: bool) {
+    if little_endian {
+        out.push_u16_le(v)
+    } else {
+        out.push_u16_be(v)
+    }
+}
+
+priv fn push_u32_ord(mut out: std.bytes.Bytes, v: u32, little_endian: bool) {
+    if little_endian {
+        out.push_u32_le(v)
+    } else {
+        out.push_u32_be(v)
+    }
+}
+
+priv fn inject_exif_app1(jpeg: [u8], orient: u16, little_endian: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(jpeg.len() + 40)
+    out.push_bytes(jpeg[0..2])
+    out.push_byte(0xFF)
+    out.push_byte(0xE1)
+    out.push_u16_be(0x0022)
+    out.push_bytes(b"Exif\0\0")
+    if little_endian {
+        out.push_bytes(b"II")
+    } else {
+        out.push_bytes(b"MM")
+    }
+    push_u16_ord(mut out, 42, little_endian)
+    push_u32_ord(mut out, 8, little_endian)
+    push_u16_ord(mut out, 1, little_endian)
+    push_u16_ord(mut out, 0x0112, little_endian)
+    push_u16_ord(mut out, 3, little_endian)
+    push_u32_ord(mut out, 1, little_endian)
+    push_u16_ord(mut out, orient, little_endian)
+    out.push_bytes(b"\0\0\0\0\0\0")
+    out.push_bytes(jpeg[2..])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn make_quadrant_rgba(w: u32, h: u32) -> Vec<u8> {
+    let total = w.to_u64() * h.to_u64()
+    let out = Vec.filled<u8>(total * 4, 255)
+    for y in 0u64..h.to_u64() {
+        for x in 0u64..w.to_u64() {
+            let off = (y * w.to_u64() + x) * 4
+            let right = x >= w.to_u64() / 2
+            let bot = y >= h.to_u64() / 2
+            if !bot && !right {
+                out[off] = 230
+                out[off + 1] = 20
+                out[off + 2] = 20
+            } else if !bot && right {
+                out[off] = 20
+                out[off + 1] = 230
+                out[off + 2] = 20
+            } else if bot && !right {
+                out[off] = 20
+                out[off + 1] = 20
+                out[off + 2] = 230
+            } else {
+                out[off] = 230
+                out[off + 1] = 230
+                out[off + 2] = 20
+            }
+            out[off + 3] = 255
+        }
+    }
+    out
+}
+
+priv fn make_two_frame_gif() -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(128)
+    b.push_bytes(b"GIF89a")
+    b.push_u16_le(2)
+    b.push_u16_le(2)
+    b.push_byte(0x80)
+    b.push_byte(0)
+    b.push_byte(0)
+    b.push_bytes([255u8, 0u8, 0u8, 0u8, 255u8, 0u8])
+    b.push_bytes([0x21u8, 0xFFu8, 11u8])
+    b.push_bytes(b"NETSCAPE2.0")
+    b.push_bytes([3u8, 1u8, 0u8, 0u8, 0u8])
+    b.push_bytes([0x21u8, 0xF9u8, 4u8, 0u8, 5u8, 0u8, 0u8, 0u8])
+    b.push_byte(0x2C)
+    b.push_u16_le(0)
+    b.push_u16_le(0)
+    b.push_u16_le(2)
+    b.push_u16_le(2)
+    b.push_byte(0)
+    b.push_byte(2)
+    b.push_bytes([2u8, 0x04u8, 0x5Cu8, 0u8])
+    b.push_bytes([0x21u8, 0xF9u8, 4u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    b.push_byte(0x2C)
+    b.push_u16_le(0)
+    b.push_u16_le(0)
+    b.push_u16_le(2)
+    b.push_u16_le(2)
+    b.push_byte(0)
+    b.push_byte(2)
+    b.push_bytes([2u8, 0x4Cu8, 0x5Cu8, 0u8])
+    b.push_byte(0x3B)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "exif orientation all 8 values le and be plus truncated" {
+    let base_img = image.Image { w: 16, h: 8, pixels: make_quadrant_rgba(16, 8) }
+    let .Ok(base_jpg) = try image.jpeg_encode(base_img, 90) else {
+        assert false
+        return
+    }
+    assert base_jpg.len() > 20
+
+    let exp_rot: [i32; 9] = [0, 0, 0, 180, 180, 270, 90, 90, 270]
+    let exp_flip: [bool; 9] = [false, false, true, false, true, true, false, true, false]
+    let orders: [bool; 2] = [true, false]
+
+    for orient in 1u64..=8 {
+        for le in orders {
+            let jpg = inject_exif_app1(base_jpg.view_of(), orient.to_u16(), le)
+            let (rot, flip) = parse_exif_orientation(jpg.view_of())
+            assert rot == exp_rot[orient]
+            assert flip == exp_flip[orient]
+
+            let .Ok(dec) = try decode_bytes(jpg.view_of(), 0, 0, "exif.jpg") else {
+                assert false
+                return
+            }
+            assert dec.w == 16 && dec.h == 8
+            assert dec.orig_w == 16 && dec.orig_h == 8
+            assert dec.exif_rot == exp_rot[orient]
+            assert dec.exif_flip_h == exp_flip[orient]
+            assert !dec.is_downscaled
+        }
+    }
+
+    assert parse_exif_orientation(b"") == (0, false)
+    assert parse_exif_orientation(b"\xFF\xD8\xFF\xE1\x00\x04") == (0, false)
+    assert parse_exif_orientation(b"\xFF\xD8\xFF\xE1\x00\x12Exif\0\0II\x2A\x00\xFF\xFF") == (0, false)
+}
+
+test "jpeg dct downscale and fullres upgrade via memfs" {
+    provide { std.sys.MemFs } {
+        let src_img = image.Image { w: 64, h: 32, pixels: make_quadrant_rgba(64, 32) }
+        let .Ok(jpg) = try image.jpeg_encode(src_img, 90) else {
+            assert false
+            return
+        }
+        assert jpg.len() > 20
+        assert (try std.sys.Fs.write("/photo.jpg", jpg)).is_ok()
+
+        let .Ok(dec) = try load_image("/photo.jpg", 16, 8) else {
+            assert false
+            return
+        }
+        assert dec.orig_w == 64 && dec.orig_h == 32
+        assert dec.is_downscaled
+        assert dec.w < 64 && dec.h < 32
+        assert dec.fmt == .Xrgb8888
+
+        assert upgrade_fullres(mut dec)
+        assert !dec.is_downscaled
+        assert dec.w == 64 && dec.h == 32
+        assert dec.pixels.len() == 64 * 32
+        assert !upgrade_fullres(mut dec)
+    }
+}
+
+test "farbfeld opaque and translucent decode plus truncated rejection" {
+    let b = std.bytes.Bytes.with_capacity(32)
+    b.push_bytes(b"farbfeld")
+    b.push_u32_be(2)
+    b.push_u32_be(1)
+    b.push_bytes([0xAAu8, 0x11u8, 0xBBu8, 0x22u8, 0xCCu8, 0x33u8, 0x80u8, 0x44u8])
+    b.push_bytes([0x10u8, 0x00u8, 0x20u8, 0x00u8, 0x30u8, 0x00u8, 0xFFu8, 0xFFu8])
+    let ff = std.bytes.Bytes.into_vec(move b)
+    let .Ok(dec) = try decode_bytes(ff.view_of(), 0, 0, "a.ff") else {
+        assert false
+        return
+    }
+    assert dec.w == 2 && dec.h == 1
+    assert dec.has_alpha
+    assert dec.fmt == .Argb8888
+    assert dec.pixels[0] == 0x80AA_BBCC
+    assert dec.pixels[1] == 0xFF10_2030
+
+    assert (try decode_bytes(ff.view_of()[0..24], 0, 0, "trunc.ff")) is .Err(.Malformed)
+
+    let huge = std.bytes.Bytes.with_capacity(24)
+    huge.push_bytes(b"farbfeld")
+    huge.push_u32_be(70000)
+    huge.push_u32_be(2)
+    let huge_v = std.bytes.Bytes.into_vec(move huge)
+    assert (try decode_bytes(huge_v.view_of(), 0, 0, "huge.ff")) is .Err(.TooLarge)
+}
+
+test "pnm p3 p5 p6 with comments and maxval clamping" {
+    let p3 = b"P3\n# comment line\n2 1 # inline comment\n10\n15 5 0   10 0 20\n"
+    let .Ok(d3) = try decode_bytes(p3, 0, 0, "a.ppm") else {
+        assert false
+        return
+    }
+    assert d3.w == 2 && d3.h == 1
+    assert d3.fmt == .Xrgb8888
+    assert d3.pixels[0] == 0xFFFF_7F00
+    assert d3.pixels[1] == 0xFFFF_00FF
+
+    let p5 = std.bytes.Bytes.with_capacity(32)
+    p5.push_bytes(b"P5\n# gray\n2 1\n100\n")
+    p5.push_bytes([50u8, 200u8])
+    let p5v = std.bytes.Bytes.into_vec(move p5)
+    let .Ok(d5) = try decode_bytes(p5v.view_of(), 0, 0, "a.pgm") else {
+        assert false
+        return
+    }
+    assert d5.w == 2 && d5.h == 1
+    assert d5.pixels[0] == 0xFF7F_7F7F
+    assert d5.pixels[1] == 0xFFFF_FFFF
+
+    let p6 = std.bytes.Bytes.with_capacity(32)
+    p6.push_bytes(b"P6\n1 1\n255\n")
+    p6.push_bytes([12u8, 34u8, 56u8])
+    let p6v = std.bytes.Bytes.into_vec(move p6)
+    let .Ok(d6) = try decode_bytes(p6v.view_of(), 0, 0, "a.ppm") else {
+        assert false
+        return
+    }
+    assert d6.w == 1 && d6.h == 1
+    assert d6.pixels[0] == 0xFF0C_2238
+
+    assert (try decode_bytes(b"P6\n2 2\n255\n\x01\x02", 0, 0, "bad.ppm")) is .Err(.Malformed)
+    assert (try decode_bytes(b"P6\n1 1\n300\n\x01\x02\x03", 0, 0, "badmv.ppm")) is .Err(.Malformed)
+}
+
+test "png bmp qoi webp and animated gif decode" {
+    let px_alpha: Vec<u8> = [
+        200, 100, 50, 128,
+        10, 20, 30, 255,
+    ]
+    let img_a = image.Image { w: 2, h: 1, pixels: move px_alpha }
+    let .Ok(png_bytes) = try image.png_encode(img_a) else {
+        assert false
+        return
+    }
+    let .Ok(d_png) = try decode_bytes(png_bytes.view_of(), 0, 0, "a.png") else {
+        assert false
+        return
+    }
+    assert d_png.w == 2 && d_png.h == 1
+    assert d_png.has_alpha && d_png.fmt == .Argb8888
+    assert d_png.pixels[0] == 0x80C8_6432
+    assert d_png.pixels[1] == 0xFF0A_141E
+
+    let opaque = image.Image { w: 2, h: 2, pixels: make_quadrant_rgba(2, 2) }
+    let .Ok(qoi_bytes) = try image.qoi_encode(opaque) else {
+        assert false
+        return
+    }
+    let .Ok(d_qoi) = try decode_bytes(qoi_bytes.view_of(), 0, 0, "a.qoi") else {
+        assert false
+        return
+    }
+    assert d_qoi.w == 2 && d_qoi.h == 2 && d_qoi.fmt == .Xrgb8888 && !d_qoi.has_alpha
+
+    let .Ok(bmp_bytes) = try image.bmp_encode(opaque) else {
+        assert false
+        return
+    }
+    let .Ok(d_bmp) = try decode_bytes(bmp_bytes.view_of(), 0, 0, "a.bmp") else {
+        assert false
+        return
+    }
+    assert d_bmp.w == 2 && d_bmp.h == 2 && d_bmp.fmt == .Xrgb8888
+
+    let .Ok(webp_bytes) = try image.webp_encode(opaque) else {
+        assert false
+        return
+    }
+    let .Ok(d_webp) = try decode_bytes(webp_bytes.view_of(), 0, 0, "a.webp") else {
+        assert false
+        return
+    }
+    assert d_webp.w == 2 && d_webp.h == 2 && d_webp.fmt == .Xrgb8888
+
+    let gif_bytes = make_two_frame_gif()
+    let .Ok(d_gif) = try decode_bytes(gif_bytes.view_of(), 0, 0, "anim.gif") else {
+        assert false
+        return
+    }
+    assert d_gif.w == 2 && d_gif.h == 2
+    assert d_gif.is_animated
+    assert d_gif.frame_delay_ms == 50
+    let p0 = d_gif.pixels[0]
+    assert p0 == 0xFFFF_0000
+    assert next_frame(mut d_gif)
+    assert d_gif.frame_delay_ms == 100
+    let p1 = d_gif.pixels[0]
+    assert p1 == 0xFF00_FF00
+    assert next_frame(mut d_gif)
+    assert d_gif.pixels[0] == p0
+    assert d_gif.frame_delay_ms == 50
+}
+
+test "bmp i32 min height and malformed inputs rejected" {
+    let bmp = std.bytes.Bytes.with_capacity(54)
+    bmp.push_bytes(b"BM")
+    bmp.push_u32_le(54)
+    bmp.push_u32_le(0)
+    bmp.push_u32_le(54)
+    bmp.push_u32_le(40)
+    bmp.push_u32_le(4)
+    bmp.push_u32_le(0x8000_0000)
+    bmp.push_u16_le(1)
+    bmp.push_u16_le(24)
+    for _ in 0..24 {
+        bmp.push_byte(0)
+    }
+    let bmp_v = std.bytes.Bytes.into_vec(move bmp)
+    assert (try decode_bytes(bmp_v.view_of(), 0, 0, "minh.bmp")) is .Err(.Malformed)
+    assert (try decode_bytes(b"", 0, 0, "empty")) is .Err(.Malformed)
+    assert (try decode_bytes(b"not-an-image-at-all", 0, 0, "x.bin")) is .Err(.Unsupported)
+    assert (try decode_bytes(b"qoif\x00\x00\x00\x04\x00\x00\x00\x04\x04\x00\xFE", 0, 0, "bad.qoi")) is .Err(.Malformed)
+}
+
+test "d4 ensure_oriented all 8 transforms and inverses" {
+    let base: Vec<u32> = [
+        0xFF00_0001, 0xFF00_0002, 0xFF00_0003,
+        0xFF00_0004, 0xFF00_0005, 0xFF00_0006,
+    ]
+    let img = DecodedImage {
+        orig_w: 3,
+        orig_h: 2,
+        w: 3,
+        h: 2,
+        pixels: base.clone(),
+        fmt: .Xrgb8888,
+    }
+
+    ensure_oriented(mut img, 0)
+    assert img.orient_key == 0 && img.orient_pixels.len() == 0
+
+    ensure_oriented(mut img, 1)
+    assert img.orient_w == 2 && img.orient_h == 3
+    assert img.orient_pixels[0] == 0xFF00_0004
+    assert img.orient_pixels[1] == 0xFF00_0001
+    assert img.orient_pixels[5] == 0xFF00_0003
+
+    ensure_oriented(mut img, 2)
+    assert img.orient_w == 3 && img.orient_h == 2
+    assert img.orient_pixels[0] == 0xFF00_0006
+    assert img.orient_pixels[5] == 0xFF00_0001
+
+    ensure_oriented(mut img, 3)
+    assert img.orient_w == 2 && img.orient_h == 3
+    assert img.orient_pixels[0] == 0xFF00_0003
+    assert img.orient_pixels[1] == 0xFF00_0006
+
+    ensure_oriented(mut img, 4)
+    assert img.orient_w == 3 && img.orient_h == 2
+    assert img.orient_pixels[0] == 0xFF00_0003
+    assert img.orient_pixels[2] == 0xFF00_0001
+
+    ensure_oriented(mut img, 5)
+    assert img.orient_w == 2 && img.orient_h == 3
+    assert img.orient_pixels[0] == 0xFF00_0006
+    assert img.orient_pixels[5] == 0xFF00_0001
+
+    ensure_oriented(mut img, 6)
+    assert img.orient_w == 3 && img.orient_h == 2
+    assert img.orient_pixels[0] == 0xFF00_0004
+    assert img.orient_pixels[3] == 0xFF00_0001
+
+    ensure_oriented(mut img, 7)
+    assert img.orient_w == 2 && img.orient_h == 3
+    assert img.orient_pixels[0] == 0xFF00_0001
+    assert img.orient_pixels[1] == 0xFF00_0004
+    assert img.orient_pixels[2] == 0xFF00_0002
+
+    let inv: [i32; 8] = [0, 3, 2, 1, 4, 5, 6, 7]
+    for t in 1i32..8 {
+        ensure_oriented(mut img, t)
+        let second = DecodedImage {
+            orig_w: img.orient_w,
+            orig_h: img.orient_h,
+            w: img.orient_w,
+            h: img.orient_h,
+            pixels: img.orient_pixels.clone(),
+            fmt: .Xrgb8888,
+        }
+        ensure_oriented(mut second, inv[t.to_u64()])
+        assert second.orient_w == 3 && second.orient_h == 2
+        for i in 0u64..6 {
+            assert second.orient_pixels[i] == base[i]
+        }
+    }
+
+    ensure_oriented(mut img, 0)
+    assert img.orient_key == 0 && img.orient_pixels.len() == 0
+}
+
+test "d4 ensure_oriented blocked 32x32 tile boundaries and partial edges" {
+    let sw: u32 = 67
+    let sh: u32 = 41
+    let n: u64 = sw.to_u64() * sh.to_u64()
+    let base = Vec.filled<u32>(n, 0)
+    for y in 0u64..sh.to_u64() {
+        for x in 0u64..sw.to_u64() {
+            base[y * sw.to_u64() + x] = 0xFF00_0000 | ((y.to_u32() & 0xFF) << 16) | ((x.to_u32() & 0xFF) << 8) | (((x + y * 3).to_u32()) & 0xFF)
+        }
+    }
+    let img = DecodedImage {
+        orig_w: sw,
+        orig_h: sh,
+        w: sw,
+        h: sh,
+        pixels: base.clone(),
+        fmt: .Xrgb8888,
+    }
+    for t in 1i32..8 {
+        ensure_oriented(mut img, t)
+        let swap = (t & 1) == 1
+        let dw: u64 = if swap { sh.to_u64() } else { sw.to_u64() }
+        let dh: u64 = if swap { sw.to_u64() } else { sh.to_u64() }
+        assert img.orient_w == dw.to_u32() && img.orient_h == dh.to_u32()
+        for y in 0u64..sh.to_u64() {
+            for x in 0u64..sw.to_u64() {
+                let (dx, dy) = match t {
+                    1 => (sh.to_u64() - 1 - y, x),
+                    2 => (sw.to_u64() - 1 - x, sh.to_u64() - 1 - y),
+                    3 => (y, sw.to_u64() - 1 - x),
+                    4 => (sw.to_u64() - 1 - x, y),
+                    5 => (sh.to_u64() - 1 - y, sw.to_u64() - 1 - x),
+                    6 => (x, sh.to_u64() - 1 - y),
+                    _ => (y, x),
+                }
+                assert img.orient_pixels[dy * dw + dx] == base[y * sw.to_u64() + x]
+            }
+        }
+    }
+}
+
+test "simd pack_rgba detects alpha at simd and tail positions" {
+    let w: u32 = 35
+    let h: u32 = 3
+    let total: u64 = w.to_u64() * h.to_u64()
+    let positions: [u64; 4] = [0, 31, 96, total - 1]
+    for pos in positions {
+        let rgba = Vec.filled<u8>(total * 4, 255)
+        for i in 0u64..total {
+            rgba[i * 4] = (i & 0xFF).to_u8()
+            rgba[i * 4 + 1] = ((i * 3) & 0xFF).to_u8()
+            rgba[i * 4 + 2] = ((i * 7) & 0xFF).to_u8()
+            rgba[i * 4 + 3] = 255
+        }
+        rgba[pos * 4 + 3] = 254
+        let src_img = image.Image { w, h, pixels: move rgba }
+        let .Ok(png_b) = try image.png_encode(src_img) else {
+            assert false
+            return
+        }
+        let .Ok(dec) = try decode_bytes(png_b.view_of(), 0, 0, "t.png") else {
+            assert false
+            return
+        }
+        assert dec.has_alpha && dec.fmt == .Argb8888
+        let exp_r = (pos & 0xFF).to_u32()
+        let exp_g = ((pos * 3) & 0xFF).to_u32()
+        let exp_b = ((pos * 7) & 0xFF).to_u32()
+        assert dec.pixels[pos] == ((254u32 << 24) | (exp_r << 16) | (exp_g << 8) | exp_b)
+    }
+
+    let opaque_rgba = Vec.filled<u8>(total * 4, 255)
+    for i in 0u64..total {
+        opaque_rgba[i * 4] = 17
+        opaque_rgba[i * 4 + 1] = 34
+        opaque_rgba[i * 4 + 2] = 51
+        opaque_rgba[i * 4 + 3] = 255
+    }
+    let op_img = image.Image { w, h, pixels: move opaque_rgba }
+    let .Ok(op_png) = try image.png_encode(op_img) else {
+        assert false
+        return
+    }
+    let .Ok(op_dec) = try decode_bytes(op_png.view_of(), 0, 0, "op.png") else {
+        assert false
+        return
+    }
+    assert !op_dec.has_alpha && op_dec.fmt == .Xrgb8888
+    assert op_dec.pixels[0] == 0xFF11_2233
+    assert op_dec.pixels[total - 1] == 0xFF11_2233
+}

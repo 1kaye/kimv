@@ -1,0 +1,1213 @@
+namespace kbit.ui
+
+priv fn label_impl(mut ui: Ui, mut px: [u32], id: str, text: str, color: u32, centered: bool) {
+    let sc = ui.scale()
+    let tw = kbit.font.text_width(text, sc)
+    let th = kbit.types.FONT_H * sc
+    let rw: i32 = if ui.stack.len() > 0 {
+        let li = ui.stack.len() - 1
+        let lb = ui.stack[li].bounds
+        let lpad = ui.stack[li].pad
+        let lcx = ui.stack[li].cur_x
+        match ui.stack[li].dir {
+            .VBox => clamp_i64(lb.x.to_i64() + lb.w.to_i64() - lpad.to_i64() - lcx.to_i64(), 0, (std.i32.MAX / 2).to_i64()).to_i32(),
+            .HBox => min_i32(tw, clamp_i64(lb.x.to_i64() + lb.w.to_i64() - lpad.to_i64() - lcx.to_i64(), 0, (std.i32.MAX / 2).to_i64()).to_i32()),
+            .Wrap => min_i32(tw, clamp_i64(lb.w.to_i64() - lpad.to_i64() * 2, 0, (std.i32.MAX / 2).to_i64()).to_i32()),
+        }
+    } else {
+        tw
+    }
+    let r = alloc_rect_px(mut ui, max_i32(rw, 0), th)
+    let dx = if centered && tw < r.w { std.i32.saturating_add(r.x, (r.w - tw) / 2) } else { r.x }
+    let fg = if color != 0 { color } else { ui.theme.text_pri }
+    let _ = u_text_clipped(mut ui, mut px, dx, r.y, r.w, text, fg)
+    let idx = add_node(mut ui, id, text, .Label, r, false)
+    if idx >= 0 {
+        ui.nodes[idx.to_u64()].clipped_label = tw > r.w && r.w > 0
+    }
+}
+
+pub fn Ui.label(mut ui: Ui, mut px: [u32], id: str, text: str, color: u32) {
+    label_impl(mut ui, mut px, id, text, color, false)
+}
+
+pub fn Ui.label_centered(mut ui: Ui, mut px: [u32], id: str, text: str, color: u32) {
+    label_impl(mut ui, mut px, id, text, color, true)
+}
+
+pub fn Ui.badge(mut ui: Ui, mut px: [u32], id: str, text: str, fg: u32, bg: u32, bdr: u32, clickable: bool) -> bool {
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(7)
+    let pad_y = ui.sc_px(2)
+    let tw = kbit.font.text_width(text, sc)
+    let r = alloc_rect_px(mut ui, tw + pad_x * 2, kbit.types.FONT_H * sc + pad_y * 2)
+    let a = interact(mut ui, id, text, .Badge, r, clickable, true, true)
+    let bg_c = if a.hovered {
+        ui.theme.pill_hover
+    } else if bg != 0 {
+        bg
+    } else {
+        ui.theme.pill_bg
+    }
+    let bdr_c = if a.focused {
+        ui.theme.accent
+    } else if bdr != 0 {
+        bdr
+    } else {
+        ui.theme.pill_bdr
+    }
+    let fg_c = if fg != 0 { fg } else { ui.theme.text_pri }
+    u_rect(mut ui, mut px, r, bg_c)
+    u_rect_outline(mut ui, mut px, r, bdr_c, sc)
+    let _ = u_text_clipped(mut ui, mut px, std.i32.saturating_add(r.x, pad_x), std.i32.saturating_add(r.y, pad_y), max_i32(r.w - pad_x * 2, 0), text, fg_c)
+    if a.node_idx >= 0 {
+        ui.nodes[a.node_idx.to_u64()].clipped_label = tw > r.w - pad_x * 2
+    }
+    a.activated
+}
+
+pub fn Ui.button(mut ui: Ui, mut px: [u32], id: str, label: str, style: kbit.types.BtnStyle) -> bool {
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(10)
+    let pad_y = ui.sc_px(4)
+    let tw = kbit.font.text_width(label, sc)
+    let r = alloc_rect_px(mut ui, tw + pad_x * 2, kbit.types.FONT_H * sc + pad_y * 2)
+    let dis = style is .Disabled
+    let a = interact(mut ui, id, label, .Button, r, !dis, true, true)
+
+    if px.len() > 0 || ui.pop_rec_depth > 0 {
+        let bg: u32 = 0
+        let fg: u32 = 0
+        let bdr: u32 = 0
+        match style {
+            .Disabled => {
+                bg = ui.theme.btn_dis_bg
+                fg = ui.theme.btn_dis_fg
+                bdr = ui.theme.hairline
+            },
+            .Primary | .Active => {
+                let c = if a.hovered { 0xFFFFFF } else { ui.theme.pill_act_bg }
+                bg = c
+                fg = ui.theme.pill_act_fg
+                bdr = c
+            },
+            .Danger => {
+                bg = if a.hovered { 0x2B1111 } else { ui.theme.red_bg }
+                fg = ui.theme.red
+                bdr = ui.theme.red_bdr
+            },
+            .Ghost => {
+                let b = if a.hovered { ui.theme.hover_bg } else { ui.theme.bg }
+                bg = b
+                fg = ui.theme.text_pri
+                bdr = if a.hovered { ui.theme.pill_bdr } else { b }
+            },
+            .Normal => {
+                bg = if a.hovered { ui.theme.pill_hover } else { ui.theme.pill_bg }
+                fg = ui.theme.text_pri
+                bdr = ui.theme.pill_bdr
+            },
+        }
+        if a.focused {
+            bdr = ui.theme.accent
+        }
+        u_rect(mut ui, mut px, r, bg)
+        u_rect_outline(mut ui, mut px, r, bdr, sc)
+        let _ = u_text_clipped(mut ui, mut px, std.i32.saturating_add(r.x, pad_x), std.i32.saturating_add(r.y, pad_y), max_i32(r.w - pad_x * 2, 0), label, fg)
+    }
+    if a.node_idx >= 0 {
+        let clipped = tw > r.w - pad_x * 2
+        if dis || clipped {
+            let ni = a.node_idx.to_u64()
+            ui.nodes[ni].disabled = dis
+            ui.nodes[ni].clipped_label = clipped
+        }
+    }
+    a.activated
+}
+
+priv fn draw_choice_control(
+    mut ui: Ui,
+    mut px: [u32],
+    id: str,
+    label: str,
+    kind: kbit.types.WidgetKind,
+    cw_log: i32,
+    on: bool,
+    val_span: kbit.types.StrSpan,
+) -> InteractResult {
+    let sc = ui.scale()
+    let cw = ui.sc_px(cw_log)
+    let gap = ui.sc_px(8)
+    let tw = kbit.font.text_width(label, sc)
+    let r = alloc_rect_px(mut ui, cw + if tw > 0 { gap + tw } else { 0 }, kbit.types.FONT_H * sc + ui.sc_px(4))
+    let a = interact(mut ui, id, label, kind, r, true, true, true)
+    let active_on = if a.activated && !(kind is .Radio) { !on } else { on }
+    let sh = ui.sc_px(16)
+    match kind {
+        .Toggle => {
+            let trk = kbit.types.Rect.new(r.x, std.i32.saturating_add(r.y, (r.h - sh) / 2), cw, sh)
+            u_rect(mut ui, mut px, trk, if active_on { ui.theme.green_bg } else { ui.theme.pill_bg })
+            let tbdr = if a.focused { ui.theme.accent } else if active_on { ui.theme.green } else { ui.theme.pill_bdr }
+            u_rect_outline(mut ui, mut px, trk, tbdr, sc)
+            let kb = max_i32(sh - sc * 4, sc * 2)
+            let kx = if active_on { trk.x + trk.w - kb - sc * 2 } else { trk.x + sc * 2 }
+            u_rect(mut ui, mut px, kbit.types.Rect.new(kx, trk.y + sc * 2, kb, kb), if active_on { ui.theme.green } else { ui.theme.text_sec })
+        },
+        .Checkbox => {
+            let b = kbit.types.Rect.new(r.x, std.i32.saturating_add(r.y, (r.h - cw) / 2), cw, cw)
+            u_rect(mut ui, mut px, b, if active_on { ui.theme.pill_act_bg } else { ui.theme.input_bg })
+            let cbdr = if a.focused { ui.theme.accent } else if active_on { ui.theme.pill_act_bg } else { ui.theme.input_bdr }
+            u_rect_outline(mut ui, mut px, b, cbdr, sc)
+            if active_on {
+                u_rect(mut ui, mut px, kbit.types.Rect.new(b.x + sc * 3, b.y + sc * 3, cw - sc * 6, cw - sc * 6), ui.theme.pill_act_fg)
+            }
+        },
+        _ => {
+            let rad = cw / 2
+            let cx = std.i32.saturating_add(r.x, rad)
+            let cy = std.i32.saturating_add(r.y, r.h / 2)
+            let rbdr = if a.focused { ui.theme.accent } else if active_on || a.activated { ui.theme.pill_act_bg } else { ui.theme.input_bdr }
+            u_circle(mut ui, mut px, cx, cy, rad, rbdr)
+            u_circle(mut ui, mut px, cx, cy, rad - sc, ui.theme.input_bg)
+            if active_on || a.activated {
+                u_circle(mut ui, mut px, cx, cy, max_i32(rad - sc * 3, 1), ui.theme.pill_act_bg)
+            }
+        },
+    }
+    if tw > 0 {
+        let fg = if a.hovered { ui.theme.accent } else { ui.theme.text_pri }
+        let _ = u_text(mut ui, mut px, std.i32.saturating_add(r.x, cw + gap), std.i32.saturating_add(r.y, (r.h - kbit.types.FONT_H * sc) / 2), label, fg)
+    }
+    if a.node_idx >= 0 {
+        let ni = a.node_idx.to_u64()
+        ui.nodes[ni].active = active_on || ((kind is .Radio) && a.activated)
+        ui.nodes[ni].value = val_span
+    }
+    a
+}
+
+pub fn Ui.toggle(mut ui: Ui, mut px: [u32], id: str, label: str, mut val: bool) -> bool {
+    let was = val
+    let vsp = intern_str(mut ui, if was { "true" } else { "false" }, 8)
+    let a = draw_choice_control(mut ui, mut px, id, label, .Toggle, 30, was, vsp)
+    if a.activated {
+        val = !was
+        if a.node_idx >= 0 {
+            ui.nodes[a.node_idx.to_u64()].value = intern_str(mut ui, if val { "true" } else { "false" }, 8)
+        }
+        return true
+    }
+    false
+}
+
+pub fn Ui.checkbox(mut ui: Ui, mut px: [u32], id: str, label: str, mut val: bool) -> bool {
+    let was = val
+    let vsp = intern_str(mut ui, if was { "true" } else { "false" }, 8)
+    let a = draw_choice_control(mut ui, mut px, id, label, .Checkbox, 14, was, vsp)
+    if a.activated {
+        val = !was
+        if a.node_idx >= 0 {
+            ui.nodes[a.node_idx.to_u64()].value = intern_str(mut ui, if val { "true" } else { "false" }, 8)
+        }
+        return true
+    }
+    false
+}
+
+pub fn Ui.radio(mut ui: Ui, mut px: [u32], id: str, label: str, mut val: u64, option_val: u64) -> bool {
+    let is_on = val == option_val
+    let vs = intern_u64(mut ui, option_val)
+    let a = draw_choice_control(mut ui, mut px, id, label, .Radio, 14, is_on, vs)
+    if a.activated && !is_on {
+        val = option_val
+        return true
+    }
+    false
+}
+
+priv fn draw_stepper_btn(mut ui: Ui, mut px: [u32], r: kbit.types.Rect, sym: str, en: bool, hov: bool, ty: i32) {
+    let sc = ui.scale()
+    let bg = if !en { ui.theme.btn_dis_bg } else if hov { ui.theme.pill_hover } else { ui.theme.pill_bg }
+    let bdr = if en { ui.theme.pill_bdr } else { ui.theme.hairline }
+    let fg = if en { ui.theme.text_pri } else { ui.theme.btn_dis_fg }
+    u_rect(mut ui, mut px, r, bg)
+    u_rect_outline(mut ui, mut px, r, bdr, sc)
+    let _ = u_text(mut ui, mut px, std.i32.saturating_add(r.x, (r.w - kbit.types.FONT_W * sc) / 2), ty, sym, fg)
+}
+
+priv fn stepper_clear_edit(mut ui: Ui) {
+    ui.stepper_edit_id.clear()
+    ui.stepper_edit_buf.clear()
+    ui.stepper_edit_cur = 0
+    ui.stepper_edit_sel = 0
+    ui.stepper_edit_drag = false
+    ui.stepper_edit_drag_moved = false
+}
+
+priv fn stepper_begin_edit(mut ui: Ui, nid: kbit.types.StrSpan, val: i32, select_all: bool) {
+    set_str_span(mut ui.stepper_edit_id, ui.str_arena, nid)
+    ui.stepper_edit_buf.clear()
+    std.text.push_i64(mut ui.stepper_edit_buf, val.to_i64())
+    let clen = ui.stepper_edit_buf.len()
+    ui.stepper_edit_sel = if select_all { 0 } else { clen }
+    ui.stepper_edit_cur = clen
+}
+
+priv fn stepper_commit_edit(mut ui: Ui, mut next_v: i64) {
+    let parsed = (try std.num.parse_i64(ui.stepper_edit_buf)).ok()
+    if parsed is .Some(v) {
+        next_v = v
+    }
+    stepper_clear_edit(mut ui)
+}
+
+priv fn stepper_replace_sel(mut ui: Ui, ins: str, min_v: i32) {
+    let len = ui.stepper_edit_buf.len()
+    let lo = min_u64(min_u64(ui.stepper_edit_cur, ui.stepper_edit_sel), len)
+    let hi = min_u64(max_u64(ui.stepper_edit_cur, ui.stepper_edit_sel), len)
+    let used = lo + (len - hi)
+    let room = if used < 11 { 11 - used } else { 0 }
+    let take = min_u64(ins.len(), room)
+    let take_c = if take < ins.len() { ins.floor_char_boundary(take) } else { take }
+
+    ui.scratch_str.clear()
+    let head: view str = ui.stepper_edit_buf[0..lo]
+    let mid: view str = ins[0..take_c]
+    let tail: view str = ui.stepper_edit_buf[hi..len]
+    ui.scratch_str.push(head)
+    ui.scratch_str.push(mid)
+    ui.scratch_str.push(tail)
+    for i in 0..ui.scratch_str.len() {
+        let b = ui.scratch_str.byte(i)
+        if !(is_ascii_digit(b) || (i == 0 && b == '-' && min_v < 0)) {
+            return
+        }
+    }
+    ui.stepper_edit_buf.clear()
+    ui.stepper_edit_buf.push(ui.scratch_str)
+    let npos = lo + take_c
+    ui.stepper_edit_cur = npos
+    ui.stepper_edit_sel = npos
+}
+
+priv fn stepper_handle_mouse(
+    mut ui: Ui,
+    nid: kbit.types.StrSpan,
+    dec_id: kbit.types.StrSpan,
+    inc_id: kbit.types.StrSpan,
+    r_val: kbit.types.Rect,
+    sc: i32,
+    val: i32,
+    step: i32,
+    can_dec: bool,
+    can_inc: bool,
+    hov_ctrl: bool,
+    hov_dec: bool,
+    hov_inc: bool,
+    hov_val: bool,
+    mut foc: bool,
+    mut editing: bool,
+    mut next_v: i64,
+) {
+    if ui.mouse_pressed_l && hov_ctrl {
+        set_focus_span(mut ui, nid)
+        foc = true
+        if hov_dec || hov_inc {
+            if editing {
+                stepper_commit_edit(mut ui, mut next_v)
+                editing = false
+            }
+            let aid = if hov_dec { dec_id } else { inc_id }
+            next_v += if hov_dec { 0 - step.to_i64() } else { step.to_i64() }
+            set_str_span(mut ui.active_id, ui.str_arena, aid)
+            set_str_span(mut ui.stepper_rep_id, ui.str_arena, aid)
+            ui.stepper_rep_next_ms = std.i64.saturating_add(ui.now_ms, 400)
+            schedule_timer(mut ui, 400)
+        } else if hov_val && nid.len > 0 {
+            let was_editing = editing
+            if !was_editing {
+                stepper_begin_edit(mut ui, nid, val, true)
+                editing = true
+            } else if ui.click_count >= 2 {
+                ui.stepper_edit_sel = 0
+                ui.stepper_edit_cur = ui.stepper_edit_buf.len()
+            } else {
+                let vtw = kbit.font.text_width(ui.stepper_edit_buf, sc)
+                let tx0 = if vtw < r_val.w { r_val.x + (r_val.w - vtw) / 2 } else { r_val.x }
+                let pos = kbit.font.byte_for_x(ui.stepper_edit_buf, ui.mouse_x - tx0, sc).to_u64()
+                ui.stepper_edit_cur = pos
+                ui.stepper_edit_sel = pos
+            }
+            ui.stepper_edit_drag = ui.click_count < 2
+            ui.stepper_edit_drag_moved = was_editing
+            ui.stepper_edit_drag_x0 = ui.mouse_x
+            ui.wants_redraw_flag = true
+        }
+    } else if ui.mouse_pressed_l && editing {
+        stepper_commit_edit(mut ui, mut next_v)
+        editing = false
+        ui.wants_redraw_flag = true
+    } else if editing && ui.stepper_edit_drag {
+        if ui.mouse_down_l {
+            let dx = std.i32.abs(std.i32.saturating_sub(ui.mouse_x, ui.stepper_edit_drag_x0))
+            if ui.stepper_edit_drag_moved || dx >= max_i32(sc * 2, 2) {
+                let vtw = kbit.font.text_width(ui.stepper_edit_buf, sc)
+                let tx0 = if vtw < r_val.w { r_val.x + (r_val.w - vtw) / 2 } else { r_val.x }
+                if !ui.stepper_edit_drag_moved {
+                    ui.stepper_edit_drag_moved = true
+                    let anchor = kbit.font.byte_for_x(ui.stepper_edit_buf, ui.stepper_edit_drag_x0 - tx0, sc).to_u64()
+                    ui.stepper_edit_sel = anchor
+                }
+                let pos = kbit.font.byte_for_x(ui.stepper_edit_buf, ui.mouse_x - tx0, sc).to_u64()
+                ui.stepper_edit_cur = pos
+                ui.wants_redraw_flag = true
+            }
+        } else {
+            ui.stepper_edit_drag = false
+        }
+    } else if ui.mouse_down_l && ui.active_id.len() > 0 {
+        let dir: i64 = if can_dec && hov_dec && span_eq_str(ui.str_arena, dec_id, ui.active_id) && span_eq_str(ui.str_arena, dec_id, ui.stepper_rep_id) {
+            -1
+        } else if can_inc && hov_inc && span_eq_str(ui.str_arena, inc_id, ui.active_id) && span_eq_str(ui.str_arena, inc_id, ui.stepper_rep_id) {
+            1
+        } else {
+            0
+        }
+        if dir != 0 {
+            if ui.now_ms >= ui.stepper_rep_next_ms {
+                next_v += dir * step.to_i64()
+                ui.stepper_rep_next_ms = std.i64.saturating_add(ui.now_ms, 80)
+                ui.wants_redraw_flag = true
+            }
+            let rem = std.i64.saturating_sub(ui.stepper_rep_next_ms, ui.now_ms)
+            schedule_timer(mut ui, clamp_i64(rem, 1, 1000).to_i32())
+        }
+    } else if ui.mouse_released_l && (span_eq_str(ui.str_arena, dec_id, ui.stepper_rep_id) || span_eq_str(ui.str_arena, inc_id, ui.stepper_rep_id)) {
+        ui.stepper_rep_id.clear()
+        ui.stepper_rep_next_ms = 0
+    }
+}
+
+priv fn stepper_handle_key(
+    mut ui: Ui,
+    nid: kbit.types.StrSpan,
+    val: i32,
+    min_v: i32,
+    max_v: i32,
+    step: i32,
+    mut editing: bool,
+    mut next_v: i64,
+) {
+    let k = ui.key_sym
+    let ctrl_mod = (ui.key_mods & kbit.types.MOD_CTRL) != 0
+    let shift_mod = (ui.key_mods & kbit.types.MOD_SHIFT) != 0
+    let has_utf8 = ui.key_utf8.len() > 0
+    let u0: u8 = if has_utf8 { ui.key_utf8.byte(0) } else { 0 }
+    let k_0: u32 = '0'
+    let k_9: u32 = '9'
+    let k_a: u32 = 'a'
+    let k_plus: u32 = '+'
+    let k_minus: u32 = '-'
+    let digit_opt: Option<u8> = if ctrl_mod {
+        .None
+    } else if has_utf8 && is_ascii_digit(u0) {
+        .Some(u0)
+    } else if k >= k_0 && k <= k_9 {
+        .Some(k.to_u8())
+    } else if k >= 0xFFB0 && k <= 0xFFB9 {
+        .Some('0' + (k - 0xFFB0).to_u8())
+    } else {
+        .None
+    }
+    let is_minus = !ctrl_mod && min_v < 0 && ((has_utf8 && u0 == '-') || k == k_minus)
+    let handled = true
+
+    if ctrl_mod && ascii_lower(k) == k_a && nid.len > 0 {
+        if !editing {
+            stepper_begin_edit(mut ui, nid, val, true)
+            editing = true
+        } else {
+            ui.stepper_edit_sel = 0
+            ui.stepper_edit_cur = ui.stepper_edit_buf.len()
+        }
+    } else if digit_opt is .Some(d) && nid.len > 0 {
+        if !editing {
+            stepper_begin_edit(mut ui, nid, val, true)
+            editing = true
+        }
+        let ds: str = ""
+        std.text.push_u64(mut ds, (d - '0').to_u64())
+        stepper_replace_sel(mut ui, ds, min_v)
+    } else if editing && is_minus {
+        let blen = ui.stepper_edit_buf.len()
+        let lo = min_u64(min_u64(ui.stepper_edit_cur, ui.stepper_edit_sel), blen)
+        if lo == 0 {
+            stepper_replace_sel(mut ui, "-", min_v)
+        }
+    } else if (k == kbit.types.KEY_BACKSPACE || k == kbit.types.KEY_DELETE) && nid.len > 0 {
+        if !editing {
+            stepper_begin_edit(mut ui, nid, val, false)
+            editing = true
+        }
+        let blen = ui.stepper_edit_buf.len()
+        let cur = min_u64(ui.stepper_edit_cur, blen)
+        let sel = min_u64(ui.stepper_edit_sel, blen)
+        if cur != sel {
+            stepper_replace_sel(mut ui, "", min_v)
+        } else if k == kbit.types.KEY_BACKSPACE && cur > 0 {
+            ui.stepper_edit_sel = cur - 1
+            stepper_replace_sel(mut ui, "", min_v)
+        } else if k == kbit.types.KEY_DELETE && cur < blen {
+            ui.stepper_edit_sel = cur + 1
+            stepper_replace_sel(mut ui, "", min_v)
+        }
+    } else if editing && kbit.types.is_enter_key(k) {
+        stepper_commit_edit(mut ui, mut next_v)
+        editing = false
+    } else if editing && k == kbit.types.KEY_ESCAPE {
+        stepper_clear_edit(mut ui)
+        editing = false
+    } else if editing && (k == kbit.types.KEY_LEFT || k == kbit.types.KEY_RIGHT || k == kbit.types.KEY_HOME || k == kbit.types.KEY_END) {
+        let blen = ui.stepper_edit_buf.len()
+        let cur = min_u64(ui.stepper_edit_cur, blen)
+        let sel = min_u64(ui.stepper_edit_sel, blen)
+        let np: u64 = if k == kbit.types.KEY_LEFT {
+            if !shift_mod && cur != sel { min_u64(cur, sel) } else if cur > 0 { cur - 1 } else { 0 }
+        } else if k == kbit.types.KEY_RIGHT {
+            if !shift_mod && cur != sel { max_u64(cur, sel) } else { min_u64(cur + 1, blen) }
+        } else if k == kbit.types.KEY_HOME {
+            0
+        } else {
+            blen
+        }
+        ui.stepper_edit_cur = np
+        if !shift_mod {
+            ui.stepper_edit_sel = np
+        }
+    } else if k == kbit.types.KEY_DOWN || (!editing && (k == kbit.types.KEY_LEFT || k == k_minus)) {
+        if editing {
+            stepper_commit_edit(mut ui, mut next_v)
+            editing = false
+        }
+        next_v -= step.to_i64()
+    } else if k == kbit.types.KEY_UP || (!editing && (k == kbit.types.KEY_RIGHT || k == k_plus)) {
+        if editing {
+            stepper_commit_edit(mut ui, mut next_v)
+            editing = false
+        }
+        next_v += step.to_i64()
+    } else if !editing && k == kbit.types.KEY_HOME {
+        next_v = min_v.to_i64()
+    } else if !editing && k == kbit.types.KEY_END {
+        next_v = max_v.to_i64()
+    } else {
+        handled = false
+    }
+    if handled {
+        ui.has_key = false
+        ui.key_consumed = true
+        ui.wants_redraw_flag = true
+    }
+}
+
+priv fn stepper_draw(
+    mut ui: Ui,
+    mut px: [u32],
+    ctrl: kbit.types.Rect,
+    r_dec: kbit.types.Rect,
+    r_val: kbit.types.Rect,
+    r_inc: kbit.types.Rect,
+    disp_sp: kbit.types.StrSpan,
+    dec_id: kbit.types.StrSpan,
+    inc_id: kbit.types.StrSpan,
+    can_dec: bool,
+    can_inc: bool,
+    hov_dec: bool,
+    hov_inc: bool,
+    foc: bool,
+    editing: bool,
+) {
+    let sc = ui.scale()
+    let ty = std.i32.saturating_add(ctrl.y, (ctrl.h - kbit.types.FONT_H * sc) / 2)
+    let disp_len = disp_sp.len.to_u64()
+    let vtw = kbit.font.text_width(span_view_of(ui.str_arena, disp_sp), sc)
+    let tx = if vtw < r_val.w { std.i32.saturating_add(r_val.x, (r_val.w - vtw) / 2) } else { r_val.x }
+    let edit_cur = min_u64(ui.stepper_edit_cur, disp_len)
+    let edit_sel = min_u64(ui.stepper_edit_sel, disp_len)
+
+    u_rect(mut ui, mut px, r_val, ui.theme.input_bg)
+    let vbdr = if editing { ui.theme.input_focus } else { ui.theme.pill_bdr }
+    u_hline(mut ui, mut px, r_val.x, r_val.y, r_val.w, vbdr, sc)
+    u_hline(mut ui, mut px, r_val.x, std.i32.saturating_sub(std.i32.saturating_add(r_val.y, r_val.h), sc), r_val.w, vbdr, sc)
+    let prev = ui.clip(r_val)
+    if editing && edit_cur != edit_sel {
+        let slo = min_u64(edit_cur, edit_sel).to_i32()
+        let shi = max_u64(edit_cur, edit_sel).to_i32()
+        let sx0 = tx + kbit.font.x_for_byte(span_view_of(ui.str_arena, disp_sp), slo, sc)
+        let sx1 = tx + kbit.font.x_for_byte(span_view_of(ui.str_arena, disp_sp), shi, sc)
+        u_rect(mut ui, mut px, kbit.types.Rect.new(sx0, ty, max_i32(sx1 - sx0, sc), kbit.types.FONT_H * sc), ui.theme.pill_act_bg)
+    }
+    let text_col = if editing { ui.theme.accent } else { ui.theme.text_pri }
+    let disp_copy: str = ""
+    disp_copy.push(span_view_of(ui.str_arena, disp_sp))
+    let _ = u_text(mut ui, mut px, tx, ty, disp_copy, text_col)
+    if editing {
+        let cx = tx + kbit.font.x_for_byte(disp_copy, edit_cur.to_i32(), sc)
+        u_vline(mut ui, mut px, cx, ty, kbit.types.FONT_H * sc, ui.theme.accent, max_i32(sc, 1))
+    }
+    ui.unclip(prev)
+
+    let dec_act = can_dec && span_eq_str(ui.str_arena, dec_id, ui.active_id) && ui.mouse_down_l
+    let inc_act = can_inc && span_eq_str(ui.str_arena, inc_id, ui.active_id) && ui.mouse_down_l
+    draw_stepper_btn(mut ui, mut px, r_dec, "-", can_dec, hov_dec || dec_act, ty)
+    draw_stepper_btn(mut ui, mut px, r_inc, "+", can_inc, hov_inc || inc_act, ty)
+    if foc {
+        u_focus_ring(mut ui, mut px, ctrl, ui.theme.accent)
+    }
+}
+
+pub fn Ui.stepper_i(mut ui: Ui, mut px: [u32], id: str, label: str, mut val: i32, min_v: i32, max_v: i32, step_in: i32) -> bool {
+    if max_v < min_v {
+        return false
+    }
+    let step = if step_in <= 0 { 1 } else { step_in }
+    val = clamp_i32(val, min_v, max_v)
+    let old_val = val
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(8)
+    let h = kbit.types.FONT_H * sc + ui.sc_px(8)
+    let btn_w = h
+    let min_sp = intern_i32(mut ui, min_v)
+    let max_sp = intern_i32(mut ui, max_v)
+    let w1 = kbit.font.text_width(span_view_of(ui.str_arena, min_sp), sc)
+    let w2 = kbit.font.text_width(span_view_of(ui.str_arena, max_sp), sc)
+    let vi = max_i32(max_i32(w1, w2), kbit.types.FONT_W * sc * 4)
+    let val_w = vi + pad_x * 2
+    let ctrl_w = btn_w * 2 + val_w
+    let (_, ctrl) = alloc_labeled_ctrl(mut ui, mut px, label, ctrl_w, h)
+    if ctrl.w < ctrl_w {
+        btn_w = min_i32(ctrl.w / 3, h)
+        val_w = max_i32(ctrl.w - btn_w * 2, 0)
+    }
+
+    let r_dec = kbit.types.Rect.new(ctrl.x, ctrl.y, btn_w, ctrl.h)
+    let r_val = kbit.types.Rect.new(std.i32.saturating_add(ctrl.x, btn_w), ctrl.y, val_w, ctrl.h)
+    let r_inc = kbit.types.Rect.new(std.i32.saturating_add(r_val.x, val_w), ctrl.y, max_i32(ctrl.w - btn_w - val_w, 0), ctrl.h)
+
+    let nidx = add_node(mut ui, id, label, .Stepper, ctrl, true)
+    let nid = if nidx >= 0 { ui.nodes[nidx.to_u64()].id } else { kbit.types.StrSpan {} }
+    let foc = is_focused_span(ui, nid)
+    let can_dec = val > min_v
+    let can_inc = val < max_v
+    let hov_ctrl = hit_visible(ui, ctrl)
+    let hov_dec = can_dec && hit_visible(ui, r_dec)
+    let hov_inc = can_inc && hit_visible(ui, r_inc)
+    let hov_val = hit_visible(ui, r_val)
+    if hov_dec || hov_inc {
+        ui.cursor_val = .Pointer
+    } else if hov_val {
+        ui.cursor_val = .Text
+    }
+
+    let dec_id = intern_span_suffix(mut ui, nid, 58, ":dec")
+    let inc_id = intern_span_suffix(mut ui, nid, 58, ":inc")
+    let editing = nid.len > 0 && span_eq_str(ui.str_arena, nid, ui.stepper_edit_id)
+    let next_v = val.to_i64()
+
+    stepper_handle_mouse(mut ui, nid, dec_id, inc_id, r_val, sc, val, step, can_dec, can_inc, hov_ctrl, hov_dec, hov_inc, hov_val, mut foc, mut editing, mut next_v)
+
+    if editing && !foc {
+        stepper_commit_edit(mut ui, mut next_v)
+        editing = false
+    }
+    if foc && ui.has_key && (ui.key_mods & (kbit.types.MOD_ALT | kbit.types.MOD_LOGO)) == 0 {
+        stepper_handle_key(mut ui, nid, val, min_v, max_v, step, mut editing, mut next_v)
+    }
+
+    val = clamp_i64(next_v, min_v.to_i64(), max_v.to_i64()).to_i32()
+    let changed = val != old_val
+    let cur_sp = intern_i32(mut ui, val)
+    let disp_sp = if editing {
+        let off = ui.str_arena.len()
+        ui.str_arena.push(ui.stepper_edit_buf)
+        let end = ui.str_arena.len()
+        kbit.types.StrSpan { off: off.to_u32(), len: (end - off).to_u32() }
+    } else {
+        cur_sp
+    }
+    stepper_draw(mut ui, mut px, ctrl, r_dec, r_val, r_inc, disp_sp, dec_id, inc_id, can_dec, can_inc, hov_dec, hov_inc, foc, editing)
+
+    if nidx >= 0 {
+        let ni = nidx.to_u64()
+        ui.nodes[ni].hovered = hov_ctrl
+        ui.nodes[ni].focused = foc
+        ui.nodes[ni].active = changed || editing
+        ui.nodes[ni].value = cur_sp
+    }
+    changed
+}
+
+pub fn Ui.chip(mut ui: Ui, mut px: [u32], id: str, label: str, opts: kbit.types.ChipOpts) -> kbit.types.ChipOutcome {
+    let selected = opts.selected
+    let removable = opts.removable
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(9)
+    let pad_y = ui.sc_px(3)
+    let tw = kbit.font.text_width(label, sc)
+    let cg = if removable { ui.sc_px(6) } else { 0 }
+    let cw = if removable { kbit.types.FONT_W * sc + ui.sc_px(4) } else { 0 }
+    let r = alloc_rect_px(mut ui, pad_x * 2 + tw + cg + cw, kbit.types.FONT_H * sc + pad_y * 2)
+    let rc = if removable {
+        let xw_raw = pad_x + cw
+        let xw = if xw_raw < r.w { xw_raw } else { r.w }
+        kbit.types.Rect.new(std.i32.saturating_sub(std.i32.saturating_add(r.x, r.w), xw), r.y, xw, r.h)
+    } else {
+        kbit.types.RECT_ZERO
+    }
+
+    let nidx = add_node(mut ui, id, label, .Chip, r, true)
+    let nid = if nidx >= 0 { ui.nodes[nidx.to_u64()].id } else { kbit.types.StrSpan {} }
+    let hov = hit_visible(ui, r)
+    let hc = removable && rc.w > 0 && hit_visible(ui, rc)
+    let foc = is_focused_span(ui, nid)
+    let clicked = false
+    let removed = false
+
+    if hov {
+        ui.cursor_val = .Pointer
+        if ui.mouse_pressed_l {
+            if nid.len > 0 {
+                set_focus_span(mut ui, nid)
+                foc = true
+            }
+            if hc {
+                removed = true
+            } else {
+                clicked = true
+            }
+        }
+    }
+    if foc && ui.has_key {
+        let k = ui.key_sym
+        if kbit.types.is_enter_key(k) || k == kbit.types.KEY_SPACE {
+            clicked = true
+            ui.has_key = false
+            ui.key_consumed = true
+        } else if removable && (k == kbit.types.KEY_BACKSPACE || k == kbit.types.KEY_DELETE) {
+            removed = true
+            ui.has_key = false
+            ui.key_consumed = true
+        }
+    }
+
+    let bg = if selected {
+        ui.theme.pill_act_bg
+    } else if hov && !hc {
+        ui.theme.pill_hover
+    } else {
+        ui.theme.pill_bg
+    }
+    let bdr = if foc {
+        ui.theme.accent
+    } else if selected {
+        ui.theme.pill_act_bg
+    } else {
+        ui.theme.pill_bdr
+    }
+    let mlw = r.w - pad_x * 2 - cg - cw
+    let ty = std.i32.saturating_add(r.y, (r.h - kbit.types.FONT_H * sc) / 2)
+    u_rect(mut ui, mut px, r, bg)
+    u_rect_outline(mut ui, mut px, r, bdr, sc)
+    if mlw > 0 {
+        let _ = u_text_clipped(mut ui, mut px, std.i32.saturating_add(r.x, pad_x), ty, mlw, label, if selected { ui.theme.pill_act_fg } else { ui.theme.text_pri })
+    }
+    if removable && rc.w > 0 {
+        if hc {
+            u_rect(
+                mut ui,
+                mut px,
+                kbit.types.Rect.new(rc.x + sc, rc.y + sc, max_i32(rc.w - sc * 2, 0), max_i32(rc.h - sc * 2, 0)),
+                if selected { ui.theme.pill_bdr } else { ui.theme.red_bg },
+            )
+        }
+        let xfg = if hc { ui.theme.red } else if selected { ui.theme.pill_act_fg } else { ui.theme.text_sec }
+        let _ = u_text(mut ui, mut px, std.i32.saturating_add(rc.x, (rc.w - kbit.types.FONT_W * sc) / 2), ty, "x", xfg)
+    }
+    if foc {
+        u_focus_ring(mut ui, mut px, r, ui.theme.accent)
+    }
+    if nidx >= 0 {
+        let ni = nidx.to_u64()
+        ui.nodes[ni].hovered = hov
+        ui.nodes[ni].focused = foc
+        ui.nodes[ni].active = selected || clicked
+        ui.nodes[ni].clipped_label = mlw > 0 && tw > mlw
+        ui.nodes[ni].value = intern_str(mut ui, if selected { "selected" } else { "" }, 16)
+    }
+    kbit.types.ChipOutcome { clicked, removed }
+}
+
+pub fn Ui.accordion(mut ui: Ui, mut px: [u32], id: str, title: str, open_in: bool, body: (mut Ui, mut [u32]) -> () from {}) -> bool {
+    let open = open_in
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(10)
+    let hdr = alloc_rect_px(mut ui, 0, kbit.types.FONT_H * sc + ui.sc_px(10))
+    let a = interact(mut ui, id, title, .Accordion, hdr, true, true, true)
+    if a.activated {
+        open = !open
+        ui.wants_redraw_flag = true
+    }
+    let ty = std.i32.saturating_add(hdr.y, (hdr.h - kbit.types.FONT_H * sc) / 2)
+    let tx = std.i32.saturating_add(hdr.x, pad_x + kbit.types.FONT_W * sc + ui.sc_px(8))
+    let atw = clamp_i64(hdr.x.to_i64() + hdr.w.to_i64() - pad_x.to_i64() - tx.to_i64(), 0, (std.i32.MAX / 2).to_i64()).to_i32()
+    let tw = kbit.font.text_width(title, sc)
+    let hbg = if a.hovered { ui.theme.row_hover } else if open { ui.theme.sub_bg } else { ui.theme.panel_bg }
+    u_rect(mut ui, mut px, hdr, hbg)
+    u_rect_outline(mut ui, mut px, hdr, ui.theme.hairline, sc)
+    if a.focused {
+        u_focus_ring(mut ui, mut px, hdr, ui.theme.accent)
+    }
+    let _ = u_text(mut ui, mut px, std.i32.saturating_add(hdr.x, pad_x), ty, if open { "v" } else { ">" }, if open { ui.theme.accent } else { ui.theme.text_sec })
+    if atw > 0 {
+        let _ = u_text_clipped(mut ui, mut px, tx, ty, atw, title, if a.hovered || open { ui.theme.text_pri } else { ui.theme.text_sec })
+    }
+    if a.node_idx >= 0 {
+        let ni = a.node_idx.to_u64()
+        ui.nodes[ni].active = open
+        ui.nodes[ni].clipped_label = atw > 0 && tw > atw
+        ui.nodes[ni].value = intern_str(mut ui, if open { "open" } else { "closed" }, 16)
+    }
+    if !open || ui.stack.len() >= kbit.types.UI_MAX_STACK {
+        return open
+    }
+    let li = ui.stack.len() - 1
+    let pb = ui.stack[li].bounds
+    let ppad = ui.stack[li].pad
+    let parent_node = ui.stack[li].node_idx
+    let by64 = hdr.y.to_i64() + hdr.h.to_i64()
+    let ah = clamp_i64(pb.y.to_i64() + pb.h.to_i64() - ppad.to_i64() - by64, 0, (std.i32.MAX / 2).to_i64()).to_i32()
+    let ind = ui.sc_px(12)
+    let by = clamp_i64_to_i32(by64)
+    let bw = max_i32(std.i32.saturating_sub(hdr.w, ind), 0)
+    let pad = ui.sc_px(8)
+    let gap = ui.sc_px(6)
+    if push_layout(mut ui, kbit.types.Rect.new(std.i32.saturating_add(hdr.x, ind), by, bw, ah), pad, gap, .VBox, parent_node) {
+        let px_n = px.len()
+        body(mut ui, mut px[0..px_n])
+        if ui.stack_overflow_depth == 0 && ui.stack.len() > 1 {
+            let cli = ui.stack.len() - 1
+            let lbounds = ui.stack[cli].bounds
+            let lcy = ui.stack[cli].cur_y
+            let lpad = ui.stack[cli].pad
+            let lgap = ui.stack[cli].gap
+            pop_layout(mut ui)
+            let uh64 = (lcy.to_i64() - lbounds.y.to_i64()) + lpad.to_i64() - (if lcy > std.i32.saturating_add(lbounds.y, lpad) { lgap.to_i64() } else { 0 })
+            let uh = clamp_i64(uh64, lpad.to_i64() * 2, (std.i32.MAX / 2).to_i64()).to_i32()
+            if lbounds.h > 0 && uh > lbounds.h { uh = lbounds.h }
+            if uh > 0 {
+                let hairline = ui.theme.hairline
+                u_vline(mut ui, mut px, lbounds.x, lbounds.y, uh, hairline, sc)
+                u_hline(mut ui, mut px, lbounds.x, std.i32.saturating_sub(std.i32.saturating_add(lbounds.y, uh), sc), lbounds.w, hairline, sc)
+            }
+            if ui.stack.len() > 0 {
+                let pli = ui.stack.len() - 1
+                if ui.stack[pli].dir is .VBox {
+                    ui.stack[pli].cur_y = std.i32.saturating_add(std.i32.saturating_add(lbounds.y, uh), ui.stack[pli].gap)
+                }
+            }
+        }
+    }
+    open
+}
+
+priv fn draw_choice_strip(mut ui: Ui, mut px: [u32], id: str, labels: [str], mut active_idx: u64, is_tabs: bool) -> bool {
+    if labels.len() == 0 {
+        return false
+    }
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(10)
+    let pad_y = ui.sc_px(4)
+    let gap = ui.sc_px(if is_tabs { 2 } else { 6 })
+    let h = kbit.types.FONT_H * sc + pad_y * 2
+    let total_w: i32 = 0
+    for i in 0..labels.len() {
+        total_w = std.i32.saturating_add(total_w, kbit.font.text_width(labels[i], sc) + pad_x * 2)
+        if i + 1 < labels.len() {
+            total_w = std.i32.saturating_add(total_w, gap)
+        }
+    }
+    let strip = alloc_rect_px(mut ui, total_w, h)
+    let base: str = if id.len() > 0 { id } else if is_tabs { "tab" } else { "pill" }
+    let cx = strip.x
+    let changed = false
+    let count = labels.len()
+
+    for i in 0..count {
+        let lbl = labels[i]
+        let bw = kbit.font.text_width(lbl, sc) + pad_x * 2
+        let r = kbit.types.Rect.new(cx, strip.y, bw, h)
+        cx = std.i32.saturating_add(cx, bw + gap)
+        let iid = intern_id_u64(mut ui, base, 52, "_", i)
+        let lsp = intern_str(mut ui, lbl, kbit.types.UI_LABEL_MAX)
+        let a = interact_spans(mut ui, iid, lsp, if is_tabs { .Tab } else { .Pill }, r, true, true, true)
+        if a.activated && active_idx != i {
+            active_idx = i
+            changed = true
+        }
+        if a.focused && ui.has_key {
+            if ui.key_sym == kbit.types.KEY_RIGHT && i + 1 < count {
+                active_idx = i + 1
+                changed = true
+                let nid = intern_id_u64(mut ui, base, 52, "_", i + 1)
+                set_focus_span(mut ui, nid)
+                ui.has_key = false
+                ui.key_consumed = true
+            } else if ui.key_sym == kbit.types.KEY_LEFT && i > 0 {
+                active_idx = i - 1
+                changed = true
+                let nid = intern_id_u64(mut ui, base, 52, "_", i - 1)
+                set_focus_span(mut ui, nid)
+                ui.has_key = false
+                ui.key_consumed = true
+            }
+        }
+        let sel = active_idx == i
+        if is_tabs {
+            let bg = if sel { ui.theme.row_sel } else if a.hovered { ui.theme.hover_bg } else { ui.theme.bar_bg }
+            u_rect(mut ui, mut px, r, bg)
+            if sel {
+                u_hline(mut ui, mut px, r.x, std.i32.saturating_sub(std.i32.saturating_add(r.y, r.h), sc * 2), r.w, ui.theme.accent, sc * 2)
+            } else if a.focused {
+                u_rect_outline(mut ui, mut px, r, ui.theme.accent, sc)
+            }
+            let fg = if sel { ui.theme.accent } else if a.hovered { ui.theme.text_pri } else { ui.theme.text_sec }
+            let _ = u_text(mut ui, mut px, std.i32.saturating_add(r.x, pad_x), std.i32.saturating_add(r.y, pad_y), lbl, fg)
+        } else {
+            let bg = if sel { ui.theme.pill_act_bg } else if a.hovered { ui.theme.pill_hover } else { ui.theme.pill_bg }
+            let bdr = if a.focused { ui.theme.accent } else if sel { ui.theme.pill_act_bg } else { ui.theme.pill_bdr }
+            u_rect(mut ui, mut px, r, bg)
+            u_rect_outline(mut ui, mut px, r, bdr, sc)
+            let fg = if sel { ui.theme.pill_act_fg } else { ui.theme.text_pri }
+            let _ = u_text(mut ui, mut px, std.i32.saturating_add(r.x, pad_x), std.i32.saturating_add(r.y, pad_y), lbl, fg)
+        }
+        if a.node_idx >= 0 {
+            ui.nodes[a.node_idx.to_u64()].active = sel
+        }
+    }
+    changed
+}
+
+pub fn Ui.tabs(mut ui: Ui, mut px: [u32], id: str, labels: [str], mut active_idx: u64) -> bool {
+    draw_choice_strip(mut ui, mut px, id, labels, mut active_idx, true)
+}
+
+pub fn Ui.pills(mut ui: Ui, mut px: [u32], id: str, labels: [str], mut active_idx: u64) -> bool {
+    draw_choice_strip(mut ui, mut px, id, labels, mut active_idx, false)
+}
+
+pub fn Ui.select(mut ui: Ui, mut px: [u32], id: str, label: str, options: [str], mut idx: u64) -> bool {
+    if options.len() == 0 {
+        return false
+    }
+    let count = options.len()
+    if idx >= count {
+        idx = count - 1
+    }
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(10)
+    let pad_y = ui.sc_px(4)
+    let max_ow: i32 = 0
+    for i in 0..count {
+        let ow = kbit.font.text_width(options[i], sc)
+        if ow > max_ow { max_ow = ow }
+    }
+    let (_, box_r) = alloc_labeled_ctrl(mut ui, mut px, label, max_ow + kbit.types.FONT_W * sc * 4 + pad_x * 2, kbit.types.FONT_H * sc + pad_y * 2)
+    let a = interact(mut ui, id, label, .Select, box_r, true, true, true)
+    let changed = false
+    if a.activated {
+        idx = (idx + 1) % count
+        changed = true
+    } else if a.focused && ui.has_key && (ui.key_sym == kbit.types.KEY_RIGHT || ui.key_sym == kbit.types.KEY_LEFT) {
+        idx = if ui.key_sym == kbit.types.KEY_RIGHT { (idx + 1) % count } else { (idx + count - 1) % count }
+        changed = true
+        ui.has_key = false
+        ui.key_consumed = true
+    }
+    let cur = options[idx]
+    let ty = std.i32.saturating_add(box_r.y, (box_r.h - kbit.types.FONT_H * sc) / 2)
+    let rx = std.i32.saturating_sub(std.i32.saturating_add(box_r.x, box_r.w), pad_x + kbit.types.FONT_W * sc)
+    let ox0 = std.i32.saturating_add(box_r.x, pad_x + kbit.types.FONT_W * sc * 2)
+    let ow = rx - ox0 - kbit.types.FONT_W * sc
+    let tw = kbit.font.text_width(cur, sc)
+    u_rect(mut ui, mut px, box_r, if a.hovered { ui.theme.pill_hover } else { ui.theme.pill_bg })
+    u_rect_outline(mut ui, mut px, box_r, if a.focused { ui.theme.accent } else { ui.theme.pill_bdr }, sc)
+    let _ = u_text(mut ui, mut px, std.i32.saturating_add(box_r.x, pad_x), ty, "<", ui.theme.text_sec)
+    let _ = u_text(mut ui, mut px, rx, ty, ">", ui.theme.text_sec)
+    if ow > 0 {
+        let tx = if tw < ow { ox0 + (ow - tw) / 2 } else { ox0 }
+        let _ = u_text_clipped(mut ui, mut px, tx, ty, ow, cur, ui.theme.text_pri)
+    }
+    if a.node_idx >= 0 {
+        let ni = a.node_idx.to_u64()
+        ui.nodes[ni].active = changed
+        ui.nodes[ni].clipped_label = ow > 0 && tw > ow
+        ui.nodes[ni].value = intern_str(mut ui, cur, kbit.types.UI_LABEL_MAX)
+    }
+    changed
+}
+
+pub fn Ui.kv_row(mut ui: Ui, mut px: [u32], id: str, key: str, val: str, val_color: u32, clickable: bool) -> bool {
+    let sc = ui.scale()
+    let pad_x = ui.sc_px(8)
+    let r = alloc_rect_px(mut ui, 0, kbit.types.FONT_H * sc + ui.sc_px(8))
+    let a = interact(mut ui, id, key, .KvRow, r, clickable, true, true)
+    let ty = std.i32.saturating_add(r.y, (r.h - kbit.types.FONT_H * sc) / 2)
+    let iw = max_i32(r.w - pad_x * 2, 0)
+    let gap = ui.sc_px(12)
+    let kw = kbit.font.text_width(key, sc)
+    let vw = kbit.font.text_width(val, sc)
+    let mvw = if iw > gap { iw - gap } else { iw }
+    let uvw = min_i32(vw, mvw)
+    let mkw = iw - uvw - gap
+    if mkw < iw / 3 && kw > 0 {
+        mkw = iw / 3
+        uvw = max_i32(iw - mkw - gap, 0)
+    }
+    let vfg = if val_color != 0 { val_color } else { ui.theme.text_pri }
+    if a.hovered {
+        u_rect(mut ui, mut px, r, ui.theme.row_hover)
+    }
+    if a.focused {
+        u_rect_outline(mut ui, mut px, r, ui.theme.accent, sc)
+    }
+    u_hline(mut ui, mut px, r.x, std.i32.saturating_sub(std.i32.saturating_add(r.y, r.h), sc), r.w, ui.theme.row_sep, sc)
+    if mkw > 0 && key.len() > 0 {
+        let _ = u_text_clipped(mut ui, mut px, std.i32.saturating_add(r.x, pad_x), ty, mkw, key, if a.hovered { ui.theme.text_pri } else { ui.theme.text_sec })
+    }
+    if uvw > 0 && val.len() > 0 {
+        let _ = u_text_clipped(mut ui, mut px, std.i32.saturating_sub(std.i32.saturating_add(r.x, r.w), pad_x + min_i32(vw, uvw)), ty, uvw, val, vfg)
+    }
+    if a.node_idx >= 0 {
+        let ni = a.node_idx.to_u64()
+        ui.nodes[ni].clipped_label = mkw > 0 && kw > mkw
+        ui.nodes[ni].value = intern_str(mut ui, val, kbit.types.UI_LABEL_MAX)
+    }
+    a.activated
+}
+
+priv fn slider_core(
+    mut ui: Ui,
+    mut px: [u32],
+    id: str,
+    label: str,
+    mut norm: f32,
+    val_sp: kbit.types.StrSpan,
+    width_log: i32,
+    step_norm: f32,
+) -> (bool, i32, f32) {
+    let sc = ui.scale()
+    let trk_h = ui.sc_px(18)
+    let lbl_h = if label.len() > 0 { kbit.types.FONT_H * sc + ui.sc_px(4) } else { 0 }
+    let r = alloc_rect_px(mut ui, ui.sc_px(if width_log > 0 { width_log } else { 180 }), lbl_h + trk_h)
+    let thit = kbit.types.Rect.new(r.x, std.i32.saturating_add(r.y, lbl_h), r.w, trk_h)
+    let idx = add_node(mut ui, id, label, .Slider, thit, true)
+    let nid = if idx >= 0 { ui.nodes[idx.to_u64()].id } else { kbit.types.StrSpan {} }
+    let hov = hit_visible(ui, thit)
+    let drag = ui.active_id.len() > 0 && nid.len > 0 && span_eq_str(ui.str_arena, nid, ui.active_id) && ui.mouse_down_l
+    let foc = is_focused_span(ui, nid)
+    let changed = false
+
+    if hov || drag {
+        ui.cursor_val = .EwResize
+    }
+    if hov && ui.mouse_pressed_l {
+        set_str_span(mut ui.active_id, ui.str_arena, nid)
+        set_focus_span(mut ui, nid)
+        drag = true
+        foc = true
+    }
+    if drag && thit.w > 1 {
+        let nf = clamp_f64((ui.mouse_x.to_i64() - thit.x.to_i64()).to_f64() / (thit.w - 1).to_f64(), 0.0, 1.0).to_f32()
+        if std.f32.abs(nf - norm) > 0.000001 {
+            norm = nf
+            changed = true
+        }
+    } else if foc && ui.has_key {
+        let d: f32 = if ui.key_sym == kbit.types.KEY_LEFT {
+            0.0 - step_norm
+        } else if ui.key_sym == kbit.types.KEY_RIGHT {
+            step_norm
+        } else if ui.key_sym == kbit.types.KEY_HOME {
+            0.0 - norm
+        } else if ui.key_sym == kbit.types.KEY_END {
+            1.0 - norm
+        } else {
+            0.0
+        }
+        if d != 0.0 {
+            let nf = clamp_f32(norm + d, 0.0, 1.0)
+            if nf != norm {
+                norm = nf
+                changed = true
+            }
+            ui.has_key = false
+            ui.key_consumed = true
+        }
+    }
+
+    let vw = if lbl_h > 0 { kbit.font.text_width(span_view_of(ui.str_arena, val_sp), sc) } else { 0 }
+    let gap6 = ui.sc_px(6)
+    let bh = ui.sc_px(6)
+    let tw = ui.sc_px(8)
+    let th = ui.sc_px(14)
+    if lbl_h > 0 {
+        let _ = u_text_clipped(mut ui, mut px, r.x, r.y, max_i32(r.w - vw - gap6, 0), label, ui.theme.text_pri)
+        let val_copy: str = ""
+        val_copy.push(span_view_of(ui.str_arena, val_sp))
+        let _ = u_text(mut ui, mut px, std.i32.saturating_sub(std.i32.saturating_add(r.x, r.w), vw), r.y, val_copy, ui.theme.text_sec)
+    }
+    u_progress(mut ui, mut px, kbit.types.Rect.new(thit.x, std.i32.saturating_add(thit.y, (thit.h - bh) / 2), thit.w, bh), norm, ui.theme.track_bg, if hov || drag { ui.theme.accent } else { ui.theme.prog_run })
+    let kx = std.i32.saturating_add(thit.x, ((thit.w - tw).to_f32() * norm + 0.5).to_i32())
+    u_rect(mut ui, mut px, kbit.types.Rect.new(kx, std.i32.saturating_add(thit.y, (thit.h - th) / 2), tw, th), if drag || foc { ui.theme.accent } else { ui.theme.pill_act_bg })
+    if foc {
+        u_rect_outline(mut ui, mut px, thit, ui.theme.input_focus, sc)
+    }
+    if idx >= 0 {
+        let ni = idx.to_u64()
+        ui.nodes[ni].hovered = hov
+        ui.nodes[ni].focused = foc
+        ui.nodes[ni].active = drag
+        ui.nodes[ni].value = val_sp
+    }
+    (changed, idx, norm)
+}
+
+pub fn Ui.slider_f(mut ui: Ui, mut px: [u32], id: str, label: str, mut val: f32, min_v: f32, max_v: f32, width_log: i32) -> bool {
+    if !is_finite_f32(min_v) || !is_finite_f32(max_v) || max_v <= min_v {
+        return false
+    }
+    if !is_finite_f32(val) || val < min_v { val = min_v }
+    if val > max_v { val = max_v }
+    let span = max_v.to_f64() - min_v.to_f64()
+    let norm = ((val.to_f64() - min_v.to_f64()) / span).to_f32()
+    let vsp = intern_f32_2(mut ui, val)
+    let (changed, nidx, new_norm) = slider_core(mut ui, mut px, id, label, mut norm, vsp, width_log, 0.05)
+    if !changed {
+        return false
+    }
+    let nv = clamp_f64(min_v.to_f64() + new_norm.to_f64() * span, min_v.to_f64(), max_v.to_f64()).to_f32()
+    val = nv
+    if nidx >= 0 {
+        ui.nodes[nidx.to_u64()].value = intern_f32_2(mut ui, nv)
+    }
+    true
+}
+
+pub fn Ui.slider_i(mut ui: Ui, mut px: [u32], id: str, label: str, mut val: i32, min_v: i32, max_v: i32, width_log: i32) -> bool {
+    if max_v <= min_v {
+        return false
+    }
+    val = clamp_i32(val, min_v, max_v)
+    let span = (max_v.to_i64() - min_v.to_i64()).to_f64()
+    let norm = ((val.to_i64() - min_v.to_i64()).to_f64() / span).to_f32()
+    let vsp = intern_i32(mut ui, val)
+    let (changed, nidx, new_norm) = slider_core(mut ui, mut px, id, label, mut norm, vsp, width_log, (1.0 / span).to_f32())
+    if !changed {
+        return false
+    }
+    let nv = clamp_i64(min_v.to_i64() + (new_norm.to_f64() * span + 0.5).to_i64(), min_v.to_i64(), max_v.to_i64()).to_i32()
+    let actually = nv != val
+    val = nv
+    if nidx >= 0 {
+        ui.nodes[nidx.to_u64()].value = intern_i32(mut ui, nv)
+    }
+    actually
+}
+
+pub fn Ui.progress(mut ui: Ui, mut px: [u32], id: str, frac: f32, h: i32, fill_rgb: u32, label: str) {
+    let sc = ui.scale()
+    let bh = ui.sc_px(if h > 0 { h } else { 6 })
+    let lh = if label.len() > 0 { kbit.types.FONT_H * sc + ui.sc_px(3) } else { 0 }
+    let r = alloc_rect_px(mut ui, 0, lh + bh)
+    let bar = kbit.types.Rect.new(r.x, std.i32.saturating_add(r.y, lh), r.w, bh)
+    let fill = if fill_rgb != 0 { fill_rgb } else { ui.theme.prog_run }
+    if lh > 0 {
+        let _ = u_text_clipped(mut ui, mut px, r.x, r.y, r.w, label, ui.theme.text_sec)
+    }
+    u_progress(mut ui, mut px, bar, frac, ui.theme.track_bg, fill)
+    let idx = add_node(mut ui, id, label, .Progress, bar, false)
+    if idx >= 0 {
+        let cl: f32 = if !is_finite_f32(frac) || frac < 0.0 { 0.0 } else if frac > 1.0 { 1.0 } else { frac }
+        let pct = (cl * 100.0 + 0.5).to_i32()
+        let off = ui.str_arena.len()
+        std.text.push_i64(mut ui.str_arena, pct.to_i64())
+        ui.str_arena.push("%")
+        let end = ui.str_arena.len()
+        ui.nodes[idx.to_u64()].value = kbit.types.StrSpan { off: off.to_u32(), len: (end - off).to_u32() }
+    }
+}
+
+pub fn Ui.image(mut ui: Ui, mut px: [u32], id: str, src: [u32], img: kbit.types.ImageMeta, w: i32, h: i32, bilinear: bool, alpha: u8) {
+    let w_px = if w > 0 { ui.sc_px(w) } else { 0 }
+    let h_px = if h > 0 { ui.sc_px(h) } else { 0 }
+    let r = alloc_rect_px(mut ui, w_px, h_px)
+    if r.w > 0 && r.h > 0 && img.is_valid_for(src.len()) {
+        if r.w == img.w && r.h == img.h {
+            u_image(mut ui, mut px, r.x, r.y, src, img, alpha)
+        } else {
+            u_image_scaled(mut ui, mut px, r, src, img, bilinear, alpha)
+        }
+    }
+    let _ = add_node(mut ui, id, "", .Custom, r, false)
+}
+
+pub fn Ui.csd_titlebar(mut ui: Ui, mut px: [u32], title: str, maximized: bool) -> kbit.types.CsdAction {
+    let sc = ui.scale()
+    let bar = alloc_rect_px(mut ui, 0, ui.sc_px(28))
+    let bw = ui.sc_px(28)
+    let bh = max_i32(bar.h - sc, 0)
+    let ty = std.i32.saturating_add(bar.y, (bh - kbit.types.FONT_H * sc) / 2)
+    let rc = kbit.types.Rect.new(std.i32.saturating_sub(std.i32.saturating_add(bar.x, bar.w), bw), bar.y, bw, bh)
+    let rx = kbit.types.Rect.new(std.i32.saturating_sub(rc.x, bw), bar.y, bw, bh)
+    let rm = kbit.types.Rect.new(std.i32.saturating_sub(rx.x, bw), bar.y, bw, bh)
+    let rd = kbit.types.Rect.new(bar.x, bar.y, max_i32(rm.x - bar.x, 0), bh)
+
+    let hc = hit_visible(ui, rc)
+    let hx = hit_visible(ui, rx)
+    let hm = hit_visible(ui, rm)
+    let hd = hit_visible(ui, rd)
+    let ml = if maximized { "=" } else { "+" }
+
+    u_rect(mut ui, mut px, bar, ui.theme.bar_bg)
+    u_hline(mut ui, mut px, bar.x, std.i32.saturating_sub(std.i32.saturating_add(bar.y, bar.h), sc), bar.w, ui.theme.hairline, sc)
+    let _ = u_text_clipped(mut ui, mut px, std.i32.saturating_add(bar.x, ui.sc_px(10)), ty, max_i32(rd.w - ui.sc_px(16), 0), title, ui.theme.text_pri)
+    u_rect(mut ui, mut px, rm, if hm { ui.theme.hover_bg } else { ui.theme.bar_bg })
+    let _ = u_text(mut ui, mut px, std.i32.saturating_add(rm.x, (bw - kbit.types.FONT_W * sc) / 2), ty, "-", ui.theme.text_pri)
+    u_rect(mut ui, mut px, rx, if hx { ui.theme.hover_bg } else { ui.theme.bar_bg })
+    let _ = u_text(mut ui, mut px, std.i32.saturating_add(rx.x, (bw - kbit.types.FONT_W * sc) / 2), ty, ml, ui.theme.text_pri)
+    u_rect(mut ui, mut px, rc, if hc { ui.theme.red_bg } else { ui.theme.bar_bg })
+    let _ = u_text(mut ui, mut px, std.i32.saturating_add(rc.x, (bw - kbit.types.FONT_W * sc) / 2), ty, "x", if hc { ui.theme.red } else { ui.theme.text_pri })
+
+    if hc || hx || hm {
+        ui.cursor_val = .Pointer
+    }
+    let _ = add_node(mut ui, "_csd_min", "-", .Button, rm, true)
+    let _ = add_node(mut ui, "_csd_max", ml, .Button, rx, true)
+    let _ = add_node(mut ui, "_csd_close", "x", .Button, rc, true)
+
+    if !ui.mouse_pressed_l {
+        return .None
+    }
+    if hc {
+        .Close
+    } else if hx {
+        .Maximize
+    } else if hm {
+        .Minimize
+    } else if hd {
+        .Move
+    } else {
+        .None
+    }
+}

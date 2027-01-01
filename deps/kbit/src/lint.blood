@@ -1,0 +1,1406 @@
+namespace kbit.lint
+
+const LINT_STACK_SMALL: u64 = 128
+const LINT_STACK_CAP: u64 = 384
+
+@inline(always)
+priv fn clamp_i64_i32(v: i64) -> i32 {
+    if v < std.i32.MIN.to_i64() {
+        std.i32.MIN
+    } else if v > std.i32.MAX.to_i64() {
+        std.i32.MAX
+    } else {
+        v.to_i32()
+    }
+}
+
+priv fn next_pow2_min(n: u64, min_v: u64) -> u64 {
+    let p: u64 = min_v
+    while p < n {
+        p <<= 1
+    }
+    p
+}
+
+priv fn lint_ht_key(hash: u32, idx: u64) -> u64 {
+    (hash.to_u64() << 32) | (idx + 1)
+}
+
+@inline(always)
+priv fn span_view(arena: str, sp: kbit.types.StrSpan) -> view str {
+    let off = sp.off.to_u64()
+    let end = off + sp.len.to_u64()
+    if sp.len == 0 || end > arena.len() {
+        ""
+    } else {
+        arena[off..end]
+    }
+}
+
+@derive(Copy)
+struct LintBox {
+    layer: i32 = 0,
+    idx: u32 = 0,
+    x0: i32 = 0,
+    x1: i32 = 0,
+    y0: i32 = 0,
+    y1: i32 = 0,
+}
+
+@derive(Copy)
+struct LintBox16 {
+    layer: i16 = 0,
+    idx: u16 = 0,
+    x0: i16 = 0,
+    x1: i16 = 0,
+    y0: i16 = 0,
+    y1: i16 = 0,
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn fast_lint_hash(bytes: [u8]) -> u32 {
+    let k1: u64 = 0x517c_c1b7_2722_0a95
+    let k2: u64 = 0xff51_afd7_ed55_8ccd
+    let len = bytes.len()
+    if len <= 8 {
+        let v: u64 = if len >= 4 {
+            let lo = std.bytes.load_u32_le(bytes, 0).to_u64()
+            let hi = std.bytes.load_u32_le(bytes, len - 4).to_u64()
+            (lo | (hi << 32)) ^ (len * k2)
+        } else if len == 0 {
+            0
+        } else {
+            bytes[0].to_u64()
+                | (bytes[len >> 1].to_u64() << 8)
+                | (bytes[len - 1].to_u64() << 16)
+                | (len << 24)
+        }
+        let h: u64 = v * k1
+        h ^= h >> 32
+        return ((h * k2) >> 32).to_u32()
+    }
+    let acc: u64 = len * k1
+    let i: u64 = 0
+    while i + 8 <= len {
+        let w = std.bytes.load_u64_le(bytes, i)
+        acc = (acc ^ w) * k1
+        i += 8
+    }
+    if i < len {
+        let tail = std.bytes.load_u64_le(bytes, len - 8)
+        acc = (acc ^ tail) * k2
+    }
+    acc ^= acc >> 32
+    ((acc * k2) >> 32).to_u32()
+}
+
+@inline(always)
+priv fn bitset_get(bits: [u64], idx: u64) -> bool {
+    let word = idx >> 6
+    if word >= bits.len() {
+        false
+    } else {
+        ((bits[word] >> (idx & 63)) & 1) != 0
+    }
+}
+
+@inline(always)
+priv fn bitset_set(mut bits: [u64], idx: u64) {
+    let word = idx >> 6
+    if word < bits.len() {
+        bits[word] = bits[word] | (1u64 << (idx & 63))
+    }
+}
+
+@cold
+priv fn is_in_scroll_bits(nodes: [kbit.types.Node], in_scroll: [u64], i: u64, parent: i32) -> bool {
+    let ncount = nodes.len()
+    let cur = parent
+    for _ in 0..ncount {
+        if cur < 0 || cur.to_u64() >= ncount {
+            return false
+        }
+        let cu = cur.to_u64()
+        if nodes[cu].kind is .ScrollArea {
+            return true
+        }
+        if cu < i {
+            return bitset_get(in_scroll, cu)
+        }
+        cur = nodes[cu].parent_idx
+    }
+    false
+}
+
+@inline(never)
+priv fn record_issue(
+    mut out: Vec<kbit.types.LintIssue>,
+    max_issues: u64,
+    mut issues: u64,
+    kind: kbit.types.LintKind,
+    id_a: str,
+    id_b: str,
+    detail: str,
+) {
+    issues += 1
+    if max_issues == 0 || out.len() < max_issues {
+        out.push(kbit.types.LintIssue {
+            kind,
+            id_a: id_a.clone(),
+            id_b: id_b.clone(),
+            detail: detail.clone(),
+        })
+    }
+}
+
+@inline(never)
+priv fn record_span_issue(
+    arena: str,
+    mut out: Vec<kbit.types.LintIssue>,
+    max_issues: u64,
+    mut issues: u64,
+    kind: kbit.types.LintKind,
+    sp_a: kbit.types.StrSpan,
+    sp_b: kbit.types.StrSpan,
+    detail: str,
+) {
+    issues += 1
+    if max_issues == 0 || out.len() < max_issues {
+        let id_a: str = if sp_a.len == 0 { "" } else { span_view(arena, sp_a).to_owned() }
+        let id_b: str = if sp_b.len == 0 { "" } else { span_view(arena, sp_b).to_owned() }
+        out.push(kbit.types.LintIssue {
+            kind,
+            id_a,
+            id_b,
+            detail: detail.clone(),
+        })
+    }
+}
+
+priv fn infer_viewport(ui: kbit.ui.Ui) -> (i32, i32) {
+    if ui.cmeta.w > 0 && ui.cmeta.h > 0 {
+        return (ui.cmeta.w, ui.cmeta.h)
+    }
+    let mw: i64 = 0
+    let mh: i64 = 0
+    for i in 0..ui.nodes.len() {
+        let nd = ui.nodes.get_view(i)
+        if nd is .Some(n) {
+            if n.parent_idx < 0 && !(n.kind is .Toast) && !(n.kind is .Modal) {
+                let rx = n.rect.right_i64()
+                let ry = n.rect.bottom_i64()
+                if rx > mw { mw = rx }
+                if ry > mh { mh = ry }
+            }
+        }
+    }
+    let vw = if mw > 0 && mw <= std.i32.MAX.to_i64() { mw.to_i32() } else { 1920 }
+    let vh = if mh > 0 && mh <= std.i32.MAX.to_i64() { mh.to_i32() } else { 1080 }
+    (vw, vh)
+}
+
+@inline(always)
+priv fn cmp_box_x(a: LintBox, b: LintBox) -> bool {
+    a.layer < b.layer || (a.layer == b.layer && a.x0 < b.x0)
+}
+
+@inline(always)
+priv fn cmp_box_y(a: LintBox, b: LintBox) -> bool {
+    a.layer < b.layer || (a.layer == b.layer && a.y0 < b.y0)
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn box16_key(layer: i16, coord: i16) -> u32 {
+    (((layer.to_i32() + 32768).to_u32()) << 16) | ((coord.to_i32() + 32768).to_u32())
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn box16_key_x(b: LintBox16) -> u64 {
+    (box16_key(b.layer, b.x0).to_u64() << 16) | b.idx.to_u64()
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn box16_key_y(b: LintBox16) -> u64 {
+    (box16_key(b.layer, b.y0).to_u64() << 16) | b.idx.to_u64()
+}
+
+@overflow(wrap)
+priv fn sort_boxes_slice(mut boxes: [LintBox], sweep_y: bool) {
+    let n = boxes.len()
+    if n <= 1 {
+        return
+    }
+    if sweep_y {
+        for i in 1..n {
+            let key = boxes[i]
+            let j = i
+            while j > 0 {
+                let prev = boxes[j - 1]
+                if !cmp_box_y(key, prev) {
+                    break
+                }
+                boxes[j] = prev
+                j -= 1
+            }
+            boxes[j] = key
+        }
+    } else {
+        for i in 1..n {
+            let key = boxes[i]
+            let j = i
+            while j > 0 {
+                let prev = boxes[j - 1]
+                if !cmp_box_x(key, prev) {
+                    break
+                }
+                boxes[j] = prev
+                j -= 1
+            }
+            boxes[j] = key
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn sort_boxes16_ins_y(mut boxes: [LintBox16], lo: u64, hi: u64) {
+    let i = lo + 1
+    while i <= hi {
+        let key = boxes[i]
+        let kk = box16_key_y(key)
+        let j = i
+        while j > lo {
+            let prev = boxes[j - 1]
+            if kk >= box16_key_y(prev) {
+                break
+            }
+            boxes[j] = prev
+            j -= 1
+        }
+        boxes[j] = key
+        i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn sort_boxes16_ins_x(mut boxes: [LintBox16], lo: u64, hi: u64) {
+    let i = lo + 1
+    while i <= hi {
+        let key = boxes[i]
+        let kk = box16_key_x(key)
+        let j = i
+        while j > lo {
+            let prev = boxes[j - 1]
+            if kk >= box16_key_x(prev) {
+                break
+            }
+            boxes[j] = prev
+            j -= 1
+        }
+        boxes[j] = key
+        i += 1
+    }
+}
+
+@overflow(wrap)
+@inline(never)
+priv fn sort_boxes16_slice(mut boxes: [LintBox16], sweep_y: bool) {
+    let n = boxes.len()
+    if n <= 1 {
+        return
+    }
+    if n <= 20 {
+        if sweep_y {
+            sort_boxes16_ins_y(mut boxes, 0, n - 1)
+        } else {
+            sort_boxes16_ins_x(mut boxes, 0, n - 1)
+        }
+        return
+    }
+    let st_lo: [u16; 16] = [0; 16]
+    let st_hi: [u16; 16] = [0; 16]
+    let sp: u64 = 1
+    st_lo[0] = 0
+    st_hi[0] = (n - 1).to_u16()
+    if sweep_y {
+        while sp > 0 {
+            sp -= 1
+            let lo = st_lo[sp].to_u64()
+            let hi = st_hi[sp].to_u64()
+            if hi - lo <= 16 {
+                if hi > lo {
+                    sort_boxes16_ins_y(mut boxes, lo, hi)
+                }
+                continue
+            }
+            let mid = lo + ((hi - lo) >> 1)
+            let ka = box16_key_y(boxes[lo])
+            let kb = box16_key_y(boxes[mid])
+            let kc = box16_key_y(boxes[hi])
+            let piv = if (ka < kb) != (ka < kc) {
+                ka
+            } else if (kb < ka) != (kb < kc) {
+                kb
+            } else {
+                kc
+            }
+            let i = lo
+            let j = hi
+            loop {
+                while box16_key_y(boxes[i]) < piv { i += 1 }
+                while box16_key_y(boxes[j]) > piv { j -= 1 }
+                if i >= j {
+                    break
+                }
+                let tmp = boxes[i]
+                boxes[i] = boxes[j]
+                boxes[j] = tmp
+                i += 1
+                j -= 1
+            }
+            let left_len = if j > lo { j - lo } else { 0 }
+            let right_len = if hi > j + 1 { hi - (j + 1) } else { 0 }
+            if left_len >= right_len {
+                if j > lo && sp < 16 {
+                    st_lo[sp] = lo.to_u16()
+                    st_hi[sp] = j.to_u16()
+                    sp += 1
+                }
+                if j + 1 < hi && sp < 16 {
+                    st_lo[sp] = (j + 1).to_u16()
+                    st_hi[sp] = hi.to_u16()
+                    sp += 1
+                }
+            } else {
+                if j + 1 < hi && sp < 16 {
+                    st_lo[sp] = (j + 1).to_u16()
+                    st_hi[sp] = hi.to_u16()
+                    sp += 1
+                }
+                if j > lo && sp < 16 {
+                    st_lo[sp] = lo.to_u16()
+                    st_hi[sp] = j.to_u16()
+                    sp += 1
+                }
+            }
+        }
+    } else {
+        while sp > 0 {
+            sp -= 1
+            let lo = st_lo[sp].to_u64()
+            let hi = st_hi[sp].to_u64()
+            if hi - lo <= 16 {
+                if hi > lo {
+                    sort_boxes16_ins_x(mut boxes, lo, hi)
+                }
+                continue
+            }
+            let mid = lo + ((hi - lo) >> 1)
+            let ka = box16_key_x(boxes[lo])
+            let kb = box16_key_x(boxes[mid])
+            let kc = box16_key_x(boxes[hi])
+            let piv = if (ka < kb) != (ka < kc) {
+                ka
+            } else if (kb < ka) != (kb < kc) {
+                kb
+            } else {
+                kc
+            }
+            let i = lo
+            let j = hi
+            loop {
+                while box16_key_x(boxes[i]) < piv { i += 1 }
+                while box16_key_x(boxes[j]) > piv { j -= 1 }
+                if i >= j {
+                    break
+                }
+                let tmp = boxes[i]
+                boxes[i] = boxes[j]
+                boxes[j] = tmp
+                i += 1
+                j -= 1
+            }
+            let left_len = if j > lo { j - lo } else { 0 }
+            let right_len = if hi > j + 1 { hi - (j + 1) } else { 0 }
+            if left_len >= right_len {
+                if j > lo && sp < 16 {
+                    st_lo[sp] = lo.to_u16()
+                    st_hi[sp] = j.to_u16()
+                    sp += 1
+                }
+                if j + 1 < hi && sp < 16 {
+                    st_lo[sp] = (j + 1).to_u16()
+                    st_hi[sp] = hi.to_u16()
+                    sp += 1
+                }
+            } else {
+                if j + 1 < hi && sp < 16 {
+                    st_lo[sp] = (j + 1).to_u16()
+                    st_hi[sp] = hi.to_u16()
+                    sp += 1
+                }
+                if j > lo && sp < 16 {
+                    st_lo[sp] = lo.to_u16()
+                    st_hi[sp] = j.to_u16()
+                    sp += 1
+                }
+            }
+        }
+    }
+}
+
+priv fn is_ancestor(nodes: [kbit.types.Node], a_idx: u64, b_idx: u64) -> bool {
+    let n = nodes.len()
+    let p = nodes[b_idx].parent_idx
+    for _ in 0..n {
+        if p < 0 || p.to_u64() >= n {
+            return false
+        }
+        if p.to_u64() == a_idx {
+            return true
+        }
+        p = nodes[p.to_u64()].parent_idx
+    }
+    false
+}
+
+priv fn same_scroll_clip(nodes: [kbit.types.Node], a_idx: u64, b_idx: u64) -> bool {
+    let a = nodes[a_idx].clip
+    let b = nodes[b_idx].clip
+    let inter = a.intersect(b)
+    inter.is_empty()
+}
+
+@inline(always)
+priv fn lint_dup_id_stack(nodes: [kbit.types.Node], arena: str, mut out: Vec<kbit.types.LintIssue>, max_issues: u64, mut issues: u64, mut ht: [u64; 1024], i: u64) {
+    let a_id = span_view(arena, nodes[i].id)
+    let h = fast_lint_hash(a_id)
+    let want_hi = h.to_u64() << 32
+    let slot = h.to_u64() & 1023
+    for _ in 0u64..1024 {
+        let e = ht[slot]
+        if e == 0 {
+            ht[slot] = lint_ht_key(h, i)
+            return
+        }
+        if (e & 0xFFFF_FFFF_0000_0000) == want_hi {
+            let prev_i = (e & 0xFFFF_FFFF) - 1
+            let prev_id = span_view(arena, nodes[prev_i].id)
+            if prev_id == a_id {
+                record_issue(mut out, max_issues, mut issues, .DupId, prev_id.to_owned(), a_id.to_owned(), "duplicate interactive widget id")
+                return
+            }
+        }
+        slot = (slot + 1) & 1023
+    }
+}
+
+priv fn lint_dup_id_vec(nodes: [kbit.types.Node], arena: str, mut out: Vec<kbit.types.LintIssue>, max_issues: u64, mut issues: u64, mut ht: Vec<u64>, ht_size: u64, ht_mask: u64, i: u64) {
+    let a_id = span_view(arena, nodes[i].id)
+    let h = fast_lint_hash(a_id)
+    let want_hi = h.to_u64() << 32
+    let slot = h.to_u64() & ht_mask
+    for _ in 0u64..ht_size {
+        let e = ht[slot]
+        if e == 0 {
+            ht[slot] = lint_ht_key(h, i)
+            return
+        }
+        if (e & 0xFFFF_FFFF_0000_0000) == want_hi {
+            let prev_i = (e & 0xFFFF_FFFF) - 1
+            let prev_id = span_view(arena, nodes[prev_i].id)
+            if prev_id == a_id {
+                record_issue(mut out, max_issues, mut issues, .DupId, prev_id.to_owned(), a_id.to_owned(), "duplicate interactive widget id")
+                return
+            }
+        }
+        slot = (slot + 1) & ht_mask
+    }
+}
+
+@cold
+priv fn lint_scan_dups(nodes: [kbit.types.Node], arena: str, ncount: u64, mut out: Vec<kbit.types.LintIssue>, max_issues: u64, mut issues: u64) {
+    if ncount <= 512 {
+        let ht_stack: [u64; 1024] = [0; 1024]
+        for i in 0..ncount {
+            if nodes[i].interactive && nodes[i].rect.w > 0 && nodes[i].rect.h > 0 && nodes[i].id.len > 0 {
+                lint_dup_id_stack(nodes, arena, mut out, max_issues, mut issues, mut ht_stack, i)
+            }
+        }
+        return
+    }
+    let ht_size = next_pow2_min(ncount * 2, 1024)
+    let ht_mask = ht_size - 1
+    let ht_vec: Vec<u64> = Vec.filled(ht_size, 0)
+    for i in 0..ncount {
+        if nodes[i].interactive && nodes[i].rect.w > 0 && nodes[i].rect.h > 0 && nodes[i].id.len > 0 {
+            lint_dup_id_vec(nodes, arena, mut out, max_issues, mut issues, mut ht_vec, ht_size, ht_mask, i)
+        }
+    }
+}
+
+@overflow(wrap)
+@inline(never)
+priv fn lint_sweep_overlaps(
+    nodes: [kbit.types.Node],
+    arena: str,
+    mut bx: [LintBox],
+    sweep_y: bool,
+    sorted_x: bool,
+    sorted_y: bool,
+    mut out: Vec<kbit.types.LintIssue>,
+    max_issues: u64,
+    mut issues: u64,
+) {
+    let nb = bx.len()
+    if nb <= 1 {
+        return
+    }
+    if sweep_y {
+        if !sorted_y { sort_boxes_slice(mut bx, true) }
+        for i in 0..nb {
+            let ba = bx[i]
+            let ai = ba.idx.to_u64()
+            let j = i + 1
+            while j < nb {
+                let bb = bx[j]
+                if bb.layer != ba.layer || bb.y0 >= ba.y1 {
+                    break
+                }
+                if bb.x0 < ba.x1 && bb.x1 > ba.x0 {
+                    let bi = bb.idx.to_u64()
+                    if !is_ancestor(nodes, ai, bi) && !is_ancestor(nodes, bi, ai) && !same_scroll_clip(nodes, ai, bi) {
+                        record_span_issue(arena, mut out, max_issues, mut issues, .Overlap, nodes[ai].id, nodes[bi].id, "interactive widgets overlap")
+                    }
+                }
+                j += 1
+            }
+        }
+    } else {
+        if !sorted_x { sort_boxes_slice(mut bx, false) }
+        for i in 0..nb {
+            let ba = bx[i]
+            let ai = ba.idx.to_u64()
+            let j = i + 1
+            while j < nb {
+                let bb = bx[j]
+                if bb.layer != ba.layer || bb.x0 >= ba.x1 {
+                    break
+                }
+                if bb.y0 < ba.y1 && bb.y1 > ba.y0 {
+                    let bi = bb.idx.to_u64()
+                    if !is_ancestor(nodes, ai, bi) && !is_ancestor(nodes, bi, ai) && !same_scroll_clip(nodes, ai, bi) {
+                        record_span_issue(arena, mut out, max_issues, mut issues, .Overlap, nodes[ai].id, nodes[bi].id, "interactive widgets overlap")
+                    }
+                }
+                j += 1
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+@inline(never)
+priv fn lint_sweep_overlaps16(
+    nodes: [kbit.types.Node],
+    arena: str,
+    mut bx: [LintBox16],
+    sweep_y: bool,
+    sorted_x: bool,
+    sorted_y: bool,
+    mut out: Vec<kbit.types.LintIssue>,
+    max_issues: u64,
+    mut issues: u64,
+) {
+    let nb = bx.len()
+    if nb <= 1 {
+        return
+    }
+    if sweep_y {
+        if !sorted_y { sort_boxes16_slice(mut bx, true) }
+        for i in 0..nb {
+            let ba = bx[i]
+            let j = i + 1
+            while j < nb {
+                let bb = bx[j]
+                if bb.layer != ba.layer || bb.y0 >= ba.y1 {
+                    break
+                }
+                if bb.x0 < ba.x1 && bb.x1 > ba.x0 {
+                    let ai = ba.idx.to_u64()
+                    let bi = bb.idx.to_u64()
+                    if nodes[bi].parent_idx != ba.idx.to_i32() && nodes[ai].parent_idx != bb.idx.to_i32() {
+                        if !is_ancestor(nodes, ai, bi) && !is_ancestor(nodes, bi, ai) && !same_scroll_clip(nodes, ai, bi) {
+                            record_span_issue(arena, mut out, max_issues, mut issues, .Overlap, nodes[ai].id, nodes[bi].id, "interactive widgets overlap")
+                        }
+                    }
+                }
+                j += 1
+            }
+        }
+    } else {
+        if !sorted_x { sort_boxes16_slice(mut bx, false) }
+        for i in 0..nb {
+            let ba = bx[i]
+            let j = i + 1
+            while j < nb {
+                let bb = bx[j]
+                if bb.layer != ba.layer || bb.x0 >= ba.x1 {
+                    break
+                }
+                if bb.y0 < ba.y1 && bb.y1 > ba.y0 {
+                    let ai = ba.idx.to_u64()
+                    let bi = bb.idx.to_u64()
+                    if nodes[bi].parent_idx != ba.idx.to_i32() && nodes[ai].parent_idx != bb.idx.to_i32() {
+                        if !is_ancestor(nodes, ai, bi) && !is_ancestor(nodes, bi, ai) && !same_scroll_clip(nodes, ai, bi) {
+                            record_span_issue(arena, mut out, max_issues, mut issues, .Overlap, nodes[ai].id, nodes[bi].id, "interactive widgets overlap")
+                        }
+                    }
+                }
+                j += 1
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn lint_scan_nodes(
+    nodes: [kbit.types.Node],
+    arena: str,
+    vw: i32,
+    vh: i32,
+    mut in_scroll: [u64],
+    mut boxes: [LintBox],
+    mut out: Vec<kbit.types.LintIssue>,
+    max_issues: u64,
+    mut issues: u64,
+) {
+    let ncount = nodes.len()
+    if boxes.len() < ncount {
+        return
+    }
+    let nb: u64 = 0
+    let sorted_x = true
+    let sorted_y = true
+    let any_scroll = false
+    let sum_w: i64 = 0
+    let sum_h: i64 = 0
+    let min_x: i64 = std.i64.MAX
+    let max_x: i64 = std.i64.MIN
+    let min_y: i64 = std.i64.MAX
+    let max_y: i64 = std.i64.MIN
+    let prev_layer: i32 = std.i32.MIN
+    let prev_x0: i64 = std.i64.MIN
+    let prev_y0: i64 = std.i64.MIN
+    let vw64 = vw.to_i64()
+    let vh64 = vh.to_i64()
+
+    for i in 0..ncount {
+        let kind = nodes[i].kind
+        if kind is .ScrollArea {
+            any_scroll = true
+        }
+        let p = nodes[i].parent_idx
+        let in_scr = if !any_scroll && p < i.to_i32() {
+            false
+        } else if p < 0 || p.to_u64() >= ncount {
+            false
+        } else if p.to_u64() < i {
+            let pu = p.to_u64()
+            (nodes[pu].kind is .ScrollArea) || bitset_get(in_scroll, pu)
+        } else {
+            is_in_scroll_bits(nodes, in_scroll, i, p)
+        }
+        if in_scr {
+            bitset_set(mut in_scroll, i)
+        }
+
+        let r = nodes[i].rect
+        if r.w <= 0 || r.h <= 0 {
+            record_span_issue(arena, mut out, max_issues, mut issues, .ZeroSize, nodes[i].id, kbit.types.StrSpan {}, "widget has zero or negative dimensions")
+            continue
+        }
+
+        let ax0 = r.x.to_i64()
+        let ay0 = r.y.to_i64()
+        let ax1 = ax0 + r.w.to_i64()
+        let ay1 = ay0 + r.h.to_i64()
+
+        if !in_scr {
+            if ax0 < 0 || ay0 < 0 || ax1 > vw64 || ay1 > vh64 {
+                record_span_issue(arena, mut out, max_issues, mut issues, .Oob, nodes[i].id, kbit.types.StrSpan {}, "widget extends outside viewport")
+            } else if p >= 0 && p.to_u64() < ncount && !(kind is .Toast) && !(kind is .Modal) {
+                let pu = p.to_u64()
+                let pr = nodes[pu].rect
+                let px0 = pr.x.to_i64()
+                let py0 = pr.y.to_i64()
+                let px1 = px0 + pr.w.to_i64()
+                let py1 = py0 + pr.h.to_i64()
+                if ax0 < px0 || ay0 < py0 || ax1 > px1 || ay1 > py1 {
+                    record_span_issue(arena, mut out, max_issues, mut issues, .Oob, nodes[i].id, nodes[pu].id, "widget extends outside parent")
+                }
+            }
+        }
+
+        if !nodes[i].interactive {
+            continue
+        }
+
+        if nodes[i].clipped_label {
+            record_span_issue(arena, mut out, max_issues, mut issues, .ClippedLabel, nodes[i].id, kbit.types.StrSpan {}, "interactive widget label is truncated")
+        }
+
+        let layer = nodes[i].layer
+        if prev_layer > layer || (prev_layer == layer && prev_x0 > ax0) {
+            sorted_x = false
+        }
+        if prev_layer > layer || (prev_layer == layer && prev_y0 > ay0) {
+            sorted_y = false
+        }
+        if ax0 < min_x { min_x = ax0 }
+        if ax0 > max_x { max_x = ax0 }
+        if ay0 < min_y { min_y = ay0 }
+        if ay0 > max_y { max_y = ay0 }
+        prev_layer = layer
+        prev_x0 = ax0
+        prev_y0 = ay0
+        sum_w += r.w.to_i64()
+        sum_h += r.h.to_i64()
+
+        boxes[nb] = LintBox {
+            layer,
+            idx: i.to_u32(),
+            x0: r.x,
+            x1: clamp_i64_i32(ax1),
+            y0: r.y,
+            y1: clamp_i64_i32(ay1),
+        }
+        nb += 1
+    }
+
+    if nb > 1 {
+        let span_x = (max_x - min_x + 1).to_f64()
+        let span_y = (max_y - min_y + 1).to_f64()
+        let sweep_y = sum_h.to_f64() * span_x < sum_w.to_f64() * span_y
+        lint_sweep_overlaps(nodes, arena, mut boxes[0..nb], sweep_y, sorted_x, sorted_y, mut out, max_issues, mut issues)
+    }
+}
+
+@overflow(wrap)
+priv fn lint_scan_nodes16(
+    nodes: [kbit.types.Node],
+    arena: str,
+    vw: i32,
+    vh: i32,
+    mut in_scroll: [u64],
+    mut boxes: [LintBox16],
+    mut out: Vec<kbit.types.LintIssue>,
+    max_issues: u64,
+    mut issues: u64,
+) -> bool {
+    let ncount = nodes.len()
+    if boxes.len() < ncount {
+        return false
+    }
+    let nb: u64 = 0
+    let sorted_x = true
+    let sorted_y = true
+    let any_scroll = false
+    let sum_w: i64 = 0
+    let sum_h: i64 = 0
+    let min_x: i64 = std.i64.MAX
+    let max_x: i64 = std.i64.MIN
+    let min_y: i64 = std.i64.MAX
+    let max_y: i64 = std.i64.MIN
+    let prev_layer: i32 = std.i32.MIN
+    let prev_x0: i64 = std.i64.MIN
+    let prev_y0: i64 = std.i64.MIN
+    let vw64 = vw.to_i64()
+    let vh64 = vh.to_i64()
+    let fits16 = true
+
+    for i in 0..ncount {
+        let kind = nodes[i].kind
+        if kind is .ScrollArea {
+            any_scroll = true
+        }
+        let p = nodes[i].parent_idx
+        let in_scr = if !any_scroll && p < i.to_i32() {
+            false
+        } else if p < 0 || p.to_u64() >= ncount {
+            false
+        } else if p.to_u64() < i {
+            let pu = p.to_u64()
+            (nodes[pu].kind is .ScrollArea) || bitset_get(in_scroll, pu)
+        } else {
+            is_in_scroll_bits(nodes, in_scroll, i, p)
+        }
+        if in_scr {
+            bitset_set(mut in_scroll, i)
+        }
+
+        let r = nodes[i].rect
+        if r.w <= 0 || r.h <= 0 {
+            record_span_issue(arena, mut out, max_issues, mut issues, .ZeroSize, nodes[i].id, kbit.types.StrSpan {}, "widget has zero or negative dimensions")
+            continue
+        }
+
+        let ax0 = r.x.to_i64()
+        let ay0 = r.y.to_i64()
+        let ax1 = ax0 + r.w.to_i64()
+        let ay1 = ay0 + r.h.to_i64()
+
+        if !in_scr {
+            if ax0 < 0 || ay0 < 0 || ax1 > vw64 || ay1 > vh64 {
+                record_span_issue(arena, mut out, max_issues, mut issues, .Oob, nodes[i].id, kbit.types.StrSpan {}, "widget extends outside viewport")
+            } else if p >= 0 && p.to_u64() < ncount && !(kind is .Toast) && !(kind is .Modal) {
+                let pu = p.to_u64()
+                let pr = nodes[pu].rect
+                let px0 = pr.x.to_i64()
+                let py0 = pr.y.to_i64()
+                let px1 = px0 + pr.w.to_i64()
+                let py1 = py0 + pr.h.to_i64()
+                if ax0 < px0 || ay0 < py0 || ax1 > px1 || ay1 > py1 {
+                    record_span_issue(arena, mut out, max_issues, mut issues, .Oob, nodes[i].id, nodes[pu].id, "widget extends outside parent")
+                }
+            }
+        }
+
+        if !nodes[i].interactive {
+            continue
+        }
+
+        if nodes[i].clipped_label {
+            record_span_issue(arena, mut out, max_issues, mut issues, .ClippedLabel, nodes[i].id, kbit.types.StrSpan {}, "interactive widget label is truncated")
+        }
+
+        let layer = nodes[i].layer
+        if prev_layer > layer || (prev_layer == layer && prev_x0 > ax0) {
+            sorted_x = false
+        }
+        if prev_layer > layer || (prev_layer == layer && prev_y0 > ay0) {
+            sorted_y = false
+        }
+        if ax0 < min_x { min_x = ax0 }
+        if ax0 > max_x { max_x = ax0 }
+        if ay0 < min_y { min_y = ay0 }
+        if ay0 > max_y { max_y = ay0 }
+        prev_layer = layer
+        prev_x0 = ax0
+        prev_y0 = ay0
+        sum_w += r.w.to_i64()
+        sum_h += r.h.to_i64()
+
+        if layer < -32768 || layer > 32767 || ax0 < -32768 || ax1 > 32767 || ay0 < -32768 || ay1 > 32767 {
+            fits16 = false
+        }
+        if fits16 {
+            boxes[nb] = LintBox16 {
+                layer: layer.to_i16(),
+                idx: i.to_u16(),
+                x0: r.x.to_i16(),
+                x1: ax1.to_i16(),
+                y0: r.y.to_i16(),
+                y1: ay1.to_i16(),
+            }
+        }
+        nb += 1
+    }
+
+    if !fits16 {
+        return false
+    }
+    if nb > 1 {
+        let span_x = (max_x - min_x + 1).to_f64()
+        let span_y = (max_y - min_y + 1).to_f64()
+        let sweep_y = sum_h.to_f64() * span_x < sum_w.to_f64() * span_y
+        lint_sweep_overlaps16(nodes, arena, mut boxes[0..nb], sweep_y, sorted_x, sorted_y, mut out, max_issues, mut issues)
+    }
+    true
+}
+
+@cold
+priv fn lint_sweep_wide_stack(
+    nodes: [kbit.types.Node],
+    arena: str,
+    mut out: Vec<kbit.types.LintIssue>,
+    max_issues: u64,
+    mut issues: u64,
+) {
+    let ncount = nodes.len()
+    let boxes: [LintBox; 384] = [LintBox {}; 384]
+    let nb: u64 = 0
+    let sorted_x = true
+    let sorted_y = true
+    let sum_w: i64 = 0
+    let sum_h: i64 = 0
+    let min_x: i64 = std.i64.MAX
+    let max_x: i64 = std.i64.MIN
+    let min_y: i64 = std.i64.MAX
+    let max_y: i64 = std.i64.MIN
+    let prev_layer: i32 = std.i32.MIN
+    let prev_x0: i64 = std.i64.MIN
+    let prev_y0: i64 = std.i64.MIN
+    for i in 0..ncount {
+        let r = nodes[i].rect
+        if r.w <= 0 || r.h <= 0 || !nodes[i].interactive {
+            continue
+        }
+        let ax0 = r.x.to_i64()
+        let ay0 = r.y.to_i64()
+        let ax1 = ax0 + r.w.to_i64()
+        let ay1 = ay0 + r.h.to_i64()
+        let layer = nodes[i].layer
+        if prev_layer > layer || (prev_layer == layer && prev_x0 > ax0) { sorted_x = false }
+        if prev_layer > layer || (prev_layer == layer && prev_y0 > ay0) { sorted_y = false }
+        if ax0 < min_x { min_x = ax0 }
+        if ax0 > max_x { max_x = ax0 }
+        if ay0 < min_y { min_y = ay0 }
+        if ay0 > max_y { max_y = ay0 }
+        prev_layer = layer
+        prev_x0 = ax0
+        prev_y0 = ay0
+        sum_w += r.w.to_i64()
+        sum_h += r.h.to_i64()
+        boxes[nb] = LintBox {
+            layer,
+            idx: i.to_u32(),
+            x0: r.x,
+            x1: clamp_i64_i32(ax1),
+            y0: r.y,
+            y1: clamp_i64_i32(ay1),
+        }
+        nb += 1
+    }
+    if nb > 1 {
+        let span_x = (max_x - min_x + 1).to_f64()
+        let span_y = (max_y - min_y + 1).to_f64()
+        let sweep_y = sum_h.to_f64() * span_x < sum_w.to_f64() * span_y
+        lint_sweep_overlaps(nodes, arena, mut boxes[0..nb], sweep_y, sorted_x, sorted_y, mut out, max_issues, mut issues)
+    }
+}
+
+@inline(never)
+priv fn lint_scan_small(
+    nodes: [kbit.types.Node],
+    arena: str,
+    vw: i32,
+    vh: i32,
+    mut out: Vec<kbit.types.LintIssue>,
+    max_issues: u64,
+    mut issues: u64,
+) {
+    let in_scroll: [u64; 2] = [0; 2]
+    let boxes: [LintBox16; 128] = [LintBox16 {}; 128]
+    if !lint_scan_nodes16(nodes, arena, vw, vh, mut in_scroll, mut boxes, mut out, max_issues, mut issues) {
+        lint_sweep_wide_stack(nodes, arena, mut out, max_issues, mut issues)
+    }
+}
+
+@inline(never)
+priv fn lint_scan_medium(
+    nodes: [kbit.types.Node],
+    arena: str,
+    vw: i32,
+    vh: i32,
+    mut out: Vec<kbit.types.LintIssue>,
+    max_issues: u64,
+    mut issues: u64,
+) {
+    let in_scroll: [u64; 6] = [0; 6]
+    let boxes: [LintBox16; 384] = [LintBox16 {}; 384]
+    if !lint_scan_nodes16(nodes, arena, vw, vh, mut in_scroll, mut boxes, mut out, max_issues, mut issues) {
+        lint_sweep_wide_stack(nodes, arena, mut out, max_issues, mut issues)
+    }
+}
+
+@cold
+priv fn lint_scan_heap(
+    nodes: [kbit.types.Node],
+    arena: str,
+    vw: i32,
+    vh: i32,
+    mut out: Vec<kbit.types.LintIssue>,
+    max_issues: u64,
+    mut issues: u64,
+) {
+    let ncount = nodes.len()
+    let words = (ncount + 63) / 64
+    let in_scroll: Vec<u64> = Vec.filled(words, 0)
+    let boxes: Vec<LintBox> = Vec.filled(ncount, LintBox {})
+    lint_scan_nodes(nodes, arena, vw, vh, mut in_scroll, mut boxes, mut out, max_issues, mut issues)
+}
+
+pub fn lint_with_viewport(
+    ui: kbit.ui.Ui,
+    vw: i32,
+    vh: i32,
+    _scale: i32,
+    mut out: Vec<kbit.types.LintIssue>,
+    max_issues: u64,
+) -> u64 {
+    out.clear()
+    let issues: u64 = 0
+    if ui.overflowed() {
+        record_issue(mut out, max_issues, mut issues, .Oob, "node_overflow", "", "node buffer overflowed")
+    }
+
+    let nodes = ui.nodes.view_of()
+    let arena = ui.str_arena
+    let ncount = nodes.len()
+    if ncount == 0 {
+        return issues
+    }
+
+    if !(ui.ht_seq != 0 && ui.ht_node_count == ncount && !ui.dup_id_seen) {
+        lint_scan_dups(nodes, arena, ncount, mut out, max_issues, mut issues)
+    }
+
+    if ncount <= LINT_STACK_SMALL {
+        lint_scan_small(nodes, arena, vw, vh, mut out, max_issues, mut issues)
+    } else if ncount <= LINT_STACK_CAP {
+        lint_scan_medium(nodes, arena, vw, vh, mut out, max_issues, mut issues)
+    } else {
+        lint_scan_heap(nodes, arena, vw, vh, mut out, max_issues, mut issues)
+    }
+    issues
+}
+
+pub fn lint_into(ui: kbit.ui.Ui, mut out: Vec<kbit.types.LintIssue>, max_issues: u64) -> u64 {
+    let (vw, vh) = infer_viewport(ui)
+    lint_with_viewport(ui, vw, vh, 1, mut out, max_issues)
+}
+
+pub fn lint(ui: kbit.ui.Ui, max_issues: u64) -> Vec<kbit.types.LintIssue> {
+    let out: Vec<kbit.types.LintIssue> = []
+    let _ = lint_into(ui, mut out, max_issues)
+    out
+}
+
+priv fn draw_dense_scene(mut ui: kbit.ui.Ui, mut px: [u32], count: i32) {
+    ui.col(mut px, "root_dense", 0, 0, 4, 2) { u, p =>
+        let per_row = 10
+        let rows = (count + per_row - 1) / per_row
+        let idx = 0
+        for r in 0..rows {
+            if idx >= count { break }
+            let rid: str = "r_"
+            std.text.push_i64(mut rid, r.to_i64())
+            u.row(mut p, rid, 24, 4) { u, p =>
+                for _c in 0..per_row {
+                    if idx >= count { break }
+                    let bid: str = "btn_"
+                    std.text.push_i64(mut bid, idx.to_i64())
+                    let lbl: str = "B"
+                    std.text.push_i64(mut lbl, idx.to_i64())
+                    let _ = u.button(mut p, bid, lbl, .Normal)
+                    idx += 1
+                }
+            }
+        }
+    }
+}
+
+test "dense button node counts 331 and 337" {
+    let ui = kbit.ui.Ui.new()
+    let empty_px: [u32; 0] = []
+    let meta = kbit.types.CanvasMeta.new(1440, 900, 1440, 1)
+
+    ui.begin(meta, 1000)
+    draw_dense_scene(mut ui, mut empty_px, 300)
+    ui.end(mut empty_px)
+    assert ui.nodes_len() == 331
+
+    ui.begin(meta, 1016)
+    draw_dense_scene(mut ui, mut empty_px, 305)
+    ui.end(mut empty_px)
+    assert ui.nodes_len() == 337
+    let issues = lint(ui, 32)
+    assert issues.len() == 0
+}
+
+test "complex ui scene 93 nodes and lint" {
+    let ui = kbit.ui.Ui.new()
+    let empty_px: [u32; 0] = []
+    let meta = kbit.types.CanvasMeta.new(1440, 900, 1440, 1)
+    let doc16 = kbit.rng.make_ascii_doc(16384)
+    let ta_buf = doc16.clone()
+    let tab: u64 = 0
+    let pill: u64 = 0
+    let radio: u64 = 0
+    let sel_opt: u64 = 0
+    let search: str = "filter query"
+    let tog: [bool; 4] = [true, false, false, false]
+    let chk: [bool; 4] = [false, true, false, false]
+    let slider_f: f32 = 0.42
+    let slider_i: i32 = 50
+    let stepper: i32 = 4
+    let list_st = kbit.types.ScrollState {}
+    let tbl_scroll: i32 = 0
+    let tbl_sx: i32 = 0
+    let tv_scroll: i32 = 0
+    let ta_scroll: i32 = 0
+    let sort: Option<kbit.types.TableSort> = .Some(kbit.types.TableSort {})
+    let pop_open = true
+    let cols: Vec<kbit.types.TableCol> = [
+        kbit.types.TableCol { label: "ID", width: 70.0, min_width: 50.0, resizable: true, sortable: true },
+        kbit.types.TableCol { label: "Name", width: 0.40, min_width: 120.0, resizable: true, sortable: true },
+        kbit.types.TableCol { label: "Status", width: 110.0, min_width: 80.0, resizable: false, sortable: true },
+        kbit.types.TableCol { label: "Latency", width: 0.0, min_width: 80.0, resizable: false, sortable: true },
+    ]
+    let tabs_lbl: [str; 4] = ["Overview", "Metrics", "Logs", "Settings"]
+    let pills_lbl: [str; 3] = ["All", "Active", "Errors"]
+    let opts_lbl: [str; 3] = ["Fast", "Balanced", "Thorough"]
+
+    ui.begin(meta, 1000)
+    let tpri = ui.theme.text_pri
+    let tsec = ui.theme.text_sec
+    let prog_run = ui.theme.prog_run
+    let green = ui.theme.green
+    let green_bg = ui.theme.green_bg
+    let green_bdr = ui.theme.green_bdr
+
+    ui.topbar(mut empty_px, "topbar", 36) { u, p =>
+        u.label(mut p, "title", "kbit benchmark scene", tpri)
+        let _ = u.tabs(mut p, "tabs", tabs_lbl, mut tab)
+        u.spacer_flex(180)
+        let _ = u.text_input(mut p, "search", mut search, 128, "Search...", 120)
+        let _ = u.button(mut p, "btn_pop", "Menu", .Primary)
+    }
+
+    ui.body(mut empty_px, "body", 26, 8, 8) { u, p =>
+        u.split(mut p, "main_split", false, 0.32, 8) { u, p, pane =>
+            if pane == 0 {
+                u.col(mut p, "left_col", 0, 0, 4, 6) { u, p =>
+                    let _ = u.pills(mut p, "pills", pills_lbl, mut pill)
+                    for i in 0..4 {
+                        let tid: str = "tog_"
+                        std.text.push_u64(mut tid, i)
+                        let tlbl: str = "Toggle "
+                        std.text.push_u64(mut tlbl, i)
+                        let tv = tog[i]
+                        if u.toggle(mut p, tid, tlbl, mut tv) { tog[i] = tv }
+                    }
+                    for i in 0..4 {
+                        let cid: str = "chk_"
+                        std.text.push_u64(mut cid, i)
+                        let clbl: str = "Option "
+                        std.text.push_u64(mut clbl, i)
+                        let cv = chk[i]
+                        if u.checkbox(mut p, cid, clbl, mut cv) { chk[i] = cv }
+                    }
+                    u.row(mut p, "rad_row", 24, 8) { u, p =>
+                        let _ = u.radio(mut p, "rad_0", "A", mut radio, 0)
+                        let _ = u.radio(mut p, "rad_1", "B", mut radio, 1)
+                        let _ = u.radio(mut p, "rad_2", "C", mut radio, 2)
+                    }
+                    let _ = u.slider_f(mut p, "sld_f", "Gain", mut slider_f, 0.0, 1.0, 160)
+                    let _ = u.slider_i(mut p, "sld_i", "Limit", mut slider_i, 0, 100, 160)
+                    let _ = u.stepper_i(mut p, "stp_i", "Threads", mut stepper, 1, 16, 1)
+                    let _ = u.select(mut p, "sel_m", "Mode", opts_lbl, mut sel_opt)
+                    u.progress(mut p, "prog", 0.68, 14, prog_run, "68%")
+                    u.divider(mut p)
+                    list_st = u.scroll_list(mut p, "list", list_st, 80, 22, 0) { u, p, i, item =>
+                        let ilbl: str = "List item #"
+                        std.text.push_u64(mut ilbl, i)
+                        u.list_item_text(mut p, item, ilbl, tpri)
+                    }
+                }
+            } else {
+                u.col(mut p, "right_col", 0, 0, 4, 6) { u, p =>
+                    u.row(mut p, "act_row", 26, 6) { u, p =>
+                        for i in 0..8 {
+                            let aid: str = "act_"
+                            std.text.push_u64(mut aid, i)
+                            let albl: str = "Action "
+                            std.text.push_u64(mut albl, i)
+                            let _ = u.button(mut p, aid, albl, if i == 0 { .Primary } else { .Normal })
+                        }
+                    }
+                    u.row(mut p, "chip_row", 24, 6) { u, p =>
+                        for i in 0..10 {
+                            let cid: str = "chp_"
+                            std.text.push_u64(mut cid, i)
+                            let clbl: str = "tag-"
+                            std.text.push_u64(mut clbl, i)
+                            let _ = u.chip(mut p, cid, clbl, kbit.types.ChipOpts { selected: (i % 3) == 0 })
+                        }
+                    }
+                    u.row(mut p, "kv_row_grp", 66, 8) { u, p =>
+                        for c in 0..3 {
+                            let col_id: str = "kvc_"
+                            std.text.push_u64(mut col_id, c)
+                            u.col(mut p, col_id, 280, 0, 2, 2) { u, p =>
+                                for k in 0..3 {
+                                    let kid: str = "kv_"
+                                    std.text.push_u64(mut kid, c)
+                                    kid.push("_")
+                                    std.text.push_u64(mut kid, k)
+                                    let klbl: str = "Metric "
+                                    std.text.push_u64(mut klbl, c)
+                                    let kval: str = ""
+                                    std.text.push_u64(mut kval, (c + 1) * (k + 2))
+                                    kval.push(" ms")
+                                    let _ = u.kv_row(mut p, kid, klbl, kval, tpri, true)
+                                }
+                            }
+                        }
+                    }
+                    let to = u.table(mut p, "tbl", cols.view_of(), tbl_scroll, tbl_sx, 40 * 22, sort, 210) { u, p, mut tb =>
+                        for r in 0..14 {
+                            let _ = u.table_row(mut p, mut tb, r, 22, r == 2) { u, p, row =>
+                                let c0: str = "#"
+                                std.text.push_u64(mut c0, r)
+                                let c1: str = "worker-"
+                                std.text.push_u64(mut c1, r)
+                                let c2 = if r % 3 == 0 { "OK" } else { "RUN" }
+                                let c3: str = "1ms"
+                                u.cell_text(mut p, row.cell(0), c0, tsec)
+                                u.cell_text(mut p, row.cell(1), c1, tpri)
+                                u.cell_text(mut p, row.cell(2), c2, green)
+                                u.cell_text(mut p, row.cell(3), c3, tsec)
+                            }
+                        }
+                    }
+                    to.apply_resize(mut cols)
+                    tbl_scroll = to.scroll_px
+                    tbl_sx = to.scroll_x
+                    sort = to.sort
+                    let _ = u.text_view(mut p, "tv_doc", doc16, 180, mut tv_scroll)
+                    let ta_opts = kbit.types.TextAreaOpts { placeholder: .Some("Notes..."), word_wrap: true }
+                    let _ = u.text_area(mut p, "ta_doc", mut ta_buf, 24576, 180, mut ta_scroll, ta_opts)
+                }
+            }
+        }
+    }
+
+    ui.statusbar(mut empty_px, "status", 26) { u, p =>
+        let _ = u.badge(mut p, "b_ok", "READY", green, green_bg, green_bdr, false)
+        u.label(mut p, "st_msg", "1440x900 headless benchmark", tsec)
+    }
+
+    let pop_anc = kbit.types.Rect.new(1260, 4, 90, 28)
+    let po = ui.popover(mut empty_px, "pop_menu", pop_anc, 180, 120, pop_open) { u, p =>
+        let _ = u.button(mut p, "pop_b1", "Refresh", .Normal)
+        let _ = u.button(mut p, "pop_b2", "Export", .Normal)
+        let _ = u.button(mut p, "pop_b3", "Reset", .Danger)
+    }
+    if po.dismissed { pop_open = false }
+    ui.end(mut empty_px)
+
+    assert ui.nodes_len() == 93
+    assert ui.find_node("btn_pop") is .Some(_)
+    assert ui.find_node("nonexistent_id") is .None
+    let _ = ui.mouse_move(10, 10)
+    let _ = ui.mouse_move(20, 20)
+    let issues = lint(ui, 32)
+    assert issues.len() <= 32
+}
+
+test "lint detects dup_id oob zero_size overlap and node_overflow" {
+    let ui = kbit.ui.Ui.new()
+    ui.cmeta = kbit.types.CanvasMeta.new(200, 100, 200, 1)
+    ui.str_arena.push("azo")
+    let sp_a = kbit.types.StrSpan { off: 0, len: 1 }
+    let sp_z = kbit.types.StrSpan { off: 1, len: 1 }
+    let sp_o = kbit.types.StrSpan { off: 2, len: 1 }
+    ui.nodes.push(kbit.types.Node { id: sp_a, kind: .Button, rect: kbit.types.Rect.new(10, 10, 50, 20), clip: ui.cmeta.clip, parent_idx: -1, interactive: true })
+    ui.nodes.push(kbit.types.Node { id: sp_a, kind: .Button, rect: kbit.types.Rect.new(30, 15, 50, 20), clip: ui.cmeta.clip, parent_idx: -1, interactive: true })
+    ui.nodes.push(kbit.types.Node { id: sp_z, kind: .Button, rect: kbit.types.Rect.new(0, 0, 0, 20), clip: ui.cmeta.clip, parent_idx: -1, interactive: true })
+    ui.nodes.push(kbit.types.Node { id: sp_o, kind: .Button, rect: kbit.types.Rect.new(180, 10, 50, 20), clip: ui.cmeta.clip, parent_idx: -1, interactive: true })
+    ui.node_overflow_count = 1
+    let issues = lint(ui, 32)
+    let saw_dup = false
+    let saw_ov = false
+    let saw_zero = false
+    let saw_oob = false
+    let saw_overflow = false
+    for i in 0..issues.len() {
+        match issues[i].kind {
+            .DupId => { saw_dup = true },
+            .Overlap => { saw_ov = true },
+            .ZeroSize => { saw_zero = true },
+            .Oob => {
+                saw_oob = true
+                if issues[i].id_a == "node_overflow" {
+                    saw_overflow = true
+                }
+            },
+            _ => {},
+        }
+    }
+    assert saw_dup && saw_ov && saw_zero && saw_oob && saw_overflow
+}
+
+test "lint catches duplicate interactive id added via ui.button" {
+    let ui = kbit.ui.Ui.new()
+    let empty_px: [u32; 0] = []
+    let meta = kbit.types.CanvasMeta.new(400, 200, 400, 1)
+    ui.begin(meta, 1000)
+    ui.row(mut empty_px, "r", 32, 8) { u, p =>
+        let _ = u.button(mut p, "same_id", "A", .Normal)
+        let _ = u.button(mut p, "same_id", "B", .Normal)
+    }
+    ui.end(mut empty_px)
+    assert ui.dup_id_seen
+    let issues = lint(ui, 32)
+    let saw_dup = false
+    for i in 0..issues.len() {
+        if issues[i].kind is .DupId {
+            saw_dup = true
+        }
+    }
+    assert saw_dup
+}
+
+test "overlays and extra widgets smoke" {
+    let ui = kbit.ui.Ui.new()
+    let empty_px: [u32; 0] = []
+    let meta = kbit.types.CanvasMeta.new(800, 600, 800, 1)
+    let open_acc = true
+    let dd_idx: u64 = 1
+    let menu_st = kbit.types.MenuState { open: true, ax: 100, ay: 100 }
+    let sa_st = kbit.types.ScrollAreaState {}
+    let ratio: f32 = 0.4
+    let opts: [str; 3] = ["One", "Two", "Three"]
+
+    ui.begin(meta, 500)
+    let mo = ui.modal(mut empty_px, "dlg", "Confirm", 300, 180, true) { u, p =>
+        open_acc = u.accordion(mut p, "acc", "Details", open_acc) { u, p =>
+            u.form_row(mut p, "fr", "Pick", 60) { u, p =>
+                let _ = u.dropdown(mut p, "dd", "", opts, mut dd_idx)
+            }
+        }
+        let so = u.split_drag(mut p, "sp", false, ratio, 0.2, 0.8, 4) { u, p, pane =>
+            if pane == 0 {
+                u.wrap_row(mut p, "wr", 4) { u, p =>
+                    let _ = u.right_button(mut p, "rb", "OK", .Primary)
+                }
+            } else {
+                u.grid(mut p, "gr", 2, 4, 24) { u, p, mut g =>
+                    let r0 = u.grid_cell(mut g, 1)
+                    u.cell_text_right(mut p, r0, "42", 0xFFFFFF)
+                }
+            }
+        }
+        ratio = so.ratio
+        u.canvas(mut p, "cv", 80, 40) { _u, _p, st =>
+            assert st.rect.w == 80 && st.rect.h == 40
+        }
+    }
+    assert mo.open
+    sa_st = ui.scroll_area(mut empty_px, "sa", sa_st, 200, 100, 300, 300) { u, p =>
+        u.scroll_section(mut p, "Items")
+        let _ = u.label_selectable(mut p, "ls", "hello", 0xFFFFFF)
+    }
+    menu_st = ui.context_menu("cm", menu_st, 160) { u =>
+        let _ = u.context_menu_item("Copy", "Ctrl+C", false)
+        u.context_menu_sep()
+        let _ = u.context_menu_item("Delete", "", true)
+    }
+    ui.end(mut empty_px)
+    assert ui.nodes_len() > 0
+}

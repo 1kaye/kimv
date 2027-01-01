@@ -1,0 +1,688 @@
+namespace kimv
+
+@derive(Eq, Copy)
+pub enum KeyMatch {
+    None,
+    Prefix,
+    Exact,
+}
+
+priv const FALLBACK_TOML: str = "# Default configuration for kimv (TOML)\n\n[options]\ndrag_and_drop = true\nfile_dialog = true\nfile_dialog_floating = true\nbrowse_directory = true\n# background = \"000000\"\n# scaling_mode = \"full\"\n# upscaling_method = \"linear\"\n# overlay = false\n"
+
+priv fn truncate_utf8(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes {
+        return s.clone()
+    }
+    let cut = s.floor_char_boundary(max_bytes)
+    let sub: view str = s[0..cut]
+    sub.to_owned()
+}
+
+pub fn parse_background(s: str) -> Option<(BgMode, u32)> {
+    if s == "checks" {
+        .Some((.Checks, 0))
+    } else if kbit.toml.parse_hex_rgb(s) is .Some(rgb) {
+        .Some((.Solid, rgb))
+    } else {
+        .None
+    }
+}
+
+pub fn bind_set(mut cfg: Config, keys: str, cmd: str) {
+    if keys.is_empty() {
+        return
+    }
+    for i in 0..cfg.binds.len() {
+        if cfg.binds[i].keys == keys {
+            if cmd.is_empty() {
+                let _ = cfg.binds.try_remove(i)
+            } else {
+                cfg.binds[i].cmd = cmd.clone()
+            }
+            return
+        }
+    }
+    if !cmd.is_empty() {
+        cfg.binds.push(KeyBind { keys: keys.clone(), cmd: cmd.clone() })
+    }
+}
+
+priv fn bind_insert_default(mut cfg: Config, keys: str, cmd: str) {
+    for i in 0..cfg.binds.len() {
+        if cfg.binds[i].keys == keys {
+            return
+        }
+    }
+    cfg.binds.push(KeyBind { keys: keys.clone(), cmd: cmd.clone() })
+}
+
+pub fn alias_set(mut cfg: Config, name: str, cmd: str) {
+    if name.is_empty() {
+        return
+    }
+    for i in 0..cfg.aliases.len() {
+        if cfg.aliases[i].name == name {
+            if cmd.is_empty() {
+                let _ = cfg.aliases.try_remove(i)
+            } else {
+                cfg.aliases[i].cmd = cmd.clone()
+            }
+            return
+        }
+    }
+    if !cmd.is_empty() {
+        cfg.aliases.push(Alias { name: name.clone(), cmd: cmd.clone() })
+    }
+}
+
+pub fn resolve_alias(cfg: Config, name: str) -> Option<str> {
+    for i in 0..cfg.aliases.len() {
+        if cfg.aliases[i].name == name {
+            return .Some(cfg.aliases[i].cmd.clone())
+        }
+    }
+    .None
+}
+
+priv fn base_config() -> Config {
+    let cfg = Config {}
+    alias_set(mut cfg, "q", "quit")
+    alias_set(mut cfg, "n", "next")
+    alias_set(mut cfg, "p", "prev")
+    alias_set(mut cfg, "g", "goto")
+    alias_set(mut cfg, "z", "zoom")
+    alias_set(mut cfg, "o", "open")
+    alias_set(mut cfg, "ss", "slideshow")
+    alias_set(mut cfg, "bg", "background")
+    cfg
+}
+
+pub fn apply_default_binds(mut cfg: Config) {
+    if cfg.suppress_default_binds {
+        return
+    }
+    bind_insert_default(mut cfg, "q", "quit")
+    bind_insert_default(mut cfg, "<Left>", "prev")
+    bind_insert_default(mut cfg, "<bracketleft>", "prev")
+    bind_insert_default(mut cfg, "<Right>", "next")
+    bind_insert_default(mut cfg, "<bracketright>", "next")
+    bind_insert_default(mut cfg, "gg", "goto 1")
+    bind_insert_default(mut cfg, "<Shift+G>", "goto -1")
+    bind_insert_default(mut cfg, "j", "pan 0 -50")
+    bind_insert_default(mut cfg, "k", "pan 0 50")
+    bind_insert_default(mut cfg, "h", "pan 50 0")
+    bind_insert_default(mut cfg, "l", "pan -50 0")
+    bind_insert_default(mut cfg, "<Up>", "zoom 1")
+    bind_insert_default(mut cfg, "<Shift+plus>", "zoom 1")
+    bind_insert_default(mut cfg, "<plus>", "zoom 1")
+    bind_insert_default(mut cfg, "<equal>", "zoom 1")
+    bind_insert_default(mut cfg, "i", "zoom 1")
+    bind_insert_default(mut cfg, "<Down>", "zoom -1")
+    bind_insert_default(mut cfg, "<minus>", "zoom -1")
+    bind_insert_default(mut cfg, "o", "zoom -1")
+    bind_insert_default(mut cfg, "<Ctrl+r>", "rotate by 90")
+    bind_insert_default(mut cfg, "x", "close")
+    bind_insert_default(mut cfg, "f", "fullscreen")
+    bind_insert_default(mut cfg, "d", "overlay")
+    bind_insert_default(mut cfg, "p", "exec echo \"$$imv_current_file\"")
+    bind_insert_default(mut cfg, "c", "center")
+    bind_insert_default(mut cfg, "s", "scaling next")
+    bind_insert_default(mut cfg, "<Shift+S>", "upscaling next")
+    bind_insert_default(mut cfg, "a", "zoom actual")
+    bind_insert_default(mut cfg, "r", "reset")
+    bind_insert_default(mut cfg, "<period>", "next_frame")
+    bind_insert_default(mut cfg, "<space>", "toggle_playing")
+    bind_insert_default(mut cfg, "t", "slideshow +1")
+    bind_insert_default(mut cfg, "<Shift+T>", "slideshow -1")
+    if cfg.file_dialog {
+        bind_insert_default(mut cfg, "<Ctrl+o>", "open_dialog")
+    }
+}
+
+pub fn default_config() -> Config {
+    let cfg = base_config()
+    apply_default_binds(mut cfg)
+    cfg
+}
+
+priv fn parse_dim_val(val: str) -> Option<i32> {
+    let t = val.trim()
+    if t.is_empty() {
+        return .None
+    }
+    let parsed = (try std.num.parse_i64(t)).ok()
+    match parsed {
+        .Some(v) => {
+            if v > 0 {
+                let hi = MAX_WIN_DIM.to_i64()
+                let lo = MIN_WIN_DIM.to_i64()
+                let c = if v > hi { hi } else if v < lo { lo } else { v }
+                .Some(c.to_i32())
+            } else {
+                .None
+            }
+        }
+        .None => .None,
+    }
+}
+
+priv fn parse_pan_pair(val: str) -> Option<(f64, f64)> {
+    let t = val.trim()
+    let b: [u8] = t
+    let start: u64 = 0
+    let end: u64 = b.len()
+    if end >= 2 && b[0] == '[' && b[end - 1] == ']' {
+        start = 1
+        end -= 1
+    }
+    let inner = t[start..end].clone()
+    let parts = if inner.contains(",") {
+        inner.split(",")
+    } else {
+        std.text.split_whitespace(inner)
+    }
+    if parts.len() != 2 {
+        return .None
+    }
+    let s0 = parts[0].trim()
+    let s1 = parts[1].trim()
+    let .Some(px) = (try std.num.parse_f64(s0)).ok() else { return .None }
+    let .Some(py) = (try std.num.parse_f64(s1)).ok() else { return .None }
+    if !std.f64.is_finite(px) || !std.f64.is_finite(py) {
+        return .None
+    }
+    .Some((std.f64.clamp(px, 0.0, 100.0), std.f64.clamp(py, 0.0, 100.0)))
+}
+
+priv fn parse_overlay_font_scale(val: str) -> Option<i32> {
+    let pair = (try std.text.split_once(val, ":")).ok()
+    let .Some(p) = pair else { return .None }
+    let sz_str = p.after.trim()
+    let .Some(n) = (try std.num.parse_i64(sz_str)).ok() else { return .None }
+    if n >= 26 {
+        .Some(2)
+    } else {
+        .Some(1)
+    }
+}
+
+priv fn apply_option(mut cfg: Config, key: str, val: str) {
+    if key == "fullscreen" {
+        if kbit.toml.parse_bool(val) is .Some(b) { cfg.fullscreen = b }
+    } else if key == "list_files_at_exit" {
+        if kbit.toml.parse_bool(val) is .Some(b) { cfg.list_files_at_exit = b }
+    } else if key == "loop_input" {
+        if kbit.toml.parse_bool(val) is .Some(b) { cfg.loop_input = b }
+    } else if key == "recursively" {
+        if kbit.toml.parse_bool(val) is .Some(b) { cfg.recursively = b }
+    } else if key == "suppress_default_binds" {
+        if kbit.toml.parse_bool(val) is .Some(b) { cfg.suppress_default_binds = b }
+    } else if key == "drag_and_drop" {
+        if kbit.toml.parse_bool(val) is .Some(b) { cfg.drag_and_drop = b }
+    } else if key == "file_dialog" {
+        if kbit.toml.parse_bool(val) is .Some(b) { cfg.file_dialog = b }
+    } else if key == "file_dialog_floating" {
+        if kbit.toml.parse_bool(val) is .Some(b) { cfg.file_dialog_floating = b }
+    } else if key == "browse_directory" {
+        if kbit.toml.parse_bool(val) is .Some(b) { cfg.browse_directory = b }
+    } else if key == "overlay" {
+        if kbit.toml.parse_bool(val) is .Some(b) { cfg.overlay = b }
+    } else if key == "overlay_position_bottom" {
+        if kbit.toml.parse_bool(val) is .Some(b) { cfg.overlay_position_bottom = b }
+    } else if key == "width" {
+        if parse_dim_val(val) is .Some(w) { cfg.width = w }
+    } else if key == "height" {
+        if parse_dim_val(val) is .Some(h) { cfg.height = h }
+    } else if key == "overlay_text_color" {
+        if kbit.toml.parse_hex_rgb(val) is .Some(rgb) { cfg.overlay_text_color = rgb }
+    } else if key == "overlay_background_color" {
+        if kbit.toml.parse_hex_rgb(val) is .Some(rgb) { cfg.overlay_bg_color = rgb }
+    } else if key == "overlay_text_alpha" {
+        if kbit.toml.parse_hex_byte(val) is .Some(a) { cfg.overlay_text_alpha = a }
+    } else if key == "overlay_background_alpha" {
+        if kbit.toml.parse_hex_byte(val) is .Some(a) { cfg.overlay_bg_alpha = a }
+    } else if key == "overlay_text" {
+        cfg.overlay_text = truncate_utf8(val, 255)
+    } else if key == "title_text" {
+        cfg.title_text = truncate_utf8(val, 255)
+    } else if key == "scaling_mode" {
+        if Scaling.parse(val) is .Some(m) { cfg.scaling = m }
+    } else if key == "upscaling_method" {
+        if Upscaling.parse(val) is .Some(m) { cfg.upscaling = m }
+    } else if key == "slideshow_duration" {
+        let t = val.trim()
+        if !t.starts_with("-") {
+            if kbit.toml.parse_double(t, 0.0, 86400.0) is .Some(d) {
+                if std.f64.is_finite(d) {
+                    cfg.slideshow_duration = d
+                }
+            }
+        }
+    } else if key == "background" {
+        if parse_background(val) is .Some((mode, rgb)) {
+            cfg.bg_mode = mode
+            if mode == .Solid {
+                cfg.bg_color = rgb
+            }
+        }
+    } else if key == "initial_pan" {
+        if parse_pan_pair(val) is .Some((px, py)) {
+            cfg.initial_pan_x = px
+            cfg.initial_pan_y = py
+        }
+    } else if key == "overlay_font" {
+        cfg.overlay_font = val.clone()
+        if parse_overlay_font_scale(val) is .Some(fs) {
+            cfg.overlay_font_scale = fs
+        }
+    }
+}
+
+pub fn apply_toml(mut cfg: Config, data: str) -> bool {
+    kbit.toml.parse_str(data, { sec_b, key_b, val_b =>
+        let sec = (try std.text.from_utf8_slice(sec_b)).ok() ?? ""
+        let key = (try std.text.from_utf8_slice(key_b)).ok() ?? ""
+        let val = (try std.text.from_utf8_slice(val_b)).ok() ?? ""
+        if sec == "options" {
+            apply_option(mut cfg, key, val)
+        } else if sec == "aliases" {
+            alias_set(mut cfg, key, val)
+        } else if sec == "binds" {
+            bind_set(mut cfg, key, val)
+        }
+    })
+}
+
+priv fn try_load_file(mut cfg: Config, path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() {
+        return false
+    }
+    let text = (try std.sys.Fs.read_text(path)).ok()
+    let .Some(data) = text else { return false }
+    apply_toml(mut cfg, data)
+}
+
+priv fn user_config_paths() -> Option<(str, str)> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) {
+        if !xdg.is_empty() {
+            let dir = std.path.join(xdg, "kimv")
+            return .Some((dir.clone(), std.path.join(dir, "config.toml")))
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            let dot = std.path.join(home, ".config")
+            let dir = std.path.join(dot, "kimv")
+            return .Some((dir.clone(), std.path.join(dir, "config.toml")))
+        }
+    }
+    .None
+}
+
+pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } {
+    let cfg = base_config()
+    let loaded = false
+    if std.sys.Env.var("kimv_config") is .Some(p) {
+        if !p.is_empty() {
+            loaded = try_load_file(mut cfg, p)
+        }
+    }
+    if !loaded {
+        if user_config_paths() is .Some((dir, path)) {
+            let exists = (try std.sys.Fs.exists(path)).ok() ?? false
+            if !exists {
+                let dir_ok = match try std.sys.Fs.make_dir_all(dir) {
+                    .Ok(_) => true,
+                    .Err(_) => false,
+                }
+                if dir_ok {
+                    let seed = (try std.sys.Fs.read_text("/etc/kimv/config.toml")).ok() ?? FALLBACK_TOML
+                    let _ = (try std.sys.write_text(path, seed)).is_ok()
+                }
+            }
+            loaded = try_load_file(mut cfg, path)
+        }
+    }
+    if !loaded {
+        let _ = try_load_file(mut cfg, "/etc/kimv/config.toml")
+    }
+    apply_default_binds(mut cfg)
+    cfg
+}
+
+priv fn is_modifier_sym(sym: u32) -> bool {
+    sym == 0x0000
+        || (sym >= 0xFFE1 && sym <= 0xFFEE)
+        || sym == 0xFE03
+}
+
+priv fn keysym_name(sym: u32) -> Option<str> {
+    if (sym >= 0x30 && sym <= 0x39)
+        || (sym >= 0x41 && sym <= 0x5A)
+        || (sym >= 0x61 && sym <= 0x7A)
+    {
+        return .Some(std.text.from_scalar(sym))
+    }
+    match sym {
+        0x0020 => .Some("space"),
+        0x0021 => .Some("exclam"),
+        0x0022 => .Some("quotedbl"),
+        0x0023 => .Some("numbersign"),
+        0x0024 => .Some("dollar"),
+        0x0025 => .Some("percent"),
+        0x0026 => .Some("ampersand"),
+        0x0027 => .Some("apostrophe"),
+        0x0028 => .Some("parenleft"),
+        0x0029 => .Some("parenright"),
+        0x002A => .Some("asterisk"),
+        0x002B => .Some("plus"),
+        0x002C => .Some("comma"),
+        0x002D => .Some("minus"),
+        0x002E => .Some("period"),
+        0x002F => .Some("slash"),
+        0x003A => .Some("colon"),
+        0x003B => .Some("semicolon"),
+        0x003C => .Some("less"),
+        0x003D => .Some("equal"),
+        0x003E => .Some("greater"),
+        0x003F => .Some("question"),
+        0x0040 => .Some("at"),
+        0x005B => .Some("bracketleft"),
+        0x005C => .Some("backslash"),
+        0x005D => .Some("bracketright"),
+        0x005E => .Some("asciicircum"),
+        0x005F => .Some("underscore"),
+        0x0060 => .Some("grave"),
+        0x007B => .Some("braceleft"),
+        0x007C => .Some("bar"),
+        0x007D => .Some("braceright"),
+        0x007E => .Some("asciitilde"),
+        0xFE20 => .Some("ISO_Left_Tab"),
+        0xFF08 => .Some("BackSpace"),
+        0xFF09 => .Some("Tab"),
+        0xFF0D => .Some("Return"),
+        0xFF1B => .Some("Escape"),
+        0xFF50 => .Some("Home"),
+        0xFF51 => .Some("Left"),
+        0xFF52 => .Some("Up"),
+        0xFF53 => .Some("Right"),
+        0xFF54 => .Some("Down"),
+        0xFF55 => .Some("Page_Up"),
+        0xFF56 => .Some("Page_Down"),
+        0xFF57 => .Some("End"),
+        0xFF63 => .Some("Insert"),
+        0xFF8D => .Some("KP_Enter"),
+        0xFFAA => .Some("KP_Multiply"),
+        0xFFAB => .Some("KP_Add"),
+        0xFFAD => .Some("KP_Subtract"),
+        0xFFAE => .Some("KP_Decimal"),
+        0xFFAF => .Some("KP_Divide"),
+        0xFFB0 => .Some("KP_0"),
+        0xFFB1 => .Some("KP_1"),
+        0xFFB2 => .Some("KP_2"),
+        0xFFB3 => .Some("KP_3"),
+        0xFFB4 => .Some("KP_4"),
+        0xFFB5 => .Some("KP_5"),
+        0xFFB6 => .Some("KP_6"),
+        0xFFB7 => .Some("KP_7"),
+        0xFFB8 => .Some("KP_8"),
+        0xFFB9 => .Some("KP_9"),
+        0xFFBE => .Some("F1"),
+        0xFFBF => .Some("F2"),
+        0xFFC0 => .Some("F3"),
+        0xFFC1 => .Some("F4"),
+        0xFFC2 => .Some("F5"),
+        0xFFC3 => .Some("F6"),
+        0xFFC4 => .Some("F7"),
+        0xFFC5 => .Some("F8"),
+        0xFFC6 => .Some("F9"),
+        0xFFC7 => .Some("F10"),
+        0xFFC8 => .Some("F11"),
+        0xFFC9 => .Some("F12"),
+        0xFFFF => .Some("Delete"),
+        _ => .None,
+    }
+}
+
+pub fn format_key(sym: u32, mods: u32) -> Option<str> {
+    if is_modifier_sym(sym) {
+        return .None
+    }
+    let .Some(name) = keysym_name(sym) else { return .None }
+    let ctrl = (mods & kbit.types.MOD_CTRL) != 0
+    let alt = (mods & kbit.types.MOD_ALT) != 0
+    let shift = (mods & kbit.types.MOD_SHIFT) != 0
+    if !ctrl && !alt && !shift && name.len() == 1 {
+        return .Some(name)
+    }
+    let out = std.bytes.Bytes.with_capacity(name.len() + 20)
+    out.push_byte('<')
+    if ctrl {
+        out.push_str("Ctrl+")
+    }
+    if alt {
+        out.push_str("Meta+")
+    }
+    if shift {
+        out.push_str("Shift+")
+    }
+    out.push_str(name)
+    out.push_byte('>')
+    (try out.to_str()).ok()
+}
+
+pub fn match_key(cfg: Config, seq: str) -> (KeyMatch, str) {
+    if seq.is_empty() {
+        return (.None, "")
+    }
+    let has_prefix = false
+    for i in 0..cfg.binds.len() {
+        let k: view str = cfg.binds[i].keys
+        if k == seq {
+            return (.Exact, cfg.binds[i].cmd.clone())
+        }
+        if k.starts_with(seq) {
+            has_prefix = true
+        }
+    }
+    if has_prefix {
+        (.Prefix, "")
+    } else {
+        (.None, "")
+    }
+}
+
+pub fn split_commands(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes: [u8] = line
+    let len = bytes.len()
+    let buf = std.bytes.Bytes.with_capacity(len)
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < len {
+        let c = bytes[i]
+        if c == '\\' && quote != '\'' && i + 1 < len {
+            let next = bytes[i + 1]
+            if next != ';' {
+                buf.push_byte('\\')
+            }
+            buf.push_byte(next)
+            i += 2
+        } else if (c == '\'' || c == '"') && (quote == 0 || quote == c) {
+            quote = if quote != 0 { 0 } else { c }
+            buf.push_byte(c)
+            i += 1
+        } else if c == ';' && quote == 0 {
+            if (try buf.to_str()).ok() is .Some(s) {
+                let trimmed = s.trim()
+                if !trimmed.is_empty() {
+                    out.push(trimmed)
+                }
+            }
+            buf.clear()
+            i += 1
+        } else {
+            buf.push_byte(c)
+            i += 1
+        }
+    }
+    if (try buf.to_str()).ok() is .Some(s) {
+        let trimmed = s.trim()
+        if !trimmed.is_empty() {
+            out.push(trimmed)
+        }
+    }
+    out
+}
+
+priv fn format_secs(val: f64) -> Option<str> {
+    if !std.f64.is_finite(val) || val <= 0.0 {
+        return .Some("0")
+    }
+    let clamped = if val > 1_000_000_000.0 { 1_000_000_000.0 } else { val }
+    let ms = (clamped * 1000.0 + 0.5).to_u64()
+    let whole = ms / 1000
+    let frac = ms % 1000
+    let b = std.bytes.Bytes.with_capacity(24)
+    b.push_u64(whole)
+    if frac != 0 {
+        b.push_byte('.')
+        let d1 = frac / 100
+        let d2 = (frac / 10) % 10
+        let d3 = frac % 10
+        b.push_byte('0' + d1.to_u8())
+        if d2 != 0 || d3 != 0 {
+            b.push_byte('0' + d2.to_u8())
+        }
+        if d3 != 0 {
+            b.push_byte('0' + d3.to_u8())
+        }
+    }
+    (try b.to_str()).ok()
+}
+
+priv fn format_var(name: str, ctx: VarContext) -> Option<str> {
+    if name == "pid" {
+        let b = std.bytes.Bytes.with_capacity(16)
+        b.push_u64(ctx.pid.to_u64())
+        (try b.to_str()).ok()
+    } else if name == "current_file" {
+        .Some(ctx.current_file.clone())
+    } else if name == "scaling_mode" {
+        if ctx.scaling_mode.is_empty() {
+            .Some("full")
+        } else {
+            .Some(ctx.scaling_mode.clone())
+        }
+    } else if name == "loading" {
+        if ctx.loading { .Some("1") } else { .Some("0") }
+    } else if name == "current_index" {
+        let b = std.bytes.Bytes.with_capacity(24)
+        b.push_u64(ctx.current_index)
+        (try b.to_str()).ok()
+    } else if name == "file_count" {
+        let b = std.bytes.Bytes.with_capacity(24)
+        b.push_u64(ctx.file_count)
+        (try b.to_str()).ok()
+    } else if name == "width" {
+        let b = std.bytes.Bytes.with_capacity(16)
+        b.push_u64(ctx.width.to_u64())
+        (try b.to_str()).ok()
+    } else if name == "height" {
+        let b = std.bytes.Bytes.with_capacity(16)
+        b.push_u64(ctx.height.to_u64())
+        (try b.to_str()).ok()
+    } else if name == "scale" {
+        let b = std.bytes.Bytes.with_capacity(24)
+        b.push_i64(ctx.scale_pct)
+        (try b.to_str()).ok()
+    } else if name == "slideshow_duration" {
+        format_secs(ctx.slideshow_duration)
+    } else if name == "slideshow_elapsed" {
+        format_secs(ctx.slideshow_elapsed)
+    } else {
+        .None
+    }
+}
+
+priv fn is_var_start(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
+}
+
+priv fn is_var_cont(b: u8) -> bool {
+    is_var_start(b) || (b >= '0' && b <= '9')
+}
+
+pub fn expand_vars_with(template: str, ctx: VarContext, env_lookup: (str) -> Option<str>) -> str {
+    let bytes: [u8] = template
+    let len = bytes.len()
+    let out = std.bytes.Bytes.with_capacity(len + 32)
+    let i: u64 = 0
+    while i < len {
+        if bytes[i] == '$' && i + 1 < len && (bytes[i + 1] == '{' || is_var_start(bytes[i + 1])) {
+            let braced = bytes[i + 1] == '{'
+            let start = i + 1 + if braced { 1u64 } else { 0u64 }
+            let j = start
+            while j < len && is_var_cont(bytes[j]) {
+                j += 1
+            }
+            let valid_end = !braced || (j < len && bytes[j] == '}')
+            if valid_end && j > start {
+                let vname = template[start..j].clone()
+                let resolved: Option<str> = if vname.starts_with("imv_") {
+                    let sub = vname[4..vname.len()].clone()
+                    format_var(sub, ctx)
+                } else if vname.starts_with("kimv_") {
+                    let sub = vname[5..vname.len()].clone()
+                    format_var(sub, ctx)
+                } else {
+                    env_lookup(vname)
+                }
+                if resolved is .Some(val) {
+                    out.push_str(val)
+                }
+                i = j + if braced { 1u64 } else { 0u64 }
+                continue
+            }
+        }
+        out.push_byte(bytes[i])
+        i += 1
+    }
+    (try out.to_str()).ok() ?? ""
+}
+
+pub fn expand_vars(template: str, ctx: VarContext) -> str needs { std.sys.Env } {
+    expand_vars_with(template, ctx, { name => std.sys.Env.var(name) })
+}
+
+pub fn env_pairs(ctx: VarContext) -> Vec<(str, str)> {
+    let names: [str; 11] = [
+        "pid",
+        "current_file",
+        "scaling_mode",
+        "loading",
+        "current_index",
+        "file_count",
+        "width",
+        "height",
+        "scale",
+        "slideshow_duration",
+        "slideshow_elapsed",
+    ]
+    let out: Vec<(str, str)> = Vec.with_capacity(22)
+    for i in 0u64..11 {
+        let name = names[i]
+        let val = format_var(name, ctx) ?? ""
+        let k1 = std.bytes.Bytes.with_capacity(4 + name.len())
+        k1.push_str("imv_")
+        k1.push_str(name)
+        let k2 = std.bytes.Bytes.with_capacity(5 + name.len())
+        k2.push_str("kimv_")
+        k2.push_str(name)
+        let s1 = (try k1.to_str()).ok() ?? ""
+        let s2 = (try k2.to_str()).ok() ?? ""
+        out.push((s1, val.clone()))
+        out.push((s2, val))
+    }
+    out
+}

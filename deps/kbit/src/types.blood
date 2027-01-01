@@ -1,0 +1,813 @@
+namespace kbit.types
+
+pub const KEY_SPACE: u32 = 0x0020
+pub const KEY_BACKSPACE: u32 = 0xFF08
+pub const KEY_TAB: u32 = 0xFF09
+pub const KEY_RETURN: u32 = 0xFF0D
+pub const KEY_ESCAPE: u32 = 0xFF1B
+pub const KEY_HOME: u32 = 0xFF50
+pub const KEY_LEFT: u32 = 0xFF51
+pub const KEY_UP: u32 = 0xFF52
+pub const KEY_RIGHT: u32 = 0xFF53
+pub const KEY_DOWN: u32 = 0xFF54
+pub const KEY_PAGE_UP: u32 = 0xFF55
+pub const KEY_PAGE_DOWN: u32 = 0xFF56
+pub const KEY_END: u32 = 0xFF57
+pub const KEY_KP_ENTER: u32 = 0xFF8D
+pub const KEY_ISO_LEFT_TAB: u32 = 0xFE20
+pub const KEY_DELETE: u32 = 0xFFFF
+
+pub const BTN_LEFT: u32 = 0x110
+pub const BTN_RIGHT: u32 = 0x111
+pub const BTN_MIDDLE: u32 = 0x112
+
+pub const MOD_SHIFT: u32 = 1 << 0
+pub const MOD_CTRL: u32 = 1 << 1
+pub const MOD_ALT: u32 = 1 << 2
+pub const MOD_LOGO: u32 = 1 << 3
+
+pub const FONT_W: i32 = 8
+pub const FONT_H: i32 = 16
+pub const FONT_SCALE_MIN: i32 = 1
+pub const FONT_SCALE_MAX: i32 = 16
+
+pub const UI_MAX_NODES: u64 = 384
+pub const UI_MAX_STACK: u64 = 24
+pub const UI_OVERLAY_STACK_MAX: u64 = 4
+pub const UI_ID_MAX: u64 = 64
+pub const UI_LABEL_MAX: u64 = 96
+pub const TABLE_MAX_COLS: u64 = 16
+pub const IPC_MAX_CLIENTS: u64 = 4
+pub const IPC_BUF_SIZE: u64 = 16384
+pub const LOOP_MAX_FDS: u64 = 192
+pub const LOOP_MAX_TIMERS: u64 = 32
+pub const WIDGET_KIND_COUNT: u64 = 34
+
+@inline(always)
+pub fn clamp_font_scale(scale: i32) -> i32 {
+    if scale < FONT_SCALE_MIN {
+        FONT_SCALE_MIN
+    } else if scale > FONT_SCALE_MAX {
+        FONT_SCALE_MAX
+    } else {
+        scale
+    }
+}
+
+@inline(always)
+pub fn is_enter_key(sym: u32) -> bool {
+    sym == KEY_RETURN || sym == KEY_KP_ENTER
+}
+
+@inline(always)
+pub fn btn_bit(btn: u32) -> u32 {
+    match btn {
+        BTN_LEFT => 1 << 0,
+        BTN_RIGHT => 1 << 1,
+        BTN_MIDDLE => 1 << 2,
+        _ => 0,
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn fnv1a(bytes: [u8]) -> u32 {
+    let h: u32 = 2166136261
+    for b in bytes {
+        h ^= b.to_u32()
+        h *= 16777619
+    }
+    h
+}
+
+@derive(Copy, Eq, Hash)
+pub struct TextStyle {
+    pub bits: u32 = 0,
+}
+
+pub const TEXT_STYLE_NORMAL: TextStyle = TextStyle { bits: 0 }
+pub const TEXT_STYLE_BOLD: TextStyle = TextStyle { bits: 1 << 0 }
+pub const TEXT_STYLE_ITALIC: TextStyle = TextStyle { bits: 1 << 1 }
+pub const TEXT_STYLE_UNDERLINE: TextStyle = TextStyle { bits: 1 << 2 }
+pub const TEXT_STYLE_STRIKE: TextStyle = TextStyle { bits: 1 << 3 }
+
+@inline(always)
+pub fn TextStyle.contains(s: TextStyle, other: TextStyle) -> bool {
+    (s.bits & other.bits) == other.bits
+}
+
+@inline(always)
+pub fn TextStyle.is_empty(s: TextStyle) -> bool {
+    s.bits == 0
+}
+
+@inline(always)
+pub fn TextStyle.with(s: TextStyle, other: TextStyle) -> TextStyle {
+    TextStyle { bits: s.bits | other.bits }
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Cursor {
+    Default,
+    Pointer,
+    Text,
+    Grabbing,
+    EwResize,
+    NsResize,
+    NwseResize,
+    NeswResize,
+    Grab,
+    ColResize,
+    RowResize,
+    Crosshair,
+    NotAllowed,
+}
+
+@derive(Copy, Eq, Hash)
+pub enum ResizeEdge {
+    None,
+    Top,
+    Bottom,
+    Left,
+    TopLeft,
+    BottomLeft,
+    Right,
+    TopRight,
+    BottomRight,
+}
+
+@derive(Copy, Eq, Hash)
+pub enum PixFmt {
+    Xrgb8888,
+    Argb8888,
+}
+
+@derive(Copy, Eq, Hash)
+pub enum ImgFmt {
+    Xrgb8888,
+    Argb8888,
+    Rgba8888,
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Ease {
+    Linear,
+    OutQuad,
+    InOutQuad,
+    OutCubic,
+}
+
+@derive(Copy, Eq, Hash)
+pub enum WidgetKind {
+    Container,
+    Label,
+    Badge,
+    Button,
+    Toggle,
+    Checkbox,
+    Radio,
+    Tab,
+    Pill,
+    Slider,
+    Progress,
+    TextInput,
+    ScrollList,
+    ListItem,
+    Divider,
+    Toast,
+    Custom,
+    KvRow,
+    Select,
+    Modal,
+    Popover,
+    Menu,
+    Dropdown,
+    Tooltip,
+    TextView,
+    Table,
+    Canvas,
+    Stepper,
+    Chip,
+    Accordion,
+    SplitHandle,
+    ScrollArea,
+    TextArea,
+    DndTarget,
+}
+
+pub fn WidgetKind.as_str(k: WidgetKind) -> str {
+    match k {
+        .Container => "container",
+        .Label => "label",
+        .Badge => "badge",
+        .Button => "button",
+        .Toggle => "toggle",
+        .Checkbox => "checkbox",
+        .Radio => "radio",
+        .Tab => "tab",
+        .Pill => "pill",
+        .Slider => "slider",
+        .Progress => "progress",
+        .TextInput => "text_input",
+        .ScrollList => "scroll_list",
+        .ListItem => "list_item",
+        .Divider => "divider",
+        .Toast => "toast",
+        .Custom => "custom",
+        .KvRow => "kv_row",
+        .Select => "select",
+        .Modal => "modal",
+        .Popover => "popover",
+        .Menu => "menu",
+        .Dropdown => "dropdown",
+        .Tooltip => "tooltip",
+        .TextView => "text_view",
+        .Table => "table",
+        .Canvas => "canvas",
+        .Stepper => "stepper",
+        .Chip => "chip",
+        .Accordion => "accordion",
+        .SplitHandle => "split_handle",
+        .ScrollArea => "scroll_area",
+        .TextArea => "text_area",
+        .DndTarget => "dnd_target",
+    }
+}
+
+@derive(Copy, Eq, Hash)
+pub enum BtnStyle {
+    Normal,
+    Primary,
+    Active,
+    Danger,
+    Disabled,
+    Ghost,
+}
+
+@derive(Copy, Eq, Hash)
+pub enum CsdAction {
+    None,
+    Move,
+    Maximize,
+    Minimize,
+    Close,
+}
+
+@derive(Copy, Eq, Hash)
+pub enum LintKind {
+    Oob,
+    Overlap,
+    ZeroSize,
+    DupId,
+    ClippedLabel,
+}
+
+@derive(Copy, Eq, Hash)
+pub struct Rect {
+    pub x: i32 = 0,
+    pub y: i32 = 0,
+    pub w: i32 = 0,
+    pub h: i32 = 0,
+}
+
+pub const RECT_ZERO: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
+
+@inline(always)
+pub fn Rect.new(x: i32, y: i32, w: i32, h: i32) -> Rect {
+    Rect { x, y, w, h }
+}
+
+@inline(always)
+pub fn Rect.is_empty(r: Rect) -> bool {
+    r.w <= 0 || r.h <= 0
+}
+
+@inline(always)
+pub fn Rect.right_i64(r: Rect) -> i64 {
+    r.x.to_i64() + r.w.to_i64()
+}
+
+@inline(always)
+pub fn Rect.bottom_i64(r: Rect) -> i64 {
+    r.y.to_i64() + r.h.to_i64()
+}
+
+@inline(always)
+pub fn Rect.contains(r: Rect, x: i32, y: i32) -> bool {
+    r.w > 0
+        && r.h > 0
+        && x.to_i64() >= r.x.to_i64()
+        && x.to_i64() < r.x.to_i64() + r.w.to_i64()
+        && y.to_i64() >= r.y.to_i64()
+        && y.to_i64() < r.y.to_i64() + r.h.to_i64()
+}
+
+@inline(always)
+pub fn Rect.intersect(a: Rect, b: Rect) -> Rect {
+    let x0 = if a.x > b.x { a.x } else { b.x }
+    let y0 = if a.y > b.y { a.y } else { b.y }
+    if a.w <= 0 || a.h <= 0 || b.w <= 0 || b.h <= 0 {
+        return Rect { x: x0, y: y0, w: 0, h: 0 }
+    }
+    let i32_max: i64 = std.i32.MAX.to_i64()
+    let ax1: i64 = a.x.to_i64() + a.w.to_i64()
+    let ay1: i64 = a.y.to_i64() + a.h.to_i64()
+    let bx1: i64 = b.x.to_i64() + b.w.to_i64()
+    let by1: i64 = b.y.to_i64() + b.h.to_i64()
+    let ax1c = if ax1 > i32_max { i32_max } else { ax1 }
+    let ay1c = if ay1 > i32_max { i32_max } else { ay1 }
+    let bx1c = if bx1 > i32_max { i32_max } else { bx1 }
+    let by1c = if by1 > i32_max { i32_max } else { by1 }
+    let x1 = if ax1c < bx1c { ax1c } else { bx1c }
+    let y1 = if ay1c < by1c { ay1c } else { by1c }
+    if x1 <= x0.to_i64() || y1 <= y0.to_i64() {
+        return Rect { x: x0, y: y0, w: 0, h: 0 }
+    }
+    let rw = x1 - x0.to_i64()
+    let rh = y1 - y0.to_i64()
+    let wc = if rw > i32_max { std.i32.MAX } else { rw.to_i32() }
+    let hc = if rh > i32_max { std.i32.MAX } else { rh.to_i32() }
+    Rect { x: x0, y: y0, w: wc, h: hc }
+}
+
+@derive(Copy, Eq)
+pub struct CanvasMeta {
+    pub w: i32 = 0,
+    pub h: i32 = 0,
+    pub stride: i32 = 0,
+    pub scale: i32 = 1,
+    pub clip: Rect = RECT_ZERO,
+}
+
+pub fn CanvasMeta.new(w: i32, h: i32, stride: i32, scale: i32) -> CanvasMeta {
+    let cw = if w > 0 { w } else { 0 }
+    let ch = if h > 0 { h } else { 0 }
+    let st = if stride > 0 { stride } else { cw }
+    CanvasMeta {
+        w: cw,
+        h: ch,
+        stride: st,
+        scale: clamp_font_scale(scale),
+        clip: Rect { x: 0, y: 0, w: cw, h: ch },
+    }
+}
+
+@inline(always)
+pub fn CanvasMeta.is_valid_for(c: CanvasMeta, px_len: u64) -> bool {
+    if c.w <= 0 || c.h <= 0 || c.stride < c.w {
+        return false
+    }
+    let h_m1: u64 = (c.h - 1).to_u64()
+    let stride_u: u64 = c.stride.to_u64()
+    let w_u: u64 = c.w.to_u64()
+    if stride_u > 0 && h_m1 > (std.u64.MAX - w_u) / stride_u {
+        return false
+    }
+    let needed: u64 = h_m1 * stride_u + w_u
+    px_len >= needed
+}
+
+@inline(always)
+pub fn CanvasMeta.effective_clip(c: CanvasMeta) -> Rect {
+    c.clip.intersect(Rect { x: 0, y: 0, w: c.w, h: c.h })
+}
+
+@inline(always)
+pub fn CanvasMeta.push_clip(mut c: CanvasMeta, r: Rect) -> Rect {
+    let prev = c.clip
+    c.clip = prev.intersect(r)
+    prev
+}
+
+@inline(always)
+pub fn CanvasMeta.pop_clip(mut c: CanvasMeta, prev: Rect) {
+    c.clip = Rect { x: 0, y: 0, w: c.w, h: c.h }.intersect(prev)
+}
+
+@derive(Copy, Eq)
+pub struct ImageMeta {
+    pub w: i32 = 0,
+    pub h: i32 = 0,
+    pub stride: i32 = 0,
+    pub fmt: ImgFmt = .Xrgb8888,
+}
+
+@inline(always)
+pub fn ImageMeta.new(w: i32, h: i32, stride: i32, fmt: ImgFmt) -> ImageMeta {
+    ImageMeta { w, h, stride, fmt }
+}
+
+@inline(always)
+pub fn ImageMeta.is_valid_for(img: ImageMeta, px_len: u64) -> bool {
+    if img.w <= 0 || img.h <= 0 || img.stride < img.w {
+        return false
+    }
+    let h_m1: u64 = (img.h - 1).to_u64()
+    let stride_u: u64 = img.stride.to_u64()
+    let w_u: u64 = img.w.to_u64()
+    if stride_u > 0 && h_m1 > (std.u64.MAX - w_u) / stride_u {
+        return false
+    }
+    px_len >= h_m1 * stride_u + w_u
+}
+
+@derive(Eq)
+pub struct Theme {
+    pub bg: u32 = 0x000000,
+    pub bar_bg: u32 = 0x0A0A0A,
+    pub sub_bg: u32 = 0x050505,
+    pub panel_bg: u32 = 0x080808,
+    pub hairline: u32 = 0x1F1F1F,
+    pub row_sep: u32 = 0x121212,
+    pub row_sel: u32 = 0x161616,
+    pub row_hover: u32 = 0x0F0F0F,
+    pub hover_bg: u32 = 0x181818,
+    pub accent: u32 = 0xFFFFFF,
+    pub pill_bg: u32 = 0x111111,
+    pub pill_hover: u32 = 0x1C1C1C,
+    pub pill_bdr: u32 = 0x282828,
+    pub pill_act_bg: u32 = 0xE6E6E6,
+    pub pill_act_fg: u32 = 0x000000,
+    pub btn_dis_bg: u32 = 0x161616,
+    pub btn_dis_fg: u32 = 0x555555,
+    pub text_pri: u32 = 0xE6E6E6,
+    pub text_sec: u32 = 0x787878,
+    pub text_dim: u32 = 0x565656,
+    pub track_bg: u32 = 0x1C1C1C,
+    pub prog_run: u32 = 0xDCDCDC,
+    pub prog_done: u32 = 0x6EC87A,
+    pub prog_err: u32 = 0xE06C6C,
+    pub prog_queue: u32 = 0x4A4A4A,
+    pub scroll_trk: u32 = 0x0E0E0E,
+    pub scroll_thm: u32 = 0x2E2E2E,
+    pub input_bg: u32 = 0x141414,
+    pub input_bdr: u32 = 0x383838,
+    pub input_focus: u32 = 0xCCCCCC,
+    pub green: u32 = 0x6EC87A,
+    pub green_bg: u32 = 0x0B1A0D,
+    pub green_bdr: u32 = 0x234A28,
+    pub amber: u32 = 0xE0B054,
+    pub amber_bg: u32 = 0x1C1508,
+    pub amber_bdr: u32 = 0x4F3B16,
+    pub red: u32 = 0xE06C6C,
+    pub red_bg: u32 = 0x1D0C0C,
+    pub red_bdr: u32 = 0x542222,
+}
+
+pub fn Theme.default_dark() -> Theme {
+    Theme {}
+}
+
+@derive(Copy)
+pub struct Anim {
+    pub val: f32 = 0.0,
+    pub from: f32 = 0.0,
+    pub to: f32 = 0.0,
+    pub start_ms: i64 = 0,
+    pub duration_ms: i32 = 0,
+    pub active: bool = false,
+}
+
+@inline(always)
+pub fn Anim.new(val: f32) -> Anim {
+    Anim { val, from: val, to: val }
+}
+
+@inline(always)
+pub fn Anim.set(mut a: Anim, val: f32) {
+    a.val = val
+    a.from = val
+    a.to = val
+    a.active = false
+}
+
+@derive(Copy, Eq)
+pub struct StrSpan {
+    pub off: u32 = 0,
+    pub len: u32 = 0,
+}
+
+pub struct Node {
+    pub id: StrSpan = StrSpan {},
+    pub label: StrSpan = StrSpan {},
+    pub value: StrSpan = StrSpan {},
+    pub kind: WidgetKind = .Container,
+    pub rect: Rect = RECT_ZERO,
+    pub clip: Rect = RECT_ZERO,
+    pub parent_idx: i32 = -1,
+    pub interactive: bool = false,
+    pub hovered: bool = false,
+    pub focused: bool = false,
+    pub active: bool = false,
+    pub disabled: bool = false,
+    pub clipped_label: bool = false,
+    pub layer: i32 = 0,
+}
+
+@derive(Copy, Eq)
+pub enum LayoutDir {
+    VBox,
+    HBox,
+    Wrap,
+}
+
+pub struct Layout {
+    pub bounds: Rect = RECT_ZERO,
+    pub clip: Rect = RECT_ZERO,
+    pub prev_clip: Rect = RECT_ZERO,
+    pub cur_x: i32 = 0,
+    pub cur_y: i32 = 0,
+    pub row_h: i32 = 0,
+    pub gap: i32 = 0,
+    pub pad: i32 = 0,
+    pub dir: LayoutDir = .VBox,
+    pub node_idx: i32 = -1,
+    pub is_split: bool = false,
+    pub split_second: Rect = RECT_ZERO,
+}
+
+pub struct ScrollState {
+    pub scroll_px: i32 = 0,
+    pub selected_idx: u64 = 0,
+    pub item_count: u64 = 0,
+    pub item_h: i32 = 0,
+    pub view_h: i32 = 0,
+    pub visible_first: u64 = 0,
+    pub visible_last: u64 = 0,
+    pub list_rect: Rect = RECT_ZERO,
+    pub prev_clip: Rect = RECT_ZERO,
+    pub list_node_idx: i32 = -1,
+}
+
+@derive(Copy, Eq)
+pub struct ChipOpts {
+    pub selected: bool = false,
+    pub removable: bool = false,
+}
+
+@derive(Copy, Eq)
+pub struct ChipOutcome {
+    pub clicked: bool = false,
+    pub removed: bool = false,
+}
+
+@derive(Copy, Eq)
+pub struct InputOutcome {
+    pub changed: bool = false,
+    pub submitted: bool = false,
+}
+
+@derive(Copy, Eq)
+pub struct TableNavOutcome {
+    pub changed: bool = false,
+    pub activated: bool = false,
+}
+
+@derive(Copy, Eq)
+pub struct DndTargetOutcome {
+    pub dropped: bool = false,
+    pub hovered: bool = false,
+}
+
+@derive(Copy)
+pub struct SplitOutcome {
+    pub ratio: f32 = 0.0,
+    pub dragged: bool = false,
+}
+
+@derive(Copy, Eq)
+pub struct PopoverOutcome {
+    pub open: bool = false,
+    pub dismissed: bool = false,
+}
+
+@derive(Copy, Eq)
+pub struct ModalOutcome {
+    pub open: bool = false,
+    pub dismissed: bool = false,
+}
+
+@derive(Copy, Eq)
+pub struct MenuState {
+    pub open: bool = false,
+    pub ax: i32 = 0,
+    pub ay: i32 = 0,
+}
+
+pub fn MenuState.open_at(mut m: MenuState, x: i32, y: i32) {
+    m.open = true
+    m.ax = x
+    m.ay = y
+}
+
+pub fn MenuState.close(mut m: MenuState) {
+    m.open = false
+}
+
+@derive(Copy, Eq)
+pub struct ListItem {
+    pub idx: u64 = 0,
+    pub rect: Rect = RECT_ZERO,
+    pub clicked: bool = false,
+    pub hovered: bool = false,
+    pub selected: bool = false,
+    pub node_idx: i32 = -1,
+}
+
+pub struct TableRow {
+    pub idx: u64 = 0,
+    pub rect: Rect = RECT_ZERO,
+    pub clicked: bool = false,
+    pub hovered: bool = false,
+    pub selected: bool = false,
+    pub ncols: u64 = 0,
+    pub col_x: [i32; 16] = [0; 16],
+    pub col_w: [i32; 16] = [0; 16],
+    pub scroll_x: i32 = 0,
+    pub pad_x: i32 = 0,
+}
+
+@inline(always)
+pub fn TableRow.cell(row: TableRow, col: u64) -> Rect {
+    if col >= row.ncols || col >= TABLE_MAX_COLS {
+        return RECT_ZERO
+    }
+    let pad2 = row.pad_x.to_i64() * 2
+    let w64 = row.col_w[col].to_i64() - pad2
+    let w = if w64 > 0 { w64.to_i32() } else { 0 }
+    let lo: i64 = (std.i32.MIN / 2).to_i64()
+    let hi: i64 = (std.i32.MAX / 2).to_i64()
+    let raw_x = row.col_x[col].to_i64() - row.scroll_x.to_i64() + row.pad_x.to_i64()
+    let x = if raw_x < lo { lo.to_i32() } else if raw_x > hi { hi.to_i32() } else { raw_x.to_i32() }
+    Rect { x, y: row.rect.y, w, h: row.rect.h }
+}
+
+pub struct ScrollAreaState {
+    pub scroll_x: i32 = 0,
+    pub scroll_y: i32 = 0,
+    pub content_w: i32 = 0,
+    pub content_h: i32 = 0,
+    pub max_y: i32 = 0,
+    pub rect: Rect = RECT_ZERO,
+    pub view_rect: Rect = RECT_ZERO,
+    pub prev_clip: Rect = RECT_ZERO,
+    pub show_vbar: bool = false,
+    pub show_hbar: bool = false,
+    pub start_node: i32 = 0,
+    pub saved_cx: i32 = 0,
+    pub saved_cy: i32 = 0,
+    pub pushed: bool = false,
+}
+
+@derive(Copy)
+pub struct CanvasState {
+    pub rect: Rect = RECT_ZERO,
+    pub local_mx: i32 = 0,
+    pub local_my: i32 = 0,
+    pub delta_x: i32 = 0,
+    pub delta_y: i32 = 0,
+    pub drag_dx: i32 = 0,
+    pub drag_dy: i32 = 0,
+    pub hovered: bool = false,
+    pub pressed: bool = false,
+    pub dragging: bool = false,
+    pub clicked: bool = false,
+    pub right_clicked: bool = false,
+    pub double_clicked: bool = false,
+    pub scroll_x: f64 = 0.0,
+    pub scroll_y: f64 = 0.0,
+}
+
+@derive(Copy)
+pub struct Grid {
+    pub bounds: Rect = RECT_ZERO,
+    pub prev_clip: Rect = RECT_ZERO,
+    pub cols: i32 = 0,
+    pub gap: i32 = 0,
+    pub row_h: i32 = 0,
+    pub cur_col: i32 = 0,
+    pub cur_row: i32 = 0,
+}
+
+pub fn Grid.cell(mut g: Grid, colspan_in: i32) -> Rect {
+    if g.cols <= 0 {
+        return RECT_ZERO
+    }
+    let colspan = if colspan_in < 1 {
+        1
+    } else if colspan_in > g.cols {
+        g.cols
+    } else {
+        colspan_in
+    }
+    if g.cur_col + colspan > g.cols {
+        g.cur_col = 0
+        g.cur_row += 1
+    }
+    let cols64 = g.cols.to_i64()
+    let gap64 = g.gap.to_i64()
+    let uw_raw = g.bounds.w.to_i64() - gap64 * (cols64 - 1)
+    let uw = if uw_raw > 0 { uw_raw } else { 0 }
+    let ec = g.cur_col + colspan
+    let x0 = g.bounds.x.to_i64() + (uw * g.cur_col.to_i64()) / cols64 + gap64 * g.cur_col.to_i64()
+    let x1 = g.bounds.x.to_i64() + (uw * ec.to_i64()) / cols64 + gap64 * (ec.to_i64() - 1)
+    let y = g.bounds.y.to_i64() + g.cur_row.to_i64() * (g.row_h.to_i64() + gap64)
+    let imin = std.i32.MIN.to_i64()
+    let imax = std.i32.MAX.to_i64()
+    let rx = if x0 < imin { std.i32.MIN } else if x0 > imax { std.i32.MAX } else { x0.to_i32() }
+    let ry = if y < imin { std.i32.MIN } else if y > imax { std.i32.MAX } else { y.to_i32() }
+    let rw_raw = x1 - x0
+    let rw = if rw_raw < 0 { 0 } else if rw_raw > imax { std.i32.MAX } else { rw_raw.to_i32() }
+    g.cur_col = ec
+    if g.cur_col >= g.cols {
+        g.cur_col = 0
+        g.cur_row += 1
+    }
+    Rect { x: rx, y: ry, w: rw, h: g.row_h }
+}
+
+pub struct TextInputOpts {
+    pub placeholder: Option<str> = .None,
+    pub prefix: Option<str> = .None,
+    pub locked_suffix: Option<str> = .None,
+    pub select_all_on_focus: bool = false,
+    pub password: bool = false,
+    pub read_only: bool = false,
+    pub auto_focus: bool = false,
+}
+
+pub struct TextAreaOpts {
+    pub placeholder: Option<str> = .None,
+    pub read_only: bool = false,
+    pub auto_focus: bool = false,
+    pub word_wrap: bool = false,
+}
+
+pub struct TableCol {
+    pub label: str = "",
+    pub width: f32 = 0.0,
+    pub min_width: f32 = 0.0,
+    pub resizable: bool = false,
+    pub sortable: bool = false,
+}
+
+@derive(Copy, Eq)
+pub struct TableSort {
+    pub sort_col: i32 = 0,
+    pub sort_desc: bool = false,
+}
+
+@derive(Copy)
+pub struct TableOutcome {
+    pub scroll_px: i32 = 0,
+    pub scroll_x: i32 = 0,
+    pub sort: Option<TableSort> = .None,
+    pub sort_changed: bool = false,
+    pub resized_col: i32 = -1,
+    pub resized_width: f32 = 0.0,
+}
+
+pub fn TableOutcome.apply_resize(to: TableOutcome, mut cols: Vec<TableCol>) {
+    if to.resized_col >= 0 {
+        let idx = to.resized_col.to_u64()
+        if idx < cols.len() {
+            cols[idx].width = to.resized_width
+        }
+    }
+}
+
+pub struct TableState {
+    pub rect: Rect = RECT_ZERO,
+    pub prev_clip: Rect = RECT_ZERO,
+    pub row_rect: Rect = RECT_ZERO,
+    pub ncols: u64 = 0,
+    pub col_x: [i32; 16] = [0; 16],
+    pub col_w: [i32; 16] = [0; 16],
+    pub header_h: i32 = 0,
+    pub row_y: i32 = 0,
+    pub cur_row: i32 = 0,
+    pub scroll_px: i32 = 0,
+    pub content_h: i32 = 0,
+    pub scroll_x: i32 = 0,
+    pub node_idx: i32 = -1,
+    pub resizing: bool = false,
+    pub sort_changed: bool = false,
+}
+
+pub struct LintIssue {
+    pub kind: LintKind = .Oob,
+    pub id_a: str = "",
+    pub id_b: str = "",
+    pub detail: str = "",
+}
+
+test "rect intersect and contains" {
+    let a = Rect.new(10, 10, 100, 50)
+    let b = Rect.new(50, 30, 100, 50)
+    let i = a.intersect(b)
+    assert i.x == 50 && i.y == 30 && i.w == 60 && i.h == 30
+    assert a.contains(10, 10)
+    assert !a.contains(110, 10)
+    assert WidgetKind.Button.as_str() == "button"
+    assert fnv1a(b"kbit") == 0xEE27_BEB5
+}

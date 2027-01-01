@@ -1,0 +1,410 @@
+namespace kbit.png
+
+const PNG_MAX_DIM: i32 = 16384
+
+@inline(always)
+pub fn crc32(crc_in: u32, data: [u8]) -> u32 {
+    std.hash.crc32_from(crc_in ^ 0xFFFF_FFFF, data) ^ 0xFFFF_FFFF
+}
+
+@inline(always)
+pub fn adler32(data: [u8], mut s1: u32, mut s2: u32) {
+    let res = std.compress.deflate.adler32_from((s2 << 16) | s1, data)
+    s1 = res & 0xFFFF
+    s2 = res >> 16
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn pack_scanline_rgb(src: [u32], mut dst: [u8]) {
+    let n = src.len()
+    let need = 1 + n * 3
+    if dst.len() < need {
+        return
+    }
+    dst[0] = 0
+    let shuf = std.simd.u8x16.from_array([2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, 0x80, 0x80, 0x80, 0x80])
+    let tmp: [u8; 16] = [0; 16]
+    let si: u64 = 0
+    let di: u64 = 1
+    let dlen = dst.len()
+    while si + 8 <= n && di + 28 <= dlen {
+        let v0 = std.simd.u32x4.load_slice(src, si)
+        let v1 = std.simd.u32x4.load_slice(src, si + 4)
+        std.simd.u32x4.store(v0, mut tmp, 0)
+        let b0 = std.simd.u8x16.swizzle(std.simd.u8x16.load(tmp, 0), shuf)
+        std.simd.u8x16.store(b0, mut dst, di)
+        std.simd.u32x4.store(v1, mut tmp, 0)
+        let b1 = std.simd.u8x16.swizzle(std.simd.u8x16.load(tmp, 0), shuf)
+        std.simd.u8x16.store(b1, mut dst, di + 12)
+        si += 8
+        di += 24
+    }
+    while si < n {
+        let px = src[si]
+        dst[di] = (px >> 16).to_u8()
+        dst[di + 1] = (px >> 8).to_u8()
+        dst[di + 2] = px.to_u8()
+        si += 1
+        di += 3
+    }
+}
+
+@derive(Copy)
+priv struct PngLayout {
+    pub w_us: u64,
+    pub h_us: u64,
+    pub stride_us: u64,
+    pub row_bytes: u64,
+    pub rows_per_blk: u64,
+    pub zlib_bytes: u32,
+}
+
+priv fn validate_png_layout(xrgb: [u32], w: i32, h: i32, stride_px: i32) -> Option<PngLayout> {
+    if w <= 0 || h <= 0 || stride_px < w || w > PNG_MAX_DIM || h > PNG_MAX_DIM {
+        return .None
+    }
+    let w_us = w.to_u64()
+    let h_us = h.to_u64()
+    let stride_us = stride_px.to_u64()
+    let needed = (h_us - 1) * stride_us + w_us
+    if xrgb.len() < needed {
+        return .None
+    }
+    let row_bytes = 1 + w_us * 3
+    let rows_per_blk = 65535 / row_bytes
+    if rows_per_blk == 0 {
+        return .None
+    }
+    let num_blocks = (h_us + rows_per_blk - 1) / rows_per_blk
+    let zlib_bytes_64 = 2 + row_bytes * h_us + num_blocks * 5 + 4
+    if zlib_bytes_64 > std.u32.MAX_U64 {
+        return .None
+    }
+    .Some(PngLayout {
+        w_us: w_us,
+        h_us: h_us,
+        stride_us: stride_us,
+        row_bytes: row_bytes,
+        rows_per_blk: rows_per_blk,
+        zlib_bytes: zlib_bytes_64.to_u32(),
+    })
+}
+
+priv fn write_png_header(mut hdr: [u8], w: u32, h: u32, zlib_bytes: u32) -> u32 {
+    hdr[0] = 137
+    hdr[1] = 80
+    hdr[2] = 78
+    hdr[3] = 71
+    hdr[4] = 13
+    hdr[5] = 10
+    hdr[6] = 26
+    hdr[7] = 10
+    hdr[8] = 0
+    hdr[9] = 0
+    hdr[10] = 0
+    hdr[11] = 13
+    hdr[12] = 'I'
+    hdr[13] = 'H'
+    hdr[14] = 'D'
+    hdr[15] = 'R'
+    std.bytes.store_u32_be_slice(mut hdr, 16, w)
+    std.bytes.store_u32_be_slice(mut hdr, 20, h)
+    hdr[24] = 8
+    hdr[25] = 2
+    hdr[26] = 0
+    hdr[27] = 0
+    hdr[28] = 0
+    let ihdr_crc = crc32(0xFFFF_FFFF, hdr[12..29]) ^ 0xFFFF_FFFF
+    std.bytes.store_u32_be_slice(mut hdr, 29, ihdr_crc)
+    std.bytes.store_u32_be_slice(mut hdr, 33, zlib_bytes)
+    hdr[37] = 'I'
+    hdr[38] = 'D'
+    hdr[39] = 'A'
+    hdr[40] = 'T'
+    hdr[41] = 0x78
+    hdr[42] = 0x01
+    crc32(0xFFFF_FFFF, hdr[37..43])
+}
+
+priv fn write_png_tail(mut tail: [u8], s1: u32, s2: u32, idat_crc: u32) {
+    let adler = (s2 << 16) | s1
+    std.bytes.store_u32_be_slice(mut tail, 0, adler)
+    let crc = crc32(idat_crc, tail[0..4]) ^ 0xFFFF_FFFF
+    std.bytes.store_u32_be_slice(mut tail, 4, crc)
+    tail[8] = 0
+    tail[9] = 0
+    tail[10] = 0
+    tail[11] = 0
+    tail[12] = 'I'
+    tail[13] = 'E'
+    tail[14] = 'N'
+    tail[15] = 'D'
+    tail[16] = 0xAE
+    tail[17] = 0x42
+    tail[18] = 0x60
+    tail[19] = 0x82
+}
+
+pub fn encode_png(xrgb: [u32], w: i32, h: i32, stride_px: i32) -> Option<Vec<u8>> {
+    let .Some(layout) = validate_png_layout(xrgb, w, h, stride_px) else {
+        return .None
+    }
+    let total_bytes = 41 + layout.zlib_bytes.to_u64() + 16
+    let out = std.bytes.Bytes.zeroed(total_bytes)
+    let idat_crc = write_png_header(mut out.slice_mut(0, 43), w.to_u32(), h.to_u32(), layout.zlib_bytes)
+
+    let pos: u64 = 43
+    let s1: u32 = 1
+    let s2: u32 = 0
+    let y: u64 = 0
+    while y < layout.h_us {
+        let rem_rows = layout.h_us - y
+        let nrows = if rem_rows < layout.rows_per_blk { rem_rows } else { layout.rows_per_blk }
+        let chunk = nrows * layout.row_bytes
+        let l16 = chunk.to_u16()
+        let nl16 = l16 ^ 0xFFFF
+        let blk_end = pos + 5 + chunk
+        let blk = out.slice_mut(pos, blk_end)
+        blk[0] = if y + nrows == layout.h_us { 0x01 } else { 0x00 }
+        blk[1] = (l16 & 0xFF).to_u8()
+        blk[2] = (l16 >> 8).to_u8()
+        blk[3] = (nl16 & 0xFF).to_u8()
+        blk[4] = (nl16 >> 8).to_u8()
+
+        let d_off: u64 = 5
+        for _ in 0..nrows {
+            let row_start = y * layout.stride_us
+            pack_scanline_rgb(xrgb[row_start..row_start + layout.w_us], mut blk[d_off..d_off + layout.row_bytes])
+            d_off += layout.row_bytes
+            y += 1
+        }
+        adler32(blk[5..5 + chunk], mut s1, mut s2)
+        idat_crc = crc32(idat_crc, blk)
+        pos = blk_end
+    }
+
+    write_png_tail(mut out.slice_mut(pos, pos + 20), s1, s2, idat_crc)
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+@overflow(wrap)
+priv fn stream_png_to_fd(
+    fd: std.os.Fd,
+    xrgb: [u32],
+    w: u32,
+    h: u32,
+    layout: PngLayout,
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let blk_buf: [u8; 65604] = [0; 65604]
+    let idat_crc = write_png_header(mut blk_buf[0..43], w, h, layout.zlib_bytes)
+
+    let s1: u32 = 1
+    let s2: u32 = 0
+    let y: u64 = 0
+    let first = true
+    while y < layout.h_us {
+        let rem_rows = layout.h_us - y
+        let nrows = if rem_rows < layout.rows_per_blk { rem_rows } else { layout.rows_per_blk }
+        let chunk = nrows * layout.row_bytes
+        let l16 = chunk.to_u16()
+        let nl16 = l16 ^ 0xFFFF
+        let is_last = y + nrows == layout.h_us
+        let base: u64 = if first { 43 } else { 0 }
+        let blk_end = base + 5 + chunk
+        blk_buf[base] = if is_last { 0x01 } else { 0x00 }
+        blk_buf[base + 1] = (l16 & 0xFF).to_u8()
+        blk_buf[base + 2] = (l16 >> 8).to_u8()
+        blk_buf[base + 3] = (nl16 & 0xFF).to_u8()
+        blk_buf[base + 4] = (nl16 >> 8).to_u8()
+
+        let d_off: u64 = base + 5
+        for _ in 0..nrows {
+            let row_start = y * layout.stride_us
+            pack_scanline_rgb(xrgb[row_start..row_start + layout.w_us], mut blk_buf[d_off..d_off + layout.row_bytes])
+            d_off += layout.row_bytes
+            y += 1
+        }
+        adler32(blk_buf[base + 5..blk_end], mut s1, mut s2)
+        idat_crc = crc32(idat_crc, blk_buf[base..blk_end])
+        let write_end = if is_last {
+            write_png_tail(mut blk_buf[blk_end..blk_end + 20], s1, s2, idat_crc)
+            blk_end + 20
+        } else {
+            blk_end
+        }
+        std.sys.Fs.write_all(fd, blk_buf[0..write_end])?
+        first = false
+    }
+}
+
+pub fn write_png(path: str, xrgb: [u32], w: i32, h: i32, stride_px: i32) -> bool needs { std.sys.Fs } {
+    if path.is_empty() {
+        return false
+    }
+    let .Some(layout) = validate_png_layout(xrgb, w, h, stride_px) else {
+        return false
+    }
+    let opened = try std.sys.Fs.open(path, .Truncate)
+    match opened {
+        .Err(_) => false,
+        .Ok(fd) => {
+            let wrote = try stream_png_to_fd(fd, xrgb, w.to_u32(), h.to_u32(), layout)
+            let closed = try std.sys.Fs.close(move fd)
+            wrote.is_ok() && closed.is_ok()
+        }
+    }
+}
+
+priv fn verify_png_bytes(data: [u8], w: u32, h: u32) {
+    assert data.len() >= 67
+    assert data[0] == 137 && data[1] == 80 && data[2] == 78 && data[3] == 71
+    assert data[4] == 13 && data[5] == 10 && data[6] == 26 && data[7] == 10
+    assert std.bytes.load_u32_be(data, 8) == 13
+    assert data[12] == 'I' && data[13] == 'H' && data[14] == 'D' && data[15] == 'R'
+    assert std.bytes.load_u32_be(data, 16) == w
+    assert std.bytes.load_u32_be(data, 20) == h
+    assert data[24] == 8 && data[25] == 2 && data[26] == 0 && data[27] == 0 && data[28] == 0
+    let ihdr_crc = crc32(0xFFFF_FFFF, data[12..29]) ^ 0xFFFF_FFFF
+    assert std.bytes.load_u32_be(data, 29) == ihdr_crc
+
+    let idat_len = std.bytes.load_u32_be(data, 33).to_u64()
+    assert data[37] == 'I' && data[38] == 'D' && data[39] == 'A' && data[40] == 'T'
+    assert data[41] == 0x78 && data[42] == 0x01
+    let idat_end = 41 + idat_len
+    let idat_crc = crc32(0xFFFF_FFFF, data[37..idat_end]) ^ 0xFFFF_FFFF
+    assert std.bytes.load_u32_be(data, idat_end) == idat_crc
+
+    let pos: u64 = 43
+    let raw_end = idat_end - 4
+    let s1: u32 = 1
+    let s2: u32 = 0
+    let saw_last = false
+    while pos < raw_end {
+        let bfinal = data[pos]
+        let blen = std.bytes.load_u16_le(data, pos + 1).to_u64()
+        let nlen = std.bytes.load_u16_le(data, pos + 3).to_u64()
+        assert (blen ^ nlen) == 0xFFFF
+        adler32(data[pos + 5..pos + 5 + blen], mut s1, mut s2)
+        pos += 5 + blen
+        if bfinal == 1 {
+            saw_last = true
+        }
+    }
+    assert saw_last
+    assert pos == raw_end
+    let expected_adler = (s2 << 16) | s1
+    assert std.bytes.load_u32_be(data, raw_end) == expected_adler
+
+    let iend = idat_end + 4
+    assert iend + 12 == data.len()
+    assert std.bytes.load_u32_be(data, iend) == 0
+    assert data[iend + 4] == 'I' && data[iend + 5] == 'E' && data[iend + 6] == 'N' && data[iend + 7] == 'D'
+    assert data[iend + 8] == 0xAE && data[iend + 9] == 0x42 && data[iend + 10] == 0x60 && data[iend + 11] == 0x82
+}
+
+test "crc32 standard vector" {
+    let c = crc32(0xFFFF_FFFF, b"123456789") ^ 0xFFFF_FFFF
+    assert c == 0xCBF4_3926
+    let long_buf = std.bytes.Bytes.zeroed(1024)
+    let sl = long_buf.slice_mut(0, 1024)
+    for i in 0u64..1024 {
+        sl[i] = ((i * 37 + 13) & 0xFF).to_u8()
+    }
+    let c1 = crc32(0xFFFF_FFFF, sl)
+    let c2 = crc32(0xFFFF_FFFF, sl[0..500])
+    c2 = crc32(c2, sl[500..1024])
+    assert c1 == c2
+}
+
+test "adler32 standard vector and nmax boundary" {
+    let s1: u32 = 1
+    let s2: u32 = 0
+    adler32(b"Wikipedia", mut s1, mut s2)
+    assert ((s2 << 16) | s1) == 0x11E6_0398
+
+    let d1: u32 = 1
+    let d2: u32 = 0
+    adler32(b"123456789", mut d1, mut d2)
+    assert ((d2 << 16) | d1) == 0x091E_01DE
+
+    let big = std.bytes.Bytes.zeroed(12000)
+    let bsl = big.slice_mut(0, 12000)
+    for i in 0u64..12000 {
+        bsl[i] = ((i * 19 + 7) & 0xFF).to_u8()
+    }
+    let fast_s1: u32 = 1
+    let fast_s2: u32 = 0
+    adler32(bsl, mut fast_s1, mut fast_s2)
+
+    let ref_s1: u32 = 1
+    let ref_s2: u32 = 0
+    for i in 0u64..12000 {
+        ref_s1 = (ref_s1 + bsl[i].to_u32()) % 65521
+        ref_s2 = (ref_s2 + ref_s1) % 65521
+    }
+    assert fast_s1 == ref_s1
+    assert fast_s2 == ref_s2
+}
+
+test "encode_png small and 800x600 valid structure" {
+    let small = kbit.rng.make_img_buf(11, 5, .Xrgb8888, 42)
+    let .Some(s_png) = encode_png(small.view_of(), 11, 5, 11) else {
+        assert false
+        return
+    }
+    verify_png_bytes(s_png.view_of(), 11, 5)
+    assert s_png[48] == 0
+    assert s_png[49] == ((small[0] >> 16) & 0xFF).to_u8()
+    assert s_png[50] == ((small[0] >> 8) & 0xFF).to_u8()
+    assert s_png[51] == (small[0] & 0xFF).to_u8()
+
+    let big = kbit.rng.make_img_buf(800, 600, .Xrgb8888, 0xCAFE_BABE)
+    let .Some(b_png) = encode_png(big.view_of(), 800, 600, 800) else {
+        assert false
+        return
+    }
+    verify_png_bytes(b_png.view_of(), 800, 600)
+    assert encode_png(small.view_of(), 0, 5, 0) is .None
+    assert encode_png(small.view_of(), 11, 5, 10) is .None
+    assert encode_png(small.view_of(), 12, 5, 12) is .None
+
+    let strided = kbit.rng.make_img_buf(19, 7, .Xrgb8888, 99)
+    let .Some(st_png) = encode_png(strided.view_of(), 13, 7, 19) else {
+        assert false
+        return
+    }
+    verify_png_bytes(st_png.view_of(), 13, 7)
+}
+
+test "write_png streams valid file" {
+    let img = kbit.rng.make_img_buf(17, 9, .Xrgb8888, 7)
+    let .Some(expected) = encode_png(img.view_of(), 17, 9, 17) else {
+        assert false
+        return
+    }
+    provide { std.sys.MemFs } {
+        assert write_png("out.png", img.view_of(), 17, 9, 17)
+        assert !write_png("", img.view_of(), 17, 9, 17)
+        let .Ok(got) = try std.sys.Fs.read("out.png") else {
+            assert false
+            return
+        }
+        assert got.len() == expected.len()
+        for i in 0..expected.len() {
+            assert got[i] == expected[i]
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn write_png_zero_alloc_step(px: [u32], w: i32, h: i32) -> bool needs { std.sys.Fs } {
+    write_png("/dev/null", px, w, h, w)
+}
+
+test "write_png steady state zero heap allocs" {
+    let img = kbit.rng.make_img_buf(64, 32, .Xrgb8888, 123)
+    provide { std.sys.Host } {
+        assert write_png_zero_alloc_step(img.view_of(), 64, 32)
+    }
+}

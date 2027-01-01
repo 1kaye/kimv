@@ -1,0 +1,360 @@
+namespace kimv
+
+test "default config options aliases and binds" {
+    let cfg = default_config()
+    assert cfg.drag_and_drop
+    assert cfg.file_dialog
+    assert cfg.file_dialog_floating
+    assert cfg.browse_directory
+    assert cfg.bg_mode == .Solid
+    assert cfg.bg_color == 0x000000
+    assert cfg.scaling == .Full
+    assert cfg.upscaling == .Linear
+    assert cfg.width == 1280
+    assert cfg.height == 720
+    assert !cfg.fullscreen
+    assert cfg.initial_pan_x == 50.0
+    assert cfg.initial_pan_y == 50.0
+    assert cfg.loop_input
+    assert !cfg.recursively
+    assert !cfg.list_files_at_exit
+    assert cfg.slideshow_duration == 0.0
+    assert !cfg.overlay
+    assert !cfg.overlay_position_bottom
+    assert cfg.overlay_font_scale == 1
+    assert cfg.overlay_text_color == 0xFFFFFF
+    assert cfg.overlay_text_alpha == 0xFF
+    assert cfg.overlay_bg_color == 0x000000
+    assert cfg.overlay_bg_alpha == 0xC3
+    assert !cfg.suppress_default_binds
+
+    assert cfg.aliases.len() == 8
+    assert resolve_alias(cfg, "q") == .Some("quit")
+    assert resolve_alias(cfg, "n") == .Some("next")
+    assert resolve_alias(cfg, "p") == .Some("prev")
+    assert resolve_alias(cfg, "g") == .Some("goto")
+    assert resolve_alias(cfg, "z") == .Some("zoom")
+    assert resolve_alias(cfg, "o") == .Some("open")
+    assert resolve_alias(cfg, "ss") == .Some("slideshow")
+    assert resolve_alias(cfg, "bg") == .Some("background")
+
+    assert cfg.binds.len() == 34
+    assert match_key(cfg, "q") == (.Exact, "quit")
+    assert match_key(cfg, "g") == (.Prefix, "")
+    assert match_key(cfg, "gg") == (.Exact, "goto 1")
+    assert match_key(cfg, "<Shift+G>") == (.Exact, "goto -1")
+    assert match_key(cfg, "<Ctrl+r>") == (.Exact, "rotate by 90")
+    assert match_key(cfg, "<Ctrl+o>") == (.Exact, "open_dialog")
+    assert match_key(cfg, "<period>") == (.Exact, "next_frame")
+    assert match_key(cfg, "<space>") == (.Exact, "toggle_playing")
+    assert match_key(cfg, "unknown") == (.None, "")
+    assert match_key(cfg, "") == (.None, "")
+}
+
+test "apply_toml options aliases binds and clamping" {
+    let cfg = Config {}
+    let toml = "# comment\n[options] # inline\nbackground = \"checks\"\nscaling_mode = 'shrink'\nupscaling_method = \"nearest_neighbour\"\nwidth = 99999999\nheight = 24000\nfullscreen = true\ninitial_pan = [25, 75]\nloop_input = false\nrecursively = true\nlist_files_at_exit = true\nslideshow_duration = 120000\noverlay = true\noverlay_position_bottom = true\noverlay_font = \"Monospace:32\"\noverlay_text_color = \"112233\"\noverlay_text_alpha = \"80\"\noverlay_background_color = \"445566\"\noverlay_background_alpha = \"fe\"\ndrag_and_drop = false\nfile_dialog = false\nfile_dialog_floating = false\nbrowse_directory = false\n[aliases]\nbye = \"quit\"\n[binds]\n\"<Ctrl+r>\" = \"rotate by 180\"\n"
+    assert apply_toml(mut cfg, toml)
+    assert cfg.bg_mode == .Checks
+    assert cfg.scaling == .Shrink
+    assert cfg.upscaling == .Nearest
+    assert cfg.width == 16384
+    assert cfg.height == 16384
+    assert cfg.fullscreen
+    assert cfg.initial_pan_x == 25.0
+    assert cfg.initial_pan_y == 75.0
+    assert !cfg.loop_input
+    assert cfg.recursively
+    assert cfg.list_files_at_exit
+    assert cfg.slideshow_duration == 86400.0
+    assert cfg.overlay
+    assert cfg.overlay_position_bottom
+    assert cfg.overlay_font == "Monospace:32"
+    assert cfg.overlay_font_scale == 2
+    assert cfg.overlay_text_color == 0x112233
+    assert cfg.overlay_text_alpha == 0x80
+    assert cfg.overlay_bg_color == 0x445566
+    assert cfg.overlay_bg_alpha == 0xFE
+    assert !cfg.drag_and_drop
+    assert !cfg.file_dialog
+    assert !cfg.file_dialog_floating
+    assert !cfg.browse_directory
+    assert resolve_alias(cfg, "bye") == .Some("quit")
+
+    apply_default_binds(mut cfg)
+    assert match_key(cfg, "<Ctrl+r>") == (.Exact, "rotate by 180")
+    assert match_key(cfg, "<Ctrl+o>") == (.None, "")
+    assert match_key(cfg, "q") == (.Exact, "quit")
+}
+
+test "strict hex background and nan inf sanitization" {
+    assert parse_background("checks") == .Some((.Checks, 0))
+    assert parse_background("1e1e2e") == .Some((.Solid, 0x1E1E2E))
+    assert parse_background("FFFFFF") == .Some((.Solid, 0xFFFFFF))
+    assert parse_background("-00001") == .None
+    assert parse_background("  0x12") == .None
+    assert parse_background("+00001") == .None
+    assert parse_background("12345") == .None
+    assert parse_background(" 000000") == .None
+    assert parse_background("000000 ") == .None
+    assert parse_background("0x112233") == .None
+
+    let cfg = Config {}
+    let bad = "[options]\nwidth = 0\nheight = -10\ninitial_pan = [nan, 1e12]\nslideshow_duration = inf\noverlay_text_color = \"-00001\"\noverlay_text_alpha = \"+f\"\noverlay_background_color = \"  0x12\"\noverlay_background_alpha = \" f\"\nbackground = \"+00001\"\n"
+    assert apply_toml(mut cfg, bad)
+    assert cfg.width == 1280
+    assert cfg.height == 720
+    assert std.f64.is_finite(cfg.initial_pan_x) && cfg.initial_pan_x == 50.0
+    assert std.f64.is_finite(cfg.initial_pan_y) && cfg.initial_pan_y == 50.0
+    assert cfg.slideshow_duration == 0.0
+    assert cfg.overlay_text_color == 0xFFFFFF
+    assert cfg.overlay_text_alpha == 0xFF
+    assert cfg.overlay_bg_color == 0x000000
+    assert cfg.overlay_bg_alpha == 0xC3
+    assert cfg.bg_mode == .Solid && cfg.bg_color == 0x000000
+
+    assert apply_toml(mut cfg, "[options]\ninitial_pan = [-50, 999]\noverlay_font = \"Monospace:26\"\n")
+    assert cfg.initial_pan_x == 0.0
+    assert cfg.initial_pan_y == 100.0
+    assert cfg.overlay_font_scale == 2
+
+    assert apply_toml(mut cfg, "[options]\noverlay_font = \"Monospace:25\"\n")
+    assert cfg.overlay_font_scale == 1
+}
+
+test "fractional slideshow_duration parsing and sanitization" {
+    let cfg = Config {}
+    assert apply_toml(mut cfg, "[options]\nslideshow_duration = 0.5\n")
+    assert cfg.slideshow_duration == 0.5
+
+    assert apply_toml(mut cfg, "[options]\nslideshow_duration = 5\n")
+    assert cfg.slideshow_duration == 5.0
+
+    assert apply_toml(mut cfg, "[options]\nslideshow_duration = nan\n")
+    assert cfg.slideshow_duration == 5.0
+
+    assert apply_toml(mut cfg, "[options]\nslideshow_duration = inf\n")
+    assert cfg.slideshow_duration == 5.0
+
+    assert apply_toml(mut cfg, "[options]\nslideshow_duration = -inf\n")
+    assert cfg.slideshow_duration == 5.0
+
+    assert apply_toml(mut cfg, "[options]\nslideshow_duration = -2.5\n")
+    assert cfg.slideshow_duration == 5.0
+
+    assert apply_toml(mut cfg, "[options]\nslideshow_duration = 999999.5\n")
+    assert cfg.slideshow_duration == 86400.0
+
+    assert apply_toml(mut cfg, "[options]\nslideshow_duration = 0\n")
+    assert cfg.slideshow_duration == 0.0
+}
+
+test "overlay_text and title_text utf8 boundary cap at 255 bytes" {
+    let b = std.bytes.Bytes.with_capacity(300)
+    for _ in 0u64..100 {
+        b.push_str("éa")
+    }
+    let long_s = b.to_str() ?? ""
+    assert long_s.len() == 300
+
+    let doc_b = std.bytes.Bytes.with_capacity(700)
+    doc_b.push_str("[options]\noverlay_text = \"")
+    doc_b.push_str(long_s)
+    doc_b.push_str("\"\ntitle_text = \"")
+    doc_b.push_str(long_s)
+    doc_b.push_str("\"\n")
+    let doc = doc_b.to_str() ?? ""
+
+    let cfg = Config {}
+    assert apply_toml(mut cfg, doc)
+    assert cfg.overlay_text.len() <= 255
+    assert cfg.overlay_text.len() >= 253
+    assert cfg.title_text.len() <= 255
+    assert cfg.title_text.len() >= 253
+}
+
+test "bind_set update append remove and file_dialog matrix" {
+    let cfg = Config {}
+    bind_set(mut cfg, "a", "zoom actual")
+    assert match_key(cfg, "a") == (.Exact, "zoom actual")
+    bind_set(mut cfg, "a", "center")
+    assert match_key(cfg, "a") == (.Exact, "center")
+    bind_set(mut cfg, "a", "")
+    assert match_key(cfg, "a") == (.None, "")
+    bind_set(mut cfg, "", "quit")
+    assert cfg.binds.is_empty()
+
+    let rng = kbit.rng.Rng.new(0xFD00)
+    for _ in 0u64..64 {
+        let fd = (rng.next() & 1) != 0
+        let fdf = (rng.next() & 1) != 0
+        let suppress = (rng.next() & 1) != 0
+        let user_override = (rng.next() & 1) != 0
+        let doc_b = std.bytes.Bytes.with_capacity(160)
+        doc_b.push_str("[options]\nfile_dialog = ")
+        doc_b.push_str(if fd { "true" } else { "false" })
+        doc_b.push_str("\nfile_dialog_floating = ")
+        doc_b.push_str(if fdf { "true" } else { "false" })
+        doc_b.push_str("\nsuppress_default_binds = ")
+        doc_b.push_str(if suppress { "true" } else { "false" })
+        doc_b.push_str("\n")
+        if user_override {
+            doc_b.push_str("[binds]\n\"<Ctrl+o>\" = \"quit\"\n")
+        }
+        let doc = doc_b.to_str() ?? ""
+        let c = Config {}
+        assert apply_toml(mut c, doc)
+        apply_default_binds(mut c)
+        assert c.file_dialog == fd
+        assert c.file_dialog_floating == fdf
+        let res = match_key(c, "<Ctrl+o>")
+        if user_override {
+            assert res == (.Exact, "quit")
+        } else if fd && !suppress {
+            assert res == (.Exact, "open_dialog")
+        } else {
+            assert res == (.None, "")
+        }
+    }
+}
+
+test "format_key modifiers punctuation and special keys" {
+    assert format_key(0x0000, 0) == .None
+    assert format_key(0xFFE1, kbit.types.MOD_SHIFT) == .None
+    assert format_key(0xFFE3, kbit.types.MOD_CTRL) == .None
+    assert format_key(0xFFE9, kbit.types.MOD_ALT) == .None
+    assert format_key(0xFFEB, kbit.types.MOD_LOGO) == .None
+    assert format_key(0xFFE5, 0) == .None
+
+    assert format_key('q', 0) == .Some("q")
+    assert format_key('1', 0) == .Some("1")
+    assert format_key('G', kbit.types.MOD_SHIFT) == .Some("<Shift+G>")
+    assert format_key('r', kbit.types.MOD_CTRL) == .Some("<Ctrl+r>")
+    assert format_key('o', kbit.types.MOD_CTRL) == .Some("<Ctrl+o>")
+    assert format_key('x', kbit.types.MOD_CTRL | kbit.types.MOD_ALT | kbit.types.MOD_SHIFT) == .Some("<Ctrl+Meta+Shift+x>")
+
+    assert format_key(kbit.types.KEY_SPACE, 0) == .Some("<space>")
+    assert format_key('.', 0) == .Some("<period>")
+    assert format_key('+', 0) == .Some("<plus>")
+    assert format_key('+', kbit.types.MOD_SHIFT) == .Some("<Shift+plus>")
+    assert format_key('-', 0) == .Some("<minus>")
+    assert format_key('=', 0) == .Some("<equal>")
+    assert format_key('[', 0) == .Some("<bracketleft>")
+    assert format_key(']', 0) == .Some("<bracketright>")
+
+    assert format_key(kbit.types.KEY_LEFT, 0) == .Some("<Left>")
+    assert format_key(kbit.types.KEY_RIGHT, 0) == .Some("<Right>")
+    assert format_key(kbit.types.KEY_UP, 0) == .Some("<Up>")
+    assert format_key(kbit.types.KEY_DOWN, 0) == .Some("<Down>")
+    assert format_key(kbit.types.KEY_RETURN, 0) == .Some("<Return>")
+    assert format_key(kbit.types.KEY_ESCAPE, 0) == .Some("<Escape>")
+    assert format_key(kbit.types.KEY_BACKSPACE, 0) == .Some("<BackSpace>")
+    assert format_key(kbit.types.KEY_HOME, 0) == .Some("<Home>")
+    assert format_key(kbit.types.KEY_END, 0) == .Some("<End>")
+    assert format_key(kbit.types.KEY_DELETE, 0) == .Some("<Delete>")
+    assert format_key(kbit.types.KEY_TAB, 0) == .Some("<Tab>")
+    assert format_key(0xFFBE, 0) == .Some("<F1>")
+    assert format_key(0xFFC9, 0) == .Some("<F12>")
+}
+
+test "split_commands quotes and escapes" {
+    let p1 = split_commands("pan 10 0; exec echo \"a;b\"; quit")
+    assert p1.len() == 3
+    assert p1[0] == "pan 10 0"
+    assert p1[1] == "exec echo \"a;b\""
+    assert p1[2] == "quit"
+
+    let p2 = split_commands("exec echo \"a\\\"b\"; quit")
+    assert p2.len() == 2
+    assert p2[0] == "exec echo \"a\\\"b\""
+    assert p2[1] == "quit"
+
+    let p3 = split_commands("exec echo a\\;b; exec echo 'c\\;d'; ; ")
+    assert p3.len() == 2
+    assert p3[0] == "exec echo a;b"
+    assert p3[1] == "exec echo 'c\\;d'"
+}
+
+test "expand_vars_with and env_pairs all 11 variables" {
+    let ctx = VarContext {
+        pid: 42,
+        current_file: "photo.jpg",
+        scaling_mode: "full",
+        loading: true,
+        current_index: 2,
+        file_count: 10,
+        width: 1920,
+        height: 1080,
+        scale_pct: 75,
+        slideshow_duration: 5.0,
+        slideshow_elapsed: 3.0,
+    }
+    let out = expand_vars_with(
+        r"[${imv_current_index}/${imv_file_count}] $imv_width x $kimv_height $imv_current_file pid=$kimv_pid mode=${kimv_scaling_mode} load=$imv_loading scale=${imv_scale}% ss=$imv_slideshow_duration/$kimv_slideshow_elapsed env=$CUSTOM_ENV miss=$imv_nope lit=$9 ${unclosed",
+        ctx,
+        { k => if k == "CUSTOM_ENV" { .Some("ok") } else { .None } },
+    )
+    assert out == r"[2/10] 1920 x 1080 photo.jpg pid=42 mode=full load=1 scale=75% ss=5/3 env=ok miss= lit=$9 ${unclosed"
+
+    let pairs = env_pairs(ctx)
+    assert pairs.len() == 22
+    assert pairs[0] == ("imv_pid", "42")
+    assert pairs[1] == ("kimv_pid", "42")
+    assert pairs[2] == ("imv_current_file", "photo.jpg")
+    assert pairs[3] == ("kimv_current_file", "photo.jpg")
+    assert pairs[20] == ("imv_slideshow_elapsed", "3")
+    assert pairs[21] == ("kimv_slideshow_elapsed", "3")
+
+    let frac_ctx = VarContext {
+        slideshow_duration: 0.5,
+        slideshow_elapsed: 1.25,
+    }
+    assert expand_vars_with(r"$imv_slideshow_duration/$kimv_slideshow_elapsed", frac_ctx, { _ => .None }) == "0.5/1.25"
+
+    let bad_ctx = VarContext {
+        slideshow_duration: std.f64.NAN,
+        slideshow_elapsed: std.f64.INFINITY,
+    }
+    assert expand_vars_with(r"$imv_slideshow_duration/$kimv_slideshow_elapsed", bad_ctx, { _ => .None }) == "0/0"
+
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("KIMV_TEST_VAR", "hello")
+        assert expand_vars(r"$imv_current_file:$KIMV_TEST_VAR", ctx) == "photo.jpg:hello"
+    }
+}
+
+test "load_config precedence and bootstrap with MemFs" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/etc/kimv") catch { _ => assert false }
+        std.sys.write_text("/etc/kimv/config.toml", "[options]\nwidth = 1600\noverlay = true\n") catch { _ => assert false }
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/home/u/.config")
+
+        let c1 = load_config()
+        assert c1.width == 1600
+        assert c1.overlay
+        assert match_key(c1, "q") == (.Exact, "quit")
+        let bootstrapped = (try std.sys.Fs.exists("/home/u/.config/kimv/config.toml")).ok() ?? false
+        assert bootstrapped
+
+        std.sys.write_text("/custom.toml", "[options]\nwidth = 800\nsuppress_default_binds = true\n[binds]\n\"z\" = \"quit\"\n") catch { _ => assert false }
+        std.sys.Env.Test.set("kimv_config", "/custom.toml")
+        let c2 = load_config()
+        assert c2.width == 800
+        assert c2.suppress_default_binds
+        assert match_key(c2, "z") == (.Exact, "quit")
+        assert match_key(c2, "q") == (.None, "")
+    }
+}
+
+test "fallback bootstrap enables browse_directory and toml disables it" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/home/fb/.config")
+        let cfg = load_config()
+        assert cfg.browse_directory
+        let seeded = (try std.sys.Fs.read_text("/home/fb/.config/kimv/config.toml")).ok() ?? ""
+        assert seeded.contains("browse_directory = true")
+
+        assert apply_toml(mut cfg, "[options]\nbrowse_directory = false\n")
+        assert !cfg.browse_directory
+    }
+}

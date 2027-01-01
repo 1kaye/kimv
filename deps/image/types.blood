@@ -1,0 +1,171 @@
+namespace image
+
+pub const DEFAULT_MAX_PIXELS: u64 = 32_000_000
+/// Hard ceiling for a single RGBA8 buffer, even with a caller-supplied cap.
+pub const MAX_RASTER_PIXELS: u64 = 268_435_456 / 4
+/// Hard ceiling for a single 16-bit sample buffer (256 MiB at two bytes per sample).
+pub const MAX_RASTER_SAMPLES16: u64 = 268_435_456 / 2
+pub const DEFAULT_MAX_CHUNKS: u64 = 4096
+pub const ABI_HEADER_BYTES: u64 = 16
+
+@derive(Eq, Show, Copy)
+pub enum Format { Png, Jpeg, Gif, Webp, Bmp, Qoi, Ppm, Tga, Tiff }
+
+pub fn Format.mime(f: Format) -> str {
+    match f {
+        .Png => "image/png",
+        .Jpeg => "image/jpeg",
+        .Gif => "image/gif",
+        .Webp => "image/webp",
+        .Bmp => "image/bmp",
+        .Qoi => "image/qoi",
+        .Ppm => "image/x-portable-pixmap",
+        .Tga => "image/x-tga",
+        .Tiff => "image/tiff",
+    }
+}
+
+/// Dimensions and the source sample layout. Indexed PNG and GIF have one channel;
+/// transparency is reported separately. EXIF orientation is deliberately not applied.
+@derive(Eq, Show, Copy)
+pub struct Header {
+    format: Format,
+    w: u32,
+    h: u32,
+    channels: u8,
+    has_alpha: bool,
+}
+
+@derive(Eq, Show, Copy)
+pub struct Caps {
+    max_pixels: u64 = DEFAULT_MAX_PIXELS,
+    max_chunks: u64 = DEFAULT_MAX_CHUNKS,
+}
+
+pub fn Caps.default() -> Caps { Caps {} }
+
+@derive(Eq, Show, Copy)
+pub enum Error {
+    Malformed,
+    Unsupported,
+    PixelLimit { w: u32, h: u32 },
+}
+
+@derive(Eq, Show, Copy)
+pub struct Limits {
+    max_width: u32 = 2000,
+    max_height: u32 = 2000,
+    max_base64_bytes: u64 = 5_242_880,
+    auto_resize: bool = true,
+    background: u32 = 0x00ff_ffff,
+    max_pixels: u64 = DEFAULT_MAX_PIXELS,
+    max_chunks: u64 = DEFAULT_MAX_CHUNKS,
+}
+
+pub fn Limits.default() -> Limits { Limits {} }
+
+pub struct Image {
+    w: u32,
+    h: u32,
+    pixels: Vec<u8>,
+}
+
+/// Channel layout of tightly packed pixel samples.
+@derive(Eq, Show, Copy)
+pub enum ColorType { Gray, GrayAlpha, Rgb, Rgba }
+
+pub fn ColorType.channels(c: ColorType) -> u8 {
+    match c {
+        .Gray => 1,
+        .GrayAlpha => 2,
+        .Rgb => 3,
+        .Rgba => 4,
+    }
+}
+
+pub fn ColorType.has_alpha(c: ColorType) -> bool {
+    match c {
+        .Gray | .Rgb => false,
+        .GrayAlpha | .Rgba => true,
+    }
+}
+
+/// Tightly packed native-endian 16-bit samples, left to right and top to bottom.
+/// `samples.len()` must equal `width * height * color.channels()`.
+pub struct Image16 {
+    pub width: u32,
+    pub height: u32,
+    pub color: ColorType,
+    pub samples: Vec<u16>,
+}
+
+/// Validates the pixel budget (`limit` and [[MAX_RASTER_PIXELS]]) and the 16-bit sample ceiling
+/// ([[MAX_RASTER_SAMPLES16]]), returning `width * height * color.channels()`.
+pub fn pixel_samples16(width: u32, height: u32, color: ColorType, limit: u64) -> u64 fails { Error } {
+    let _ = pixel_bytes(width, height, limit)?
+    let channels = color.channels().to_u64()
+    let count = width.to_u64() * height.to_u64()
+    if count > MAX_RASTER_SAMPLES16 / channels { fail .PixelLimit { w: width, h: height } }
+    count * channels
+}
+
+/// Checks dimensions and sample count of a 16-bit raster, enforcing `limit`,
+/// [[MAX_RASTER_PIXELS]], and [[MAX_RASTER_SAMPLES16]], and returns the sample count.
+/// Zero dimensions fail with `Unsupported`; a mismatched buffer length fails with `Malformed`.
+pub fn Image16.validate(source: view Image16, limit: u64) -> u64 fails { Error } {
+    if source.width == 0 || source.height == 0 { fail .Unsupported }
+    let samples = pixel_samples16(source.width, source.height, source.color, limit)?
+    if source.samples.len() != samples { fail .Malformed }
+    samples
+}
+
+/// Converts straight 16-bit samples to tightly packed RGBA8 by keeping each sample's high byte,
+/// matching `png_decode`'s `.Libpng` 16-bit strip.
+pub fn Image16.to_rgba8(source: view Image16) -> Image fails { Error } {
+    let total = source.validate(MAX_RASTER_PIXELS)?
+    let count = source.width.to_u64() * source.height.to_u64()
+    let pixels: Vec<u8> = Vec.filled(count * 4, 0)
+    let dst = pixels.view_of_mut()
+    let samples = source.samples.view_of()
+    let step = source.color.channels().to_u64()
+    let i: u64 = 0
+    let at: u64 = 0
+    while i < total {
+        let pixel = match source.color {
+            .Gray => {
+                let g = (samples[i] >> 8).to_u8()
+                rgba_word(g, g, g, 255)
+            },
+            .GrayAlpha => {
+                let g = (samples[i] >> 8).to_u8()
+                let a = (samples[i + 1] >> 8).to_u8()
+                rgba_word(g, g, g, a)
+            },
+            .Rgb => {
+                let r = (samples[i] >> 8).to_u8()
+                let g = (samples[i + 1] >> 8).to_u8()
+                let b = (samples[i + 2] >> 8).to_u8()
+                rgba_word(r, g, b, 255)
+            },
+            .Rgba => {
+                let r = (samples[i] >> 8).to_u8()
+                let g = (samples[i + 1] >> 8).to_u8()
+                let b = (samples[i + 2] >> 8).to_u8()
+                let a = (samples[i + 3] >> 8).to_u8()
+                rgba_word(r, g, b, a)
+            },
+        }
+        std.bytes.store_u32_le_slice(mut dst, at, pixel)
+        i += step
+        at += 4
+    }
+    Image { w: source.width, h: source.height, pixels: move pixels }
+}
+
+pub enum NormalizeResult {
+    Unchanged,
+    Content { bytes: Vec<u8>, mime: str },
+    SizeError { w: u32, h: u32, input_base64_bytes: u64 },
+    DecodeError,
+    Unsupported,
+}

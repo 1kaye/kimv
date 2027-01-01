@@ -1,0 +1,123 @@
+namespace kbit
+
+pub const VERSION_MAJOR: u32 = 0
+pub const VERSION_MINOR: u32 = 5
+pub const VERSION_PATCH: u32 = 0
+pub const VERSION_STR: str = "0.5.0"
+
+pub fn version_string() -> str {
+    VERSION_STR
+}
+
+pub fn now_ms() -> i64 {
+    (std.perf.now_ns() / 1_000_000).to_i64()
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0C
+}
+
+priv fn starts_with_bytes(s: [u8], prefix: [u8]) -> bool {
+    if s.len() < prefix.len() {
+        return false
+    }
+    for i in 0..prefix.len() {
+        if s[i] != prefix[i] {
+            return false
+        }
+    }
+    true
+}
+
+pub fn decode_uri(raw: str) -> Option<str> {
+    let bytes: [u8] = raw
+    let start: u64 = 0
+    let end: u64 = bytes.len()
+    while start < end && is_ascii_ws(bytes[start]) {
+        start += 1
+    }
+    while end > start && is_ascii_ws(bytes[end - 1]) {
+        end -= 1
+    }
+    let trimmed = bytes[start..end]
+    if trimmed.len() == 0 || (trimmed.len() == 1 && trimmed[0] == '-') {
+        return .None
+    }
+    let is_uri = starts_with_bytes(trimmed, b"file://")
+    let p_start: u64 = if is_uri {
+        let rest = trimmed[7..]
+        let r2 = if starts_with_bytes(rest, b"localhost/") {
+            rest[9..]
+        } else {
+            rest
+        }
+        if r2.len() == 0 || r2[0] != '/' {
+            return .None
+        }
+        trimmed.len() - r2.len()
+    } else {
+        0
+    }
+    let p = trimmed[p_start..]
+    let out = std.bytes.Bytes.with_capacity(p.len())
+    let i: u64 = 0
+    while i < p.len() {
+        if is_uri && p[i] == '%' {
+            if i + 2 >= p.len() {
+                return .None
+            }
+            let .Some(hi) = hex_nibble(p[i + 1]) else { return .None }
+            let .Some(lo) = hex_nibble(p[i + 2]) else { return .None }
+            let ch: u8 = (hi << 4) | lo
+            if ch == 0 {
+                return .None
+            }
+            out.push_byte(ch)
+            i += 3
+        } else {
+            if p[i] == 0 {
+                return .None
+            }
+            out.push_byte(p[i])
+            i += 1
+        }
+    }
+    let out_len = out.len()
+    while out_len > 1 && out.view_of()[out_len - 1] == '/' {
+        out_len -= 1
+    }
+    out.truncate(out_len)
+    if out.len() == 0 {
+        return .None
+    }
+    (try out.to_str()).ok()
+}
+
+test "decode_uri strict inv 6.3" {
+    assert decode_uri("file:///tmp/hello%20world.txt") == .Some("/tmp/hello world.txt")
+    assert decode_uri("  file://localhost/tmp/a%2Fb/  ") == .Some("/tmp/a/b")
+    assert decode_uri("file:///") == .Some("/")
+    assert decode_uri("/plain/path/file.pdf") == .Some("/plain/path/file.pdf")
+    assert decode_uri("") == .None
+    assert decode_uri("   ") == .None
+    assert decode_uri("-") == .None
+    assert decode_uri("file://remote/path") == .None
+    assert decode_uri("file:///tmp/a%00b") == .None
+    assert decode_uri("/tmp/a\0b") == .None
+    assert decode_uri("file:///tmp/bad%2") == .None
+    assert decode_uri("file:///tmp/bad%") == .None
+    assert decode_uri("file:///tmp/bad%ZZ") == .None
+    assert decode_uri("file:///tmp/bad%FF") == .None
+}

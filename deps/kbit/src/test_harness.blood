@@ -1,0 +1,660 @@
+namespace kbit.test_harness
+
+pub struct TestHarness {
+    pub ui: kbit.ui.Ui,
+    pub px: Vec<u32>,
+    pub w: i32,
+    pub h: i32,
+    pub scale: i32,
+    pub now_ms: i64,
+    pub issues: Vec<kbit.types.LintIssue>,
+}
+
+pub fn TestHarness.new(w: i32, h: i32, scale: i32) -> Option<TestHarness> {
+    if w <= 0 || h <= 0 || w > 8192 || h > 8192 {
+        return .None
+    }
+    let sc = if scale > 0 { scale } else { 1 }
+    let n = w.to_u64() * h.to_u64()
+    .Some(TestHarness {
+        ui: kbit.ui.Ui.new(),
+        px: Vec.filled<u32>(n, 0),
+        w,
+        h,
+        scale: sc,
+        now_ms: 1000,
+        issues: Vec.with_capacity(32),
+    })
+}
+
+pub fn TestHarness.new_logical(lw: i32, lh: i32, scale: i32) -> Option<TestHarness> {
+    let sc = if scale > 0 { scale } else { 1 }
+    let pw = lw.to_i64() * sc.to_i64()
+    let ph = lh.to_i64() * sc.to_i64()
+    if pw <= 0 || ph <= 0 || pw > 8192 || ph > 8192 {
+        return .None
+    }
+    TestHarness.new(pw.to_i32(), ph.to_i32(), sc)
+}
+
+pub fn TestHarness.meta(th: TestHarness) -> kbit.types.CanvasMeta {
+    kbit.types.CanvasMeta.new(th.w, th.h, th.w, th.scale)
+}
+
+pub fn TestHarness.resize(mut th: TestHarness, w: i32, h: i32, scale: i32) {
+    if w <= 0 || h <= 0 || w > 8192 || h > 8192 {
+        return
+    }
+    th.w = w
+    th.h = h
+    th.scale = if scale > 0 { scale } else { 1 }
+    let need = w.to_u64() * h.to_u64()
+    if th.px.len() != need {
+        th.px = Vec.filled<u32>(need, 0)
+    }
+}
+
+pub fn TestHarness.frame(mut th: TestHarness, draw_fn: (mut kbit.ui.Ui, mut [u32]) -> () from {}) {
+    let m = kbit.types.CanvasMeta.new(th.w, th.h, th.w, th.scale)
+    let sl = th.px.slice_mut(0, th.px.len())
+    th.ui.begin_frame(mut sl, m, th.now_ms)
+    let sl_n = sl.len()
+    draw_fn(mut th.ui, mut sl[0..sl_n])
+    th.ui.end(mut sl)
+}
+
+pub fn TestHarness.tick(mut th: TestHarness, dt_ms: i64, draw_fn: (mut kbit.ui.Ui, mut [u32]) -> () from {}) {
+    th.now_ms = std.i64.saturating_add(th.now_ms, dt_ms)
+    let _ = th.ui.tick_timers(th.now_ms)
+    th.frame(draw_fn)
+}
+
+pub fn TestHarness.move_xy(mut th: TestHarness, x_log: i32, y_log: i32) {
+    let _ = th.ui.mouse_move(x_log * th.scale, y_log * th.scale)
+}
+
+priv fn click_phys(mut th: TestHarness, px_x: i32, px_y: i32, btn: u32, draw_fn: (mut kbit.ui.Ui, mut [u32]) -> () from {}) {
+    let _ = th.ui.mouse_move(px_x, px_y)
+    th.ui.mouse_button_time(px_x, px_y, btn, true, th.now_ms.to_u32())
+    th.frame(draw_fn)
+    th.now_ms += 16
+    th.ui.mouse_button_time(px_x, px_y, btn, false, th.now_ms.to_u32())
+    th.frame(draw_fn)
+}
+
+pub fn TestHarness.click_xy(mut th: TestHarness, x_log: i32, y_log: i32, draw_fn: (mut kbit.ui.Ui, mut [u32]) -> () from {}) {
+    click_phys(mut th, x_log * th.scale, y_log * th.scale, kbit.types.BTN_LEFT, draw_fn)
+}
+
+pub fn TestHarness.dblclick_xy(mut th: TestHarness, x_log: i32, y_log: i32, draw_fn: (mut kbit.ui.Ui, mut [u32]) -> () from {}) {
+    let px_x = x_log * th.scale
+    let px_y = y_log * th.scale
+    click_phys(mut th, px_x, px_y, kbit.types.BTN_LEFT, draw_fn)
+    th.now_ms += 30
+    click_phys(mut th, px_x, px_y, kbit.types.BTN_LEFT, draw_fn)
+}
+
+pub fn TestHarness.tripleclick_xy(mut th: TestHarness, x_log: i32, y_log: i32, draw_fn: (mut kbit.ui.Ui, mut [u32]) -> () from {}) {
+    let px_x = x_log * th.scale
+    let px_y = y_log * th.scale
+    click_phys(mut th, px_x, px_y, kbit.types.BTN_LEFT, draw_fn)
+    th.now_ms += 30
+    click_phys(mut th, px_x, px_y, kbit.types.BTN_LEFT, draw_fn)
+    th.now_ms += 30
+    click_phys(mut th, px_x, px_y, kbit.types.BTN_LEFT, draw_fn)
+}
+
+pub fn TestHarness.rclick_xy(mut th: TestHarness, x_log: i32, y_log: i32, draw_fn: (mut kbit.ui.Ui, mut [u32]) -> () from {}) {
+    click_phys(mut th, x_log * th.scale, y_log * th.scale, kbit.types.BTN_RIGHT, draw_fn)
+}
+
+pub fn TestHarness.drag_xy(mut th: TestHarness, x0: i32, y0: i32, x1: i32, y1: i32, draw_fn: (mut kbit.ui.Ui, mut [u32]) -> () from {}) {
+    let px0 = x0 * th.scale
+    let py0 = y0 * th.scale
+    let px1 = x1 * th.scale
+    let py1 = y1 * th.scale
+    let _ = th.ui.mouse_move(px0, py0)
+    th.ui.mouse_button_time(px0, py0, kbit.types.BTN_LEFT, true, th.now_ms.to_u32())
+    th.frame(draw_fn)
+    th.now_ms += 16
+    let _ = th.ui.mouse_move(px1, py1)
+    th.frame(draw_fn)
+    th.now_ms += 16
+    th.ui.mouse_button_time(px1, py1, kbit.types.BTN_LEFT, false, th.now_ms.to_u32())
+    th.frame(draw_fn)
+}
+
+pub fn TestHarness.scroll_xy(mut th: TestHarness, x_log: i32, y_log: i32, dx: f64, dy: f64, draw_fn: (mut kbit.ui.Ui, mut [u32]) -> () from {}) {
+    let _ = th.ui.mouse_move(x_log * th.scale, y_log * th.scale)
+    th.ui.scroll_xy(dx, dy)
+    th.frame(draw_fn)
+}
+
+pub fn TestHarness.find_rect(th: TestHarness, id: str) -> Option<kbit.types.Rect> {
+    match th.ui.find_node(id) {
+        .Some(idx) => .Some(th.ui.nodes[idx].rect),
+        .None => .None,
+    }
+}
+
+pub fn TestHarness.click(mut th: TestHarness, id: str, draw_fn: (mut kbit.ui.Ui, mut [u32]) -> () from {}) -> bool {
+    match th.ui.find_node(id) {
+        .Some(idx) => {
+            let r = th.ui.nodes[idx].rect
+            click_phys(mut th, r.x + r.w / 2, r.y + r.h / 2, kbit.types.BTN_LEFT, draw_fn)
+            true
+        },
+        .None => false,
+    }
+}
+
+pub fn TestHarness.key(mut th: TestHarness, sym: u32, mods: u32, utf8: str, draw_fn: (mut kbit.ui.Ui, mut [u32]) -> () from {}) {
+    th.ui.key(sym, mods, utf8)
+    th.now_ms += 16
+    th.frame(draw_fn)
+}
+
+pub fn TestHarness.type_text(mut th: TestHarness, s: str, draw_fn: (mut kbit.ui.Ui, mut [u32]) -> () from {}) {
+    let i: u64 = 0
+    let len = s.len()
+    while i < len {
+        let next = i + 1
+        while next < len && !s.is_char_boundary(next) {
+            next += 1
+        }
+        let ch: view str = s[i..next]
+        let sym: u32 = if ch.len() == 1 { ch.byte(0).to_u32() } else { 0 }
+        th.key(sym, 0, ch, draw_fn)
+        i = next
+    }
+}
+
+pub fn TestHarness.set_clipboard(mut th: TestHarness, s: str) {
+    th.ui.set_clipboard_in(s)
+}
+
+pub fn TestHarness.clipboard_out(th: TestHarness) -> [u8] {
+    th.ui.clipboard_out.view_of()
+}
+
+pub fn TestHarness.lint(mut th: TestHarness) -> u64 {
+    kbit.lint.lint_into(th.ui, mut th.issues, 32)
+}
+
+pub fn TestHarness.assert_clean(mut th: TestHarness) {
+    assert th.lint() == 0
+}
+
+pub fn TestHarness.write_png(th: TestHarness, path: str) -> bool needs { std.sys.Fs } {
+    kbit.png.write_png(path, th.px.view_of(), th.w, th.h, th.w)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_complex_frame_step(
+    mut ui: kbit.ui.Ui,
+    mut px: [u32],
+    meta: kbit.types.CanvasMeta,
+    now_ms: i64,
+    long_id: str,
+    long_lbl: str,
+    mut slider_f: f32,
+    mut slider_i: i32,
+    mut dd_idx: u64,
+    dd_opts: [str],
+    mut issues: Vec<kbit.types.LintIssue>,
+) -> u64 {
+    ui.frame(mut px, meta, now_ms) { u, p =>
+        u.topbar(mut p, "tb_za", 32) { u, p =>
+            u.label(mut p, long_id, long_lbl, u.theme.text_pri)
+            let _ = u.right_button(mut p, "rb_za_long_identifier_exceeding_23_bytes", "Long Action Button Label", .Primary)
+        }
+        u.body(mut p, "bd_za", 24, 8, 6) { u, p =>
+            let _ = u.slider_f(mut p, "sf_za", "Gain", mut slider_f, 0.0, 1.0, 180)
+            let _ = u.slider_i(mut p, "si_za", "Count", mut slider_i, 0, 100, 180)
+            let _ = u.chip(mut p, "ch_za", long_lbl, kbit.types.ChipOpts { selected: true, removable: true })
+            let _ = u.dropdown(mut p, "dd_za_long_dropdown_identifier_24plus", "Choice", dd_opts, mut dd_idx)
+        }
+        u.statusbar(mut p, "sb_za", 24) { u, p =>
+            u.label(mut p, "st_za", long_lbl, u.theme.text_sec)
+        }
+    }
+    kbit.lint.lint_into(ui, mut issues, 32)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_modal_step(
+    mut ui: kbit.ui.Ui,
+    mut px: [u32],
+    meta: kbit.types.CanvasMeta,
+    now_ms: i64,
+    long_title: str,
+) -> kbit.types.ModalOutcome {
+    let out = kbit.types.ModalOutcome {}
+    ui.frame(mut px, meta, now_ms) { u, p =>
+        out = u.modal(mut p, "modal_long_identifier_over_23_bytes", long_title, 360, 180, true) { u, p =>
+            u.label(mut p, "m_msg", long_title, u.theme.text_pri)
+            let _ = u.button(mut p, "m_ok", "Confirm Action With Long Label", .Primary)
+        }
+    }
+    out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_text_edit_step(
+    mut ui: kbit.ui.Ui,
+    mut px: [u32],
+    meta: kbit.types.CanvasMeta,
+    now_ms: i64,
+    mut buf: str,
+) -> kbit.types.InputOutcome {
+    let out = kbit.types.InputOutcome {}
+    ui.frame(mut px, meta, now_ms) { u, p =>
+        u.col(mut p, "te_root", 0, 0, 8, 8) { u, p =>
+            out = u.text_input(mut p, "te_input_long_identifier_24bytes", mut buf, 128, "Type here...", 240)
+        }
+    }
+    out
+}
+
+test "zero alloc steady state complex frame dropdown modal text edit and lint" {
+    let .Some(th) = TestHarness.new_logical(960, 480, 1) else {
+        assert false
+        return
+    }
+    let long_id = std.text.with_capacity(64)
+    long_id.push("dynamic_widget_id_strictly_longer_than_23_bytes")
+    let long_lbl = std.text.with_capacity(64)
+    long_lbl.push("Dynamic label strictly longer than twenty-three bytes!")
+    let dd_opt0 = std.text.with_capacity(48)
+    dd_opt0.push("Dropdown option zero exceeding 23 bytes")
+    let dd_opt1 = std.text.with_capacity(48)
+    dd_opt1.push("Dropdown option one exceeding 23 bytes")
+    let dd_opt2 = std.text.with_capacity(48)
+    dd_opt2.push("Dropdown option two exceeding 23 bytes")
+    let dd_opts: [str; 3] = [dd_opt0, dd_opt1, dd_opt2]
+    let sf: f32 = 0.5
+    let si: i32 = 42
+    let dd_idx: u64 = 0
+    let meta = th.meta()
+    let px_sl = th.px.slice_mut(0, th.px.len())
+
+    let _ = zero_alloc_complex_frame_step(mut th.ui, mut px_sl, meta, 1000, long_id, long_lbl, mut sf, mut si, mut dd_idx, dd_opts, mut th.issues)
+    let .Some(dd_n) = th.ui.find_node("dd_za_long_dropdown_identifier_24plus") else {
+        assert false
+        return
+    }
+    let ddr = th.ui.nodes[dd_n].rect
+    th.ui.mouse_button_time(ddr.x + ddr.w / 2, ddr.y + ddr.h / 2, kbit.types.BTN_LEFT, true, 1016)
+    let _ = zero_alloc_complex_frame_step(mut th.ui, mut px_sl, meta, 1016, long_id, long_lbl, mut sf, mut si, mut dd_idx, dd_opts, mut th.issues)
+    th.ui.mouse_button_time(ddr.x + ddr.w / 2, ddr.y + ddr.h / 2, kbit.types.BTN_LEFT, false, 1032)
+
+    for i in 0i64..4 {
+        let n_issues = zero_alloc_complex_frame_step(mut th.ui, mut px_sl, meta, 1048 + i * 16, long_id, long_lbl, mut sf, mut si, mut dd_idx, dd_opts, mut th.issues)
+        assert n_issues == 0
+    }
+
+    let _ = zero_alloc_modal_step(mut th.ui, mut px_sl, meta, 1200, long_lbl)
+    let mo = zero_alloc_modal_step(mut th.ui, mut px_sl, meta, 1216, long_lbl)
+    assert mo.open
+
+    let buf = std.text.with_capacity(128)
+    buf.push("initial text exceeding twenty-three bytes for zero-alloc proof")
+    let _ = zero_alloc_text_edit_step(mut th.ui, mut px_sl, meta, 1300, mut buf)
+    let .Some(tn) = th.ui.find_node("te_input_long_identifier_24bytes") else {
+        assert false
+        return
+    }
+    let tr = th.ui.nodes[tn].rect
+    th.ui.mouse_button_time(tr.x + tr.w / 2, tr.y + tr.h / 2, kbit.types.BTN_LEFT, true, 1316)
+    let _ = zero_alloc_text_edit_step(mut th.ui, mut px_sl, meta, 1316, mut buf)
+    th.ui.mouse_button_time(tr.x + tr.w / 2, tr.y + tr.h / 2, kbit.types.BTN_LEFT, false, 1332)
+    let _ = zero_alloc_text_edit_step(mut th.ui, mut px_sl, meta, 1332, mut buf)
+    th.ui.key('a', 0, "a")
+    let _ = zero_alloc_text_edit_step(mut th.ui, mut px_sl, meta, 1348, mut buf)
+
+    th.ui.key('b', 0, "b")
+    let o1 = zero_alloc_text_edit_step(mut th.ui, mut px_sl, meta, 1364, mut buf)
+    assert o1.changed
+    th.ui.key('z', kbit.types.MOD_CTRL, "")
+    let o2 = zero_alloc_text_edit_step(mut th.ui, mut px_sl, meta, 1380, mut buf)
+    assert o2.changed
+    th.ui.key('y', kbit.types.MOD_CTRL, "")
+    let o3 = zero_alloc_text_edit_step(mut th.ui, mut px_sl, meta, 1396, mut buf)
+    assert o3.changed
+}
+
+priv struct P0TextInputState {
+    pfx_buf: str = "abc",
+    pw_buf: str = "a\u{00E9}b",
+    long_buf: str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    empty_buf: str = "",
+}
+
+priv fn draw_p0_text_inputs(mut u: kbit.ui.Ui, mut p: [u32], mut st: P0TextInputState) {
+    u.col(mut p, "r", 0, 0, 8, 6) { u, p =>
+        let _ = u.text_input_opts(mut p, "in_pfx", mut st.pfx_buf, 64, 220, kbit.types.TextInputOpts { prefix: .Some("https://") })
+        let _ = u.text_input_opts(mut p, "in_pw", mut st.pw_buf, 64, 220, kbit.types.TextInputOpts { password: true })
+        let _ = u.text_input_opts(mut p, "in_long", mut st.long_buf, 128, 120, kbit.types.TextInputOpts {})
+        let _ = u.text_input_opts(mut p, "in_empty", mut st.empty_buf, 64, 220, kbit.types.TextInputOpts { placeholder: .Some("Enter name...") })
+    }
+}
+
+test "p0 text_input prefix width password utf8 horizontal scroll empty placeholder" {
+    let .Some(th) = TestHarness.new_logical(480, 240, 1) else {
+        assert false
+        return
+    }
+    let st = P0TextInputState {}
+    th.frame { u, p => draw_p0_text_inputs(mut u, mut p, mut st) }
+    th.assert_clean()
+
+    let .Some(pr) = th.find_rect("in_pfx") else { assert false; return }
+    let click_x = pr.x + 8 + kbit.font.text_width("https://", 1) + 4 + 8
+    th.click_xy(click_x, pr.y + pr.h / 2) { u, p => draw_p0_text_inputs(mut u, mut p, mut st) }
+    assert th.ui.caret_pos == 1
+
+    assert th.click("in_empty") { u, p => draw_p0_text_inputs(mut u, mut p, mut st) }
+    assert th.ui.ime_want_active
+    assert th.ui.ime_rect.w > 0
+
+    assert th.click("in_long") { u, p => draw_p0_text_inputs(mut u, mut p, mut st) }
+    th.key(kbit.types.KEY_END, 0, "") { u, p => draw_p0_text_inputs(mut u, mut p, mut st) }
+    assert th.ui.text_scroll_x > 0
+    th.key(kbit.types.KEY_HOME, 0, "") { u, p => draw_p0_text_inputs(mut u, mut p, mut st) }
+    assert th.ui.text_scroll_x == 0
+
+    assert th.click("in_pw") { u, p => draw_p0_text_inputs(mut u, mut p, mut st) }
+    th.key('a', kbit.types.MOD_CTRL, "") { u, p => draw_p0_text_inputs(mut u, mut p, mut st) }
+    th.key('c', kbit.types.MOD_CTRL, "") { u, p => draw_p0_text_inputs(mut u, mut p, mut st) }
+    assert !th.ui.take_clipboard_dirty()
+    assert th.clipboard_out().len() == 0
+}
+
+priv fn draw_single_ti(mut u: kbit.ui.Ui, mut p: [u32], id: str, mut buf: str, cap: u64) {
+    u.col(mut p, "r", 0, 0, 8, 6) { u, p =>
+        let _ = u.text_input(mut p, id, mut buf, cap, "", 200)
+    }
+}
+
+test "p0 text sanitization ime commit undo redo branch invalidation cap clamp" {
+    let .Some(th) = TestHarness.new_logical(480, 200, 1) else {
+        assert false
+        return
+    }
+    let buf: str = "hi"
+    th.frame { u, p => draw_single_ti(mut u, mut p, "ti", mut buf, 10) }
+    assert th.click("ti") { u, p => draw_single_ti(mut u, mut p, "ti", mut buf, 10) }
+    th.key(kbit.types.KEY_END, 0, "") { u, p => draw_single_ti(mut u, mut p, "ti", mut buf, 10) }
+
+    th.ui.ime_commit("a\nb\rc\x01d")
+    th.frame { u, p => draw_single_ti(mut u, mut p, "ti", mut buf, 10) }
+    assert buf == "hia b cd"
+
+    th.now_ms += 2000
+    th.key('x', 0, "x") { u, p => draw_single_ti(mut u, mut p, "ti", mut buf, 10) }
+    assert buf == "hia b cdx"
+
+    th.key('z', kbit.types.MOD_CTRL, "") { u, p => draw_single_ti(mut u, mut p, "ti", mut buf, 10) }
+    assert buf == "hia b cd"
+
+    th.now_ms += 2000
+    th.key('q', 0, "q") { u, p => draw_single_ti(mut u, mut p, "ti", mut buf, 10) }
+    assert buf == "hia b cdq"
+
+    th.key('y', kbit.types.MOD_CTRL, "") { u, p => draw_single_ti(mut u, mut p, "ti", mut buf, 10) }
+    assert buf == "hia b cdq"
+
+    th.set_clipboard("12345\n67890")
+    th.key('a', kbit.types.MOD_CTRL, "") { u, p => draw_single_ti(mut u, mut p, "ti", mut buf, 10) }
+    th.key('v', kbit.types.MOD_CTRL, "") { u, p => draw_single_ti(mut u, mut p, "ti", mut buf, 10) }
+    assert buf.len() <= 10
+    assert buf == "12345 6789"
+}
+
+priv fn draw_single_ta(mut u: kbit.ui.Ui, mut p: [u32], mut buf: str, mut scr: i32) {
+    u.col(mut p, "r", 0, 0, 8, 6) { u, p =>
+        let _ = u.text_area(mut p, "ta", mut buf, 512, 120, mut scr, kbit.types.TextAreaOpts { placeholder: .Some("Notes"), word_wrap: true })
+    }
+}
+
+test "p0 text_area utf8 edit rebuilds wcache trailing newline caret and desktop editing" {
+    let .Some(th) = TestHarness.new_logical(480, 240, 1) else {
+        assert false
+        return
+    }
+    let buf: str = "hello world\nsecond line\n"
+    let scr: i32 = 0
+    th.frame { u, p => draw_single_ta(mut u, mut p, mut buf, mut scr) }
+    assert th.click("ta") { u, p => draw_single_ta(mut u, mut p, mut buf, mut scr) }
+    th.key(kbit.types.KEY_END, kbit.types.MOD_CTRL, "") { u, p => draw_single_ta(mut u, mut p, mut buf, mut scr) }
+    assert th.ui.ime_want_active
+
+    th.key(0, 0, "\u{00E9}") { u, p => draw_single_ta(mut u, mut p, mut buf, mut scr) }
+    assert buf.ends_with("\n\u{00E9}")
+
+    th.key(kbit.types.KEY_HOME, kbit.types.MOD_CTRL, "") { u, p => draw_single_ta(mut u, mut p, mut buf, mut scr) }
+    th.key(kbit.types.KEY_RIGHT, kbit.types.MOD_CTRL | kbit.types.MOD_SHIFT, "") { u, p => draw_single_ta(mut u, mut p, mut buf, mut scr) }
+    th.key('c', kbit.types.MOD_CTRL, "") { u, p => draw_single_ta(mut u, mut p, mut buf, mut scr) }
+    assert th.ui.take_clipboard_dirty()
+    let copied = (try std.text.from_utf8_slice(th.clipboard_out())).ok() ?? ""
+    assert copied == "hello "
+
+    th.key(kbit.types.KEY_DOWN, 0, "") { u, p => draw_single_ta(mut u, mut p, mut buf, mut scr) }
+    th.key(kbit.types.KEY_HOME, 0, "") { u, p => draw_single_ta(mut u, mut p, mut buf, mut scr) }
+    th.set_clipboard("LINE2 ")
+    th.key('v', kbit.types.MOD_CTRL, "") { u, p => draw_single_ta(mut u, mut p, mut buf, mut scr) }
+    assert buf.starts_with("hello world\nLINE2 second")
+}
+
+priv fn draw_pop_tt_scene(mut u: kbit.ui.Ui, mut p: [u32], anc: kbit.types.Rect) {
+    let _ = u.popover(mut p, "pop_tt", anc, 220, 120, true) { u, p =>
+        let _ = u.button(mut p, "pop_btn", "Hover me", .Normal)
+        if u.find_node("pop_btn") is .Some(bi) {
+            let br = u.nodes[bi].rect
+            u.tooltip(br, "Popover tooltip")
+        }
+    }
+}
+
+test "p0 modal stack saturation no leak and tooltip popover window offset" {
+    let .Some(th) = TestHarness.new_logical(640, 480, 1) else {
+        assert false
+        return
+    }
+    let meta = th.meta()
+    let sl = th.px.slice_mut(0, th.px.len())
+    th.ui.begin_frame(mut sl, meta, 1000)
+    for _ in 0..kbit.types.UI_MAX_STACK {
+        th.ui.stack.push(kbit.types.Layout { bounds: kbit.types.Rect.new(0, 0, 640, 480) })
+    }
+    let mo = th.ui.modal(mut sl, "sat_m", "Saturated", 200, 120, true) { _u, _p => }
+    assert mo.open
+    assert th.ui.stack_overflow_depth == 0
+    th.ui.stack.truncate(1)
+    th.ui.end(mut sl)
+
+    let anc = kbit.types.Rect.new(200, 150, 80, 24)
+    th.frame { u, p => draw_pop_tt_scene(mut u, mut p, anc) }
+    let .Some(bidx) = th.ui.find_node("pop_btn") else { assert false; return }
+    let btn_win = th.ui.nodes[bidx].rect
+    assert btn_win.x >= 200 && btn_win.y >= 150
+    th.move_xy(btn_win.x + btn_win.w / 2, btn_win.y + btn_win.h / 2)
+    th.frame { u, p => draw_pop_tt_scene(mut u, mut p, anc) }
+    th.tick(450) { u, p => draw_pop_tt_scene(mut u, mut p, anc) }
+    let found_tt = false
+    for i in 0..th.ui.nodes.len() {
+        if th.ui.nodes[i].kind is .Tooltip {
+            found_tt = true
+            assert th.ui.nodes[i].rect.x >= 200
+            assert th.ui.nodes[i].rect.y >= 150
+        }
+    }
+    assert found_tt
+}
+
+priv struct P1WidgetState {
+    fv: f32 = 0.2,
+    iv: i32 = 10,
+    sel_row: u64 = 0,
+    tbl_scr: i32 = 0,
+    tbl_sx: i32 = 0,
+    sort: Option<kbit.types.TableSort> = .Some(kbit.types.TableSort {}),
+    cols: Vec<kbit.types.TableCol> = [],
+    activated_row: bool = false,
+}
+
+priv fn draw_p1_widgets(mut u: kbit.ui.Ui, mut p: [u32], mut st: P1WidgetState) {
+    u.col(mut p, "root", 0, 0, 8, 6) { u, p =>
+        let _ = u.slider_f(mut p, "sf", "F", mut st.fv, 0.0, 1.0, 200)
+        let _ = u.slider_i(mut p, "si", "I", mut st.iv, 0, 100, 200)
+        let nav = u.table_nav("tb", 10, 4, mut st.sel_row, mut st.tbl_scr, 24, 120)
+        if nav.activated { st.activated_row = true }
+        let cur_sel = st.sel_row
+        let to = u.table(mut p, "tb", st.cols.view_of(), st.tbl_scr, st.tbl_sx, 240, st.sort, 140) { u, p, mut tb =>
+            for r in 0u64..10 {
+                let clicked = u.table_row(mut p, mut tb, r, 24, r == cur_sel) { u, p, row =>
+                    u.cell_text(mut p, row.cell(0), "row", u.theme.text_pri)
+                    u.cell_text(mut p, row.cell(1), "1", u.theme.text_sec)
+                }
+                if clicked {
+                    cur_sel = r
+                }
+            }
+        }
+        st.sel_row = cur_sel
+        to.apply_resize(mut st.cols)
+        st.tbl_scr = to.scroll_px
+        st.tbl_sx = to.scroll_x
+        st.sort = to.sort
+    }
+}
+
+test "p1 slider writeback table resize nav and tick_timers" {
+    let .Some(th) = TestHarness.new_logical(640, 360, 1) else {
+        assert false
+        return
+    }
+    let cols: Vec<kbit.types.TableCol> = [
+        kbit.types.TableCol { label: "Name", width: 120.0, min_width: 60.0, resizable: true, sortable: true },
+        kbit.types.TableCol { label: "Val", width: 120.0, min_width: 60.0, resizable: true, sortable: true },
+    ]
+    let st = P1WidgetState { cols }
+    th.frame { u, p => draw_p1_widgets(mut u, mut p, mut st) }
+    let .Some(sfr) = th.find_rect("sf") else { assert false; return }
+    th.click_xy(sfr.x + sfr.w - 4, sfr.y + sfr.h / 2) { u, p => draw_p1_widgets(mut u, mut p, mut st) }
+    assert st.fv > 0.85
+
+    let .Some(sir) = th.find_rect("si") else { assert false; return }
+    th.click_xy(sir.x + sir.w - 4, sir.y + sir.h / 2) { u, p => draw_p1_widgets(mut u, mut p, mut st) }
+    assert st.iv >= 90
+
+    let .Some(tbr) = th.find_rect("tb") else { assert false; return }
+    th.click_xy(tbr.x + 20, tbr.y + 40) { u, p => draw_p1_widgets(mut u, mut p, mut st) }
+    th.key(kbit.types.KEY_DOWN, 0, "") { u, p => draw_p1_widgets(mut u, mut p, mut st) }
+    assert st.sel_row == 1
+    th.key(kbit.types.KEY_RETURN, 0, "") { u, p => draw_p1_widgets(mut u, mut p, mut st) }
+    assert st.activated_row
+
+    th.ui.toast("hello toast", 500)
+    assert !th.ui.tick_timers(th.now_ms + 100)
+    assert th.ui.toast_msg.len() > 0
+    assert th.ui.tick_timers(th.now_ms + 600)
+    assert th.ui.toast_msg.len() == 0
+}
+
+test "prop_rect_algebra" (seed: u64) {
+    let rng = kbit.rng.Rng.new((seed & 0xFFFF_FFFF).to_u32())
+    for _ in 0..64 {
+        let a = kbit.types.Rect.new(
+            (rng.next() % 400).to_i32() - 100,
+            (rng.next() % 400).to_i32() - 100,
+            (rng.next() % 300).to_i32() - 20,
+            (rng.next() % 300).to_i32() - 20,
+        )
+        let b = kbit.types.Rect.new(
+            (rng.next() % 400).to_i32() - 100,
+            (rng.next() % 400).to_i32() - 100,
+            (rng.next() % 300).to_i32() - 20,
+            (rng.next() % 300).to_i32() - 20,
+        )
+        let ab = a.intersect(b)
+        let ba = b.intersect(a)
+        assert ab.w == ba.w && ab.h == ba.h
+        if !ab.is_empty() {
+            assert ab.x == ba.x && ab.y == ba.y
+            assert a.contains(ab.x, ab.y)
+            assert b.contains(ab.x, ab.y)
+        }
+    }
+}
+
+test "prop_extreme_coords_and_scroll_symmetry" (seed: u64) {
+    let rng = kbit.rng.Rng.new((seed & 0xFFFF_FFFF).to_u32())
+    let ui = kbit.ui.Ui.new()
+    let empty_px: [u32; 0] = []
+    let meta = kbit.types.CanvasMeta.new(640, 480, 640, 1)
+    let ls = kbit.types.ScrollState {}
+    let sa = kbit.types.ScrollAreaState {}
+    for step in 0i64..16 {
+        let big_w = if (rng.next() & 1) == 0 { 100_000_000 } else { (rng.next() % 800).to_i32() }
+        let big_h = if (rng.next() & 1) == 0 { 100_000_000 } else { (rng.next() % 600).to_i32() }
+        ls.scroll_px = (rng.next() % 1_000_000).to_i32()
+        sa.scroll_x = (rng.next() % 1_000_000).to_i32()
+        sa.scroll_y = (rng.next() % 1_000_000).to_i32()
+        ui.begin(meta, 1000 + step * 16)
+        ui.col(mut empty_px, "r", 0, 0, 4, 4) { u, p =>
+            ls = u.scroll_list(mut p, "sl", ls, (rng.next() % 1000).to_u64(), 24, 120) { u, p, _i, item =>
+                u.list_item_text(mut p, item, "row", u.theme.text_pri)
+            }
+            sa = u.scroll_area(mut p, "sa", sa, 200, 120, big_w, big_h) { u, p =>
+                u.spacer(big_h)
+                let _ = u.button(mut p, "b", "ok", .Normal)
+            }
+        }
+        assert ui.stack.len() == 1
+        assert ui.stack_overflow_depth == 0
+        ui.end(mut empty_px)
+        assert ui.stack.len() == 0
+    }
+}
+
+test "prop_utf8_text_edit_and_undo" (seed: u64) {
+    let rng = kbit.rng.Rng.new((seed & 0xFFFF_FFFF).to_u32())
+    let .Some(th) = TestHarness.new_logical(400, 160, 1) else {
+        assert false
+        return
+    }
+    let buf = std.text.with_capacity(64)
+    buf.push("init")
+    th.frame { u, p => draw_single_ti(mut u, mut p, "fuzz_ti", mut buf, 32) }
+    assert th.click("fuzz_ti") { u, p => draw_single_ti(mut u, mut p, "fuzz_ti", mut buf, 32) }
+    for _ in 0..40 {
+        let op = rng.next() % 9
+        if op == 0 {
+            th.key('a', 0, "a") { u, p => draw_single_ti(mut u, mut p, "fuzz_ti", mut buf, 32) }
+        } else if op == 1 {
+            th.key(0, 0, "\u{00E9}") { u, p => draw_single_ti(mut u, mut p, "fuzz_ti", mut buf, 32) }
+        } else if op == 2 {
+            th.key(0, 0, "\u{2713}") { u, p => draw_single_ti(mut u, mut p, "fuzz_ti", mut buf, 32) }
+        } else if op == 3 {
+            th.key(kbit.types.KEY_BACKSPACE, 0, "") { u, p => draw_single_ti(mut u, mut p, "fuzz_ti", mut buf, 32) }
+        } else if op == 4 {
+            th.key(kbit.types.KEY_DELETE, 0, "") { u, p => draw_single_ti(mut u, mut p, "fuzz_ti", mut buf, 32) }
+        } else if op == 5 {
+            th.key(kbit.types.KEY_LEFT, if (rng.next() & 1) == 0 { 0 } else { kbit.types.MOD_SHIFT }, "") { u, p => draw_single_ti(mut u, mut p, "fuzz_ti", mut buf, 32) }
+        } else if op == 6 {
+            th.key(kbit.types.KEY_RIGHT, if (rng.next() & 1) == 0 { 0 } else { kbit.types.MOD_CTRL }, "") { u, p => draw_single_ti(mut u, mut p, "fuzz_ti", mut buf, 32) }
+        } else if op == 7 {
+            th.key('z', kbit.types.MOD_CTRL, "") { u, p => draw_single_ti(mut u, mut p, "fuzz_ti", mut buf, 32) }
+        } else {
+            th.key('y', kbit.types.MOD_CTRL, "") { u, p => draw_single_ti(mut u, mut p, "fuzz_ti", mut buf, 32) }
+        }
+        assert buf.len() <= 32
+        assert buf.is_char_boundary(min_u64(th.ui.caret_pos.to_u64(), buf.len()))
+    }
+}
+
+@inline(always)
+priv fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}

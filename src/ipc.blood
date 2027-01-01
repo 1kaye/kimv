@@ -1,0 +1,750 @@
+namespace kimv
+
+pub const IPC_MAX_LINE_BYTES: u64 = 16384
+pub const IPC_MAX_CLIENTS: u64 = 16
+
+/// Returns the per-process Unix socket path under `$XDG_RUNTIME_DIR` or `/tmp`.
+pub fn ipc_socket_path(pid: u32) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var("XDG_RUNTIME_DIR") {
+        .Some(dir) if !dir.is_empty() => {
+            if dir.ends_with("/") {
+                .Some("${dir}kimv-$pid.sock")
+            } else {
+                .Some("$dir/kimv-$pid.sock")
+            }
+        }
+        _ => .Some("/tmp/kimv-$pid.sock"),
+    }
+}
+
+/// Incremental newline-delimited command buffer capped at `IPC_MAX_LINE_BYTES`.
+pub struct LineReader {
+    pub buf: std.bytes.Bytes,
+}
+
+pub fn LineReader.new() -> LineReader {
+    LineReader { buf: std.bytes.Bytes.new() }
+}
+
+/// Feeds `chunk` into `r`, returning completed `\n`-terminated lines with trailing `\r` stripped.
+pub fn LineReader.push_bytes(mut r: LineReader, chunk: [u8]) -> Vec<str> {
+    let lines: Vec<str> = []
+    let pos: u64 = 0
+    let total = chunk.len
+    while pos < total {
+        let nl = std.bytes.find_byte(chunk, pos, total, '\n')
+        if nl < total {
+            let seg_len = nl - pos
+            if r.buf.is_empty() {
+                let eff_len = if seg_len > IPC_MAX_LINE_BYTES { IPC_MAX_LINE_BYTES } else { seg_len }
+                let end = if eff_len > 0 && chunk[pos + eff_len - 1] == '\r' {
+                    pos + eff_len - 1
+                } else {
+                    pos + eff_len
+                }
+                lines.push(std.text.from_utf8_lossy(chunk[pos..end]))
+            } else {
+                if r.buf.len() < IPC_MAX_LINE_BYTES && seg_len > 0 {
+                    let avail = IPC_MAX_LINE_BYTES - r.buf.len()
+                    let take = if seg_len < avail { seg_len } else { avail }
+                    r.buf.push_bytes(chunk[pos..pos + take])
+                }
+                let blen = r.buf.len()
+                let end = if blen > 0 && r.buf.byte(blen - 1) == '\r' {
+                    blen - 1
+                } else {
+                    blen
+                }
+                lines.push(std.text.from_utf8_lossy(r.buf.view_range(0, end)))
+                r.buf.clear()
+            }
+            pos = nl + 1
+        } else {
+            let rem_len = total - pos
+            if r.buf.len() < IPC_MAX_LINE_BYTES && rem_len > 0 {
+                let avail = IPC_MAX_LINE_BYTES - r.buf.len()
+                let take = if rem_len < avail { rem_len } else { avail }
+                r.buf.push_bytes(chunk[pos..pos + take])
+            }
+            pos = total
+        }
+    }
+    lines
+}
+
+pub struct IpcClient {
+    pub fd: i32,
+    pub reader: LineReader,
+}
+
+pub struct IpcServer {
+    pub path: str,
+    pub listen_fd: i32,
+    pub clients: Vec<IpcClient>,
+}
+
+priv fn inactive_ipc_server() -> IpcServer {
+    IpcServer {
+        path: "",
+        listen_fd: -1,
+        clients: [],
+    }
+}
+
+priv fn try_unlink(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Starts a non-blocking Unix stream IPC server bound to `path` with mode `0600`.
+pub fn ipc_start_at(path: str) -> IpcServer needs { std.sys.Fs, std.sys.Unix, kbit.wl.WlSys } {
+    if path.is_empty() {
+        return inactive_ipc_server()
+    }
+    let _ = try_unlink(path)
+    let listen_fd: i32 = try {
+        let fd = std.sys.Unix.listen_with_mode(path, 16, 0o600)?
+        std.os.into_raw(move fd)
+    } catch {
+        std.sys.IoError { .. } => -1,
+    }
+    if listen_fd < 0 {
+        return inactive_ipc_server()
+    }
+    if kbit.wl.WlSys.set_nonblock(listen_fd) < 0 {
+        let _ = kbit.wl.WlSys.close_fd(listen_fd)
+        let _ = try_unlink(path)
+        return inactive_ipc_server()
+    }
+    IpcServer {
+        path: path.clone(),
+        listen_fd: listen_fd,
+        clients: [],
+    }
+}
+
+/// Starts the per-PID Unix stream IPC server, returning an inactive server (`listen_fd = -1`) on failure.
+pub fn ipc_start(pid: u32) -> IpcServer needs { std.sys.Env, std.sys.Fs, std.sys.Unix, kbit.wl.WlSys } {
+    let .Some(path) = ipc_socket_path(pid) else {
+        return inactive_ipc_server()
+    }
+    ipc_start_at(path)
+}
+
+/// Accepts all pending non-blocking client connections up to `IPC_MAX_CLIENTS`, returning newly accepted fds.
+pub fn ipc_accept(mut srv: IpcServer) -> Vec<i32> needs { std.sys.Unix, kbit.wl.WlSys } {
+    let accepted: Vec<i32> = []
+    if srv.listen_fd < 0 {
+        return accepted
+    }
+    let listener = std.os.from_raw(srv.listen_fd)
+    let keep_going = true
+    let iters: u64 = 0
+    while keep_going && iters < 64 {
+        iters += 1
+        let client_fd: i32 = try {
+            let cfd = std.sys.Unix.accept(listener)?
+            std.os.into_raw(move cfd)
+        } catch {
+            std.sys.IoError { .. } => -1,
+        }
+        if client_fd < 0 {
+            keep_going = false
+        } else if srv.clients.len() >= IPC_MAX_CLIENTS {
+            let _ = kbit.wl.WlSys.close_fd(client_fd)
+        } else if kbit.wl.WlSys.set_nonblock(client_fd) < 0 {
+            let _ = kbit.wl.WlSys.close_fd(client_fd)
+        } else {
+            srv.clients.push(IpcClient {
+                fd: client_fd,
+                reader: LineReader.new(),
+            })
+            accepted.push(client_fd)
+        }
+    }
+    let _ = std.os.into_raw(move listener)
+    accepted
+}
+
+/// Reads available bytes from client `fd`, returning `(completed_lines, closed)` and closing/removing on EOF or error.
+pub fn ipc_read_client(mut srv: IpcServer, fd: i32) -> (Vec<str>, bool) needs { kbit.wl.WlSys } {
+    let lines: Vec<str> = []
+    let found_idx: Option<u64> = .None
+    let i: u64 = 0
+    while i < srv.clients.len() {
+        if srv.clients[i].fd == fd {
+            found_idx = .Some(i)
+            break
+        }
+        i += 1
+    }
+    let .Some(idx) = found_idx else {
+        return (lines, true)
+    }
+
+    let closed = false
+    let buf: [u8; 4096] = [0; 4096]
+    let reads: u64 = 0
+    while reads < 32 {
+        reads += 1
+        let n = kbit.wl.WlSys.read_fd(fd, mut buf)
+        if n > 0 {
+            let got = srv.clients[idx].reader.push_bytes(buf[0..n.to_u64()])
+            lines.append_move(move got)
+        } else if n == -2 {
+            break
+        } else {
+            closed = true
+            break
+        }
+    }
+
+    if closed {
+        let removed: bool = try {
+            let _ = srv.clients.swap_remove(idx)?
+            true
+        } catch {
+            NotFound {} => false,
+        }
+        let _ = removed
+        let _ = kbit.wl.WlSys.close_fd(fd)
+    }
+    (lines, closed)
+}
+
+/// Closes all client fds and the listener fd and removes the socket path.
+pub fn ipc_shutdown(mut srv: IpcServer) needs { std.sys.Fs, kbit.wl.WlSys } {
+    let i: u64 = 0
+    while i < srv.clients.len() {
+        let cfd = srv.clients[i].fd
+        if cfd >= 0 {
+            let _ = kbit.wl.WlSys.close_fd(cfd)
+        }
+        i += 1
+    }
+    srv.clients.clear()
+    if srv.listen_fd >= 0 {
+        let _ = kbit.wl.WlSys.close_fd(srv.listen_fd)
+        srv.listen_fd = -1
+    }
+    if !srv.path.is_empty() {
+        let _ = try_unlink(srv.path)
+        srv.path = ""
+    }
+}
+
+priv fn has_nul_byte(s: str) -> bool {
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        if s.byte(i) == 0 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn is_valid_env_key(k: str) -> bool {
+    if k.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    let n = k.len()
+    while i < n {
+        let b = k.byte(i)
+        if b == 0 || b == '=' {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Builds a child environment from the inherited process environment, overriding or appending `extra`.
+pub fn build_exec_env(extra: Vec<(str, str)>) -> Vec<str> needs { std.sys.Env } {
+    let keys: Vec<str> = []
+    let vals: Vec<str> = []
+    let ei: u64 = 0
+    while ei < extra.len() {
+        let k = extra[ei].0.clone()
+        let v = extra[ei].1.clone()
+        if is_valid_env_key(k) && !has_nul_byte(v) {
+            let found: Option<u64> = .None
+            let j: u64 = 0
+            while j < keys.len() {
+                if keys[j] == k {
+                    found = .Some(j)
+                    break
+                }
+                j += 1
+            }
+            if found is .Some(j) {
+                let updated: bool = try {
+                    vals.set(j, move v)?
+                    true
+                } catch {
+                    NotFound {} => false,
+                }
+                let _ = updated
+            } else {
+                keys.push(move k)
+                vals.push(move v)
+            }
+        }
+        ei += 1
+    }
+
+    let emitted: Vec<bool> = Vec.filled(keys.len(), false)
+    let inherited = std.os.environ_bytes()
+    let out: Vec<str> = []
+
+    let ii: u64 = 0
+    while ii < inherited.len() {
+        let raw = inherited[ii].view_of()
+        let rlen = raw.len
+        let eq = std.bytes.find_byte(raw, 0, rlen, '=')
+        let nul = std.bytes.find_byte(raw, 0, rlen, 0)
+        if eq > 0 && eq < rlen && nul == rlen {
+            let key = std.text.from_utf8_lossy(raw[0..eq])
+            let found: Option<u64> = .None
+            let j: u64 = 0
+            while j < keys.len() {
+                if keys[j] == key {
+                    found = .Some(j)
+                    break
+                }
+                j += 1
+            }
+            if found is .Some(j) {
+                if !emitted[j] {
+                    out.push("${keys[j]}=${vals[j]}")
+                    let _ = emitted.replace(j, true) catch { NotFound {} => false }
+                }
+            } else {
+                out.push(std.text.from_utf8_lossy(raw))
+            }
+        }
+        ii += 1
+    }
+
+    let j: u64 = 0
+    while j < keys.len() {
+        if !emitted[j] {
+            out.push("${keys[j]}=${vals[j]}")
+        }
+        j += 1
+    }
+    out
+}
+
+/// Launches `/bin/sh -c <script>` detached with inherited stdout/stderr and merged `env_pairs`.
+pub fn spawn_shell_exec(script: str, env_pairs: Vec<(str, str)>) -> bool needs { std.sys.Env, std.sys.Process } {
+    if script.is_empty() || has_nul_byte(script) {
+        return false
+    }
+    let env_entries = build_exec_env(env_pairs)
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, script)
+    cmd.env = .Some(move env_entries)
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => true,
+            .Err(std.sys.IoDetachError { child: err_child, error: _ }) => {
+                std.sys.IoChild.abort(move err_child)
+                false
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub const DIALOG_MAX_BYTES: u64 = 1_048_576
+
+const PORTAL_HELPER_PY: str = """
+import os, signal, socket, subprocess, sys
+sock_path, parent_win, modal_s, init_dir = sys.argv[1:5]
+modal = modal_s == "1"
+abs_dir = os.path.realpath(init_dir) if init_dir and os.path.isdir(init_dir) else ""
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sock_path)
+def send_lines(lines):
+    out = [x for x in lines if x]
+    if out:
+        s.sendall((chr(10).join(out) + chr(10)).encode("utf-8", "surrogateescape"))
+def run_portal():
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    uniq = bus.get_unique_name().lstrip(":").replace(".", "_")
+    tok = "kimv_" + str(os.getpid())
+    req = "/org/freedesktop/portal/desktop/request/" + uniq + "/" + tok
+    loop = GLib.MainLoop()
+    uris = []
+    done = [False]
+    req_box = [req]
+    def on_resp(_c, _s, _p, _i, _sig, params):
+        code, res = params.unpack()
+        if code == 0 and "uris" in res:
+            uris.extend(res["uris"])
+        done[0] = True
+        loop.quit()
+    def close_req(*_a):
+        if not done[0]:
+            try:
+                bus.call_sync("org.freedesktop.portal.Desktop", req_box[0], "org.freedesktop.portal.Request", "Close", None, None, Gio.DBusCallFlags.NONE, 500, None)
+            except Exception:
+                pass
+            done[0] = True
+            loop.quit()
+        return False
+    sub = bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response", req, None, Gio.DBusSignalFlags.NONE, on_resp)
+    GLib.io_add_watch(s.fileno(), GLib.IOCondition.HUP | GLib.IOCondition.ERR, close_req)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, close_req)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, close_req)
+    opts = {
+        "handle_token": GLib.Variant("s", tok),
+        "multiple": GLib.Variant("b", True),
+        "modal": GLib.Variant("b", modal),
+        "filters": GLib.Variant("a(sa(us))", [("Images", [(1, "image/*"), (0, "*.qoi"), (0, "*.ff")]), ("All Files", [(0, "*")])]),
+    }
+    if abs_dir:
+        opts["current_folder"] = GLib.Variant("ay", os.fsencode(abs_dir) + bytes([0]))
+    ret = bus.call_sync("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser", "OpenFile", GLib.Variant("(ssa{sv})", (parent_win, "Open Image", opts)), GLib.VariantType("(o)"), Gio.DBusCallFlags.NONE, -1, None)
+    actual = ret.unpack()[0]
+    if actual != req:
+        bus.signal_unsubscribe(sub)
+        req_box[0] = actual
+        sub = bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response", actual, None, Gio.DBusSignalFlags.NONE, on_resp)
+    if not done[0]:
+        loop.run()
+    bus.signal_unsubscribe(sub)
+    send_lines(uris)
+def run_fallback():
+    cmds = [
+        ["zenity", "--file-selection", "--multiple", "--separator=" + chr(10)] + (["--filename=" + abs_dir + "/"] if abs_dir else []),
+        ["kdialog", "--getopenfilename", abs_dir or ".", "--multiple", "--separate-output"],
+        ["yad", "--file", "--multiple", "--separator=" + chr(10)],
+    ]
+    for cmd in cmds:
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode == 0 and r.stdout:
+                send_lines(r.stdout.splitlines())
+            return
+        except FileNotFoundError:
+            continue
+try:
+    run_portal()
+except Exception:
+    run_fallback()
+finally:
+    s.close()
+"""
+
+pub struct FileDialog {
+    pub sock_path: str,
+    pub listen_fd: i32,
+    pub client_fd: i32,
+    pub child: Option<std.sys.IoChild>,
+    pub buf: std.bytes.Bytes,
+    pub seq: u64,
+    pub active: bool,
+    pub eof: bool,
+    pub exported: bool,
+}
+
+pub struct DialogPollResult {
+    pub new_client_fd: i32 = -1,
+    pub closed_listen_fd: i32 = -1,
+    pub closed_client_fd: i32 = -1,
+    pub finished: bool = false,
+    pub output: str = "",
+}
+
+pub fn dialog_new() -> FileDialog {
+    FileDialog {
+        sock_path: "",
+        listen_fd: -1,
+        client_fd: -1,
+        child: .None,
+        buf: std.bytes.Bytes.new(),
+        seq: 0,
+        active: false,
+        eof: false,
+        exported: false,
+    }
+}
+
+pub fn dialog_socket_path(pid: u32, seq: u64) -> str needs { std.sys.Env } {
+    match std.sys.Env.var("XDG_RUNTIME_DIR") {
+        .Some(dir) if !dir.is_empty() => {
+            if dir.ends_with("/") {
+                "${dir}kimv-$pid-dlg-$seq.sock"
+            } else {
+                "$dir/kimv-$pid-dlg-$seq.sock"
+            }
+        }
+        _ => "/tmp/kimv-$pid-dlg-$seq.sock",
+    }
+}
+
+pub fn dialog_start_cmd(
+    mut dlg: FileDialog,
+    sock_path: str,
+    cmd: std.sys.Command,
+    exported: bool,
+) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Unix, kbit.wl.WlSys } {
+    if dlg.active || sock_path.is_empty() {
+        return -1
+    }
+    let _ = try_unlink(sock_path)
+    let listen_fd: i32 = try {
+        let fd = std.sys.Unix.listen_with_mode(sock_path, 4, 0o600)?
+        std.os.into_raw(move fd)
+    } catch {
+        std.sys.IoError { .. } => -1,
+    }
+    if listen_fd < 0 {
+        return -1
+    }
+    if kbit.wl.WlSys.set_nonblock(listen_fd) < 0 {
+        let _ = kbit.wl.WlSys.close_fd(listen_fd)
+        let _ = try_unlink(sock_path)
+        return -1
+    }
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let spawned: Option<std.sys.IoChild> = try {
+        let ch = std.sys.spawn_io(cmd, options)?
+        .Some(move ch)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match move spawned {
+        .Some(ch) => {
+            dlg.sock_path = sock_path.clone()
+            dlg.listen_fd = listen_fd
+            dlg.client_fd = -1
+            let old_ch = std.mem.replace<Option<std.sys.IoChild>>(mut dlg.child, .Some(move ch))
+            reap_dialog_child(move old_ch, 0)
+            dlg.buf.clear()
+            dlg.active = true
+            dlg.eof = false
+            dlg.exported = exported
+            listen_fd
+        },
+        .None => {
+            let _ = kbit.wl.WlSys.close_fd(listen_fd)
+            let _ = try_unlink(sock_path)
+            -1
+        },
+    }
+}
+
+pub fn dialog_start(
+    mut dlg: FileDialog,
+    pid: u32,
+    init_dir: str,
+    parent_win: str,
+    floating: bool,
+) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, kbit.wl.WlSys } {
+    if dlg.active {
+        return -1
+    }
+    dlg.seq += 1
+    let sock_path = dialog_socket_path(pid, dlg.seq)
+    let cmd = std.sys.command("python3")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, PORTAL_HELPER_PY)
+    std.sys.arg(mut cmd, sock_path)
+    std.sys.arg(mut cmd, parent_win)
+    std.sys.arg(mut cmd, if floating { "1" } else { "0" })
+    std.sys.arg(mut cmd, init_dir)
+    dialog_start_cmd(mut dlg, sock_path, cmd, !parent_win.is_empty())
+}
+
+priv fn dialog_drain_client(mut dlg: FileDialog) -> bool needs { kbit.wl.WlSys } {
+    if dlg.client_fd < 0 {
+        return false
+    }
+    let tmp: [u8; 4096] = [0; 4096]
+    let reads: u64 = 0
+    while reads < 64 {
+        reads += 1
+        let n = kbit.wl.WlSys.read_fd(dlg.client_fd, mut tmp)
+        if n > 0 {
+            let got = n.to_u64()
+            if dlg.buf.len() < DIALOG_MAX_BYTES {
+                let avail = DIALOG_MAX_BYTES - dlg.buf.len()
+                let take = if got < avail { got } else { avail }
+                dlg.buf.push_bytes(tmp[0..take])
+            }
+        } else if n == -2 {
+            return false
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+priv fn close_reaped_child(move ch: std.sys.IoChild) -> bool needs { std.sys.Process } {
+    try {
+        let _ = std.sys.IoChild.close_exit(move ch)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn reap_dialog_child(move child_opt: Option<std.sys.IoChild>, grace_ns: u64) needs { std.sys.Process } {
+    match move child_opt {
+        .Some(ch) => {
+            let mut_ch = move ch
+            let exited = match try mut_ch.try_wait() {
+                .Ok(st) => st.is_some(),
+                .Err(_) => false,
+            }
+            if exited {
+                let _ = close_reaped_child(move mut_ch)
+                return
+            }
+            if grace_ns > 0 {
+                let waited = match try mut_ch.wait_within(grace_ns) {
+                    .Ok(st) => st.is_some(),
+                    .Err(_) => false,
+                }
+                if waited {
+                    let _ = close_reaped_child(move mut_ch)
+                    return
+                }
+            }
+            std.sys.IoChild.abort(move mut_ch)
+        },
+        .None => {},
+    }
+}
+
+pub fn dialog_poll(mut dlg: FileDialog) -> DialogPollResult needs { std.sys.Fs, std.sys.Process, std.sys.Unix, kbit.wl.WlSys } {
+    let res = DialogPollResult {}
+    if !dlg.active {
+        return res
+    }
+
+    if dlg.listen_fd >= 0 && dlg.client_fd < 0 {
+        let listener = std.os.from_raw(dlg.listen_fd)
+        let cfd: i32 = try {
+            let accepted = std.sys.Unix.accept(listener)?
+            std.os.into_raw(move accepted)
+        } catch {
+            std.sys.IoError { .. } => -1,
+        }
+        let _ = std.os.into_raw(move listener)
+        if cfd >= 0 {
+            if kbit.wl.WlSys.set_nonblock(cfd) < 0 {
+                let _ = kbit.wl.WlSys.close_fd(cfd)
+                dlg.eof = true
+            } else {
+                dlg.client_fd = cfd
+                res.new_client_fd = cfd
+                res.closed_listen_fd = dlg.listen_fd
+                let _ = kbit.wl.WlSys.close_fd(dlg.listen_fd)
+                dlg.listen_fd = -1
+            }
+        }
+    }
+
+    if dlg.client_fd >= 0 {
+        if dialog_drain_client(mut dlg) {
+            dlg.eof = true
+            res.closed_client_fd = dlg.client_fd
+            let _ = kbit.wl.WlSys.close_fd(dlg.client_fd)
+            dlg.client_fd = -1
+        }
+    }
+
+    let child_exited = false
+    let ch_opt = std.mem.replace<Option<std.sys.IoChild>>(mut dlg.child, .None)
+    match move ch_opt {
+        .Some(ch) => {
+            let mut_ch = move ch
+            child_exited = match try mut_ch.try_wait() {
+                .Ok(st) => st.is_some(),
+                .Err(_) => true,
+            }
+            let old_none = std.mem.replace<Option<std.sys.IoChild>>(mut dlg.child, .Some(move mut_ch))
+            reap_dialog_child(move old_none, 0)
+        },
+        .None => {
+            child_exited = true
+        },
+    }
+
+    if child_exited && dlg.client_fd >= 0 {
+        let _ = dialog_drain_client(mut dlg)
+        res.closed_client_fd = dlg.client_fd
+        let _ = kbit.wl.WlSys.close_fd(dlg.client_fd)
+        dlg.client_fd = -1
+        dlg.eof = true
+    }
+
+    if dlg.eof || child_exited {
+        if dlg.listen_fd >= 0 {
+            res.closed_listen_fd = dlg.listen_fd
+            let _ = kbit.wl.WlSys.close_fd(dlg.listen_fd)
+            dlg.listen_fd = -1
+        }
+        if dlg.client_fd >= 0 {
+            res.closed_client_fd = dlg.client_fd
+            let _ = kbit.wl.WlSys.close_fd(dlg.client_fd)
+            dlg.client_fd = -1
+        }
+        if !dlg.sock_path.is_empty() {
+            let _ = try_unlink(dlg.sock_path)
+            dlg.sock_path = ""
+        }
+        let finish_ch = std.mem.replace<Option<std.sys.IoChild>>(mut dlg.child, .None)
+        reap_dialog_child(move finish_ch, 50_000_000)
+        res.output = std.text.from_utf8_lossy(dlg.buf.view_of())
+        dlg.buf.clear()
+        dlg.active = false
+        dlg.eof = false
+        res.finished = true
+    }
+    res
+}
+
+pub fn dialog_shutdown(move dlg: FileDialog) needs { std.sys.Fs, std.sys.Process, kbit.wl.WlSys } {
+    let FileDialog { sock_path, listen_fd, client_fd, child, buf: _, seq: _, active: _, eof: _, exported: _ } = move dlg
+    if client_fd >= 0 {
+        let _ = kbit.wl.WlSys.close_fd(client_fd)
+    }
+    if listen_fd >= 0 {
+        let _ = kbit.wl.WlSys.close_fd(listen_fd)
+    }
+    if !sock_path.is_empty() {
+        let _ = try_unlink(sock_path)
+    }
+    reap_dialog_child(move child, 150_000_000)
+}
